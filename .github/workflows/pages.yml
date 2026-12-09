@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# The man pages of fsmanifest and of the C library as HTML on GitHub
+# Pages, from main, rendered as CI renders them.
+#
+# It deploys only where Pages is enabled for the repository with GitHub
+# Actions as its source. Elsewhere it renders the pages and stops there,
+# since a deploy would fail, and would create the environment
+# github-pages.
+
+name: Pages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - src/uapi16/man/**
+      - src/fsmanifest/fsmanifest.1
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time, and none is cancelled halfway.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Render
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      enabled: ${{ steps.pages.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install mandoc
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends mandoc
+
+      - name: Render the man pages as HTML
+        run: src/uapi16/man/html.sh "$RUNNER_TEMP/html" src/fsmanifest/fsmanifest.1 src/uapi16/man/*.3
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/html
+
+      - name: Check that Pages is enabled
+        # GitHub answers 404 where it is not. Its source has to be GitHub
+        # Actions, the build type workflow.
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2> /dev/null) || type=
+          echo "build type of Pages: ${type:-none}"
+          if [ "$type" = workflow ]; then
+            echo enabled=true >> "$GITHUB_OUTPUT"
+          else
+            echo enabled=false >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy:
+    name: Deploy
+    needs: build
+    if: needs.build.outputs.enabled == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

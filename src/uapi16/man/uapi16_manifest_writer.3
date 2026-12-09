@@ -1,0 +1,1095 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_MANIFEST_WRITER 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_manifest_writer, uapi16_manifest_writer_create_at, uapi16_manifest_writer_open, uapi16_manifest_writer_add_object, uapi16_manifest_writer_add_tree, uapi16_manifest_writer_set_signed_part_fn, uapi16_manifest_writer_finish_signed_part, uapi16_manifest_writer_add_signature, uapi16_manifest_writer_set_verifier, uapi16_manifest_writer_set_max_signatures, uapi16_manifest_writer_finish, uapi16_manifest_writer_finish_unsigned, uapi16_manifest_writer_free, uapi16_manifest_writer_freep, uapi16_add_flag_t, uapi16_add_flags_t \- write the manifest of a tree of files
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef struct uapi16_manifest_writer uapi16_manifest_writer;"
+.P
+.B "enum uapi16_add_flag_t {"
+.B "        UAPI16_ADD_NONE = 0,"
+.B "        UAPI16_ADD_CROSS_MOUNTS = (1 << 0),"
+.B "        UAPI16_ADD_GRACEFUL = (1 << 1),"
+.B "        UAPI16_ADD_ONLY_AVAILABLE_FEATURES = (1 << 2),"
+.B };
+.B "typedef uint64_t uapi16_add_flag_t;  /* enum in C23 and C++ */"
+.P
+.B "typedef uint64_t uapi16_add_flags_t;"
+.P
+.B "int uapi16_manifest_writer_create_at("
+.BI "        const uapi16_manifest_options *" options ", int " dir_fd ,
+.BI "        const char *" name ", uapi16_manifest_writer **" ret_writer ,
+.BI "        uapi16_error **" reterr_error );
+.P
+.B "int uapi16_manifest_writer_open("
+.BI "        const uapi16_manifest_options *" options ", int " fd ,
+.BI "        uapi16_manifest_writer **" ret_writer ,
+.BI "        uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_manifest_writer_add_object(uapi16_manifest_writer *" writer ,
+.BI "        const uapi16_file_object *" object ,
+.BI "        uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_manifest_writer_add_tree(uapi16_manifest_writer *" writer ,
+.BI "                                    int " top_fd ,
+.BI "                                    uapi16_add_flags_t " flags ,
+.BI "                                    uapi16_error **" reterr_error );
+.P
+.B "int uapi16_manifest_writer_set_signed_part_fn("
+.BI "        uapi16_manifest_writer *" writer ", uapi16_signed_part_fn_t " fn ,
+.BI "        void *" userdata );
+.P
+.B "int uapi16_manifest_writer_finish_signed_part("
+.BI "        uapi16_manifest_writer *" writer ,
+.BI "        uapi16_manifest_report **" ret_report ,
+.BI "        uapi16_error **" reterr_error );
+.P
+.B "int uapi16_manifest_writer_add_signature("
+.BI "        uapi16_manifest_writer *" writer ,
+.BI "        const uapi16_signature_object *" signature ,
+.BI "        uapi16_error **" reterr_error );
+.P
+.B "int uapi16_manifest_writer_set_verifier("
+.BI "        uapi16_manifest_writer *" writer ", const char *const *" mechanisms ,
+.BI "        size_t " n_mechanisms ", const uapi16_verifier_ops_t *" ops ,
+.BI "        size_t " size ", void *" userdata );
+.P
+.B "int uapi16_manifest_writer_set_max_signatures("
+.BI "        uapi16_manifest_writer *" writer ", uint64_t " max );
+.P
+.BI "int uapi16_manifest_writer_finish(uapi16_manifest_writer *" writer ,
+.BI "                                  uapi16_manifest_report **" ret_report ,
+.BI "                                  uapi16_error **" reterr_error );
+.P
+.B "int uapi16_manifest_writer_finish_unsigned("
+.BI "        uapi16_manifest_writer *" writer ,
+.BI "        uapi16_manifest_report **" ret_report ,
+.BI "        uapi16_error **" reterr_error );
+.P
+.B "uapi16_manifest_writer *uapi16_manifest_writer_free("
+.BI "        uapi16_manifest_writer *" writer );
+.P
+.BI "void uapi16_manifest_writer_freep(uapi16_manifest_writer **" writer );
+.fi
+.SH DESCRIPTION
+A
+.I uapi16_manifest_writer
+collects the file objects of a manifest, and writes the manifest once it
+has them all.
+.BR uapi16_manifest_writer_create_at ()
+and
+.BR uapi16_manifest_writer_open ()
+create one, and
+.BR uapi16_manifest_writer_free ()
+frees it.
+.P
+The functions must be called in this order:
+.IP \[bu] 3
+.BR uapi16_manifest_writer_add_object ()
+any number of times, and
+.BR uapi16_manifest_writer_add_tree ()
+at most once.
+.IP \[bu] 3
+For a signed manifest,
+.BR uapi16_manifest_writer_finish_signed_part (),
+then
+.BR uapi16_manifest_writer_add_signature ()
+for each signature.
+.IP \[bu] 3
+.BR uapi16_manifest_writer_finish (),
+or
+.BR uapi16_manifest_writer_finish_unsigned ()
+for a manifest that ends up unsigned.
+.P
+A call out of order fails with
+.B EINVAL
+and changes nothing.
+.BR uapi16_manifest_writer_set_verifier ()
+must be called before the manifest is finished, and
+.BR uapi16_manifest_writer_set_max_signatures ()
+before the first signature object is added.
+.P
+The manifest lists its file objects in code point order, whatever the order
+in which they were added, and declares that order.
+A file object that is equal to one that was added before, field by field,
+is listed once.
+If two different files are added under the same name, such as a directory
+and a regular file,
+.BR uapi16_manifest_writer_finish ()
+fails with
+.BR EEXIST .
+A directory that is added more than once is described by its first file
+object, see
+.BR uapi16_manifest_writer_add_object ()
+below.
+.P
+An add that fails leaves the writer unchanged.
+The exception is a failed walk, see
+.BR uapi16_manifest_writer_add_tree ()
+below.
+.SS uapi16_manifest_writer_create_at()
+.BR uapi16_manifest_writer_create_at ()
+creates a writer that writes a new manifest file named
+.I name
+in the directory
+.IR dir_fd ,
+with the options in
+.IR options ,
+and stores it in
+.IR *ret_writer .
+The file appears when
+.BR uapi16_manifest_writer_finish ()
+gives it its name, with the whole manifest in it.
+Until then no file has the name, and a writer that is freed instead leaves
+nothing behind.
+After
+.BR uapi16_manifest_writer_finish_signed_part (),
+the file holds the signed part.
+.P
+The writer uses
+.I dir_fd
+until
+.BR uapi16_manifest_writer_free ()
+returns, and never closes it.
+The caller must keep
+.I dir_fd
+open until then.
+The options can be freed once the function returns.
+.P
+.I name
+is a path and need not be UTF\-8.
+A name with more than one component names a file in a directory below
+.IR dir_fd .
+The writer opens the intermediate directories one at a time, without
+following symbolic links, and creates the file in the directory of the last
+component.
+For a file in a directory that is not below
+.IR dir_fd ,
+the caller opens that directory and passes it as
+.IR dir_fd .
+.P
+.BR uapi16_manifest_writer_create_at ()
+never replaces a file.
+The writer checks again that the name is free when the file gets it.
+To write over a file, the caller opens it and uses
+.BR uapi16_manifest_writer_open ().
+.P
+On a file system without
+.BR O_TMPFILE ,
+such as FAT, exFAT and NFS, the new file has a temporary name in its
+directory until
+.BR uapi16_manifest_writer_finish ()
+gives it its name.
+If the process dies before then, the file stays behind under that name.
+.SS uapi16_manifest_writer_open()
+.BR uapi16_manifest_writer_open ()
+creates a writer that writes a manifest to the file descriptor
+.IR fd ,
+with the options in
+.IR options ,
+and stores it in
+.IR *ret_writer .
+The writer writes nothing to
+.I fd
+before
+.BR uapi16_manifest_writer_finish_signed_part (),
+.BR uapi16_manifest_writer_finish ()
+or
+.BR uapi16_manifest_writer_finish_unsigned (),
+and never removes what it has written.
+The manifest is complete once
+.BR uapi16_manifest_writer_finish ()
+returns 0.
+.P
+The writer uses
+.I fd
+until
+.BR uapi16_manifest_writer_free ()
+returns, and never closes it.
+The caller must keep
+.I fd
+open until then.
+The options can be freed once the function returns.
+.SS uapi16_manifest_writer_add_object()
+.BR uapi16_manifest_writer_add_object ()
+adds the file object
+.IR object .
+The writer checks it as
+.BR uapi16_writer_write_file (3)
+does, except for its position, which
+.BR uapi16_manifest_writer_finish ()
+checks.
+An object that the writer refuses is not added.
+The writer keeps a copy, so the caller can change the object, add it again
+under another name, or free it.
+.P
+The file object with the empty name is the root.
+It describes the root directory and its file system, and when the manifest
+may be used: the window of validity of the root applies to the whole
+manifest.
+The manifest records the features of the options, and declares the code
+point order, whatever order the root declares.
+The writer refuses a root whose features are neither those of the options
+nor the default ones (a root that lists no features has the default ones),
+and a root with a GPT disk UUID.
+So the root of a reader can be added unchanged if the options record its
+features.
+.P
+When a directory is added more than once, the first file object describes
+it, except for the window of validity and the extension fields, which can
+come from a later one.
+So adding the root or a directory again after the walk of
+.BR uapi16_manifest_writer_add_tree ()
+can only give it a window of validity or extension fields.
+If two file objects of a directory have different windows or different
+extension fields,
+.BR uapi16_manifest_writer_finish ()
+fails with
+.BR EEXIST .
+.P
+File objects with the same inode token are names of one file, and must
+describe it the same way.
+.SS uapi16_manifest_writer_add_tree()
+.BR uapi16_manifest_writer_add_tree ()
+walks the directory
+.I top_fd
+and everything below it as the root of the manifest, and adds what it
+finds.
+.I flags
+is a set of
+.I uapi16_add_flag_t
+flags.
+.BR uapi16_manifest_writer_add_object ()
+can be called before and after the walk.
+A writer allows one walk.
+.I top_fd
+is used only during the call.
+.P
+The walk records symbolic links and never follows them.
+It does not cross mount points unless
+.I flags
+has
+.BR UAPI16_ADD_CROSS_MOUNTS ,
+and records a directory that is a mount point as an empty directory.
+It mounts nothing.
+An automount point that nothing is mounted on yet is recorded as an empty
+directory with its own attributes, regardless of the flags.
+.P
+If a file changes while the walk reads it, and its size, its times or its
+number of links show the change, the walk fails with
+.BR ESTALE .
+A change that leaves the size, the times and the number of links alone,
+such as a write through a shared mapping, goes unnoticed.
+.P
+If the options record
+.BR UAPI16_FEATURE_FLAG_HIDDEN ,
+.B UAPI16_FEATURE_FLAG_SYSTEM
+or
+.BR UAPI16_FEATURE_FLAG_ARCHIVE ,
+the walk of a tree on a file system without DOS attributes fails before it
+reads anything, unless
+.I flags
+has
+.BR UAPI16_ADD_ONLY_AVAILABLE_FEATURES ,
+which drops them.
+.P
+To hash a regular file or read its flags, the walk opens it again, which
+needs
+.B O_EMPTYPATH
+or a mounted /proc.
+The walk reads the extended attributes of some files through /proc, which
+must be the proc file system of the kernel.
+The walk skips the files that the writer itself created.
+.P
+A walk that fails ends the writer, unlike any other add, since a walk
+cannot be undone.
+The writer removes its temporary file and the new file of
+.BR uapi16_manifest_writer_create_at (),
+so that no manifest of part of a tree is written or signed.
+Every later call except
+.BR uapi16_manifest_writer_free ()
+fails with
+.BR ESTALE .
+If the walk cannot start at
+.IR top_fd ,
+the writer is unchanged.
+.SS uapi16_manifest_writer_set_signed_part_fn()
+.BR uapi16_manifest_writer_set_signed_part_fn ()
+sets
+.I fn
+as the callback that receives the signed part of the manifest as the writer
+writes it, with
+.I userdata
+as its last argument.
+.I fn
+receives the bytes in order, each byte once, in nonempty pieces of at most
+.B UAPI16_RECORD_SIZE_MAX
+bytes.
+A signer signs the signed part in
+.IR fn ,
+and adds its signature objects with
+.BR uapi16_manifest_writer_add_signature (),
+which
+.BR uapi16_manifest_writer_finish ()
+writes with the trailer.
+If
+.BR uapi16_manifest_writer_finish_signed_part ()
+is not called,
+.BR uapi16_manifest_writer_finish ()
+or
+.BR uapi16_manifest_writer_finish_unsigned ()
+writes the signed part, and
+.I fn
+receives it there.
+.P
+.I fn
+runs only inside the function that writes the signed part, and returns and
+fails as
+.BR uapi16_signed_part_fn_t (3)
+describes.
+If
+.I fn
+fails, that function fails with an error of the kind
+.BR UAPI16_ERROR_CALLBACK .
+.I userdata
+must stay valid until that function returns.
+.I fn
+must not use the writer, see
+.BR uapi16_verifier_ops_t (3).
+.P
+A writer with such a callback expects a signature.
+.BR uapi16_manifest_writer_finish ()
+then fails with
+.B ENOKEY
+if no signature object was added, even if it wrote the signed part itself,
+see
+.BR uapi16_manifest_writer_finish_unsigned ().
+.SS uapi16_manifest_writer_finish_signed_part()
+.BR uapi16_manifest_writer_finish_signed_part ()
+writes the signed part of the manifest, the root and the file objects,
+after the same checks as
+.BR uapi16_manifest_writer_finish (),
+and stores a report of what the manifest lists in
+.IR *ret_report ,
+unless
+.I ret_report
+is NULL.
+The report is the one that
+.BR uapi16_manifest_writer_finish ()
+stores.
+A caller can refuse an incomplete manifest by its counts before it signs
+it, for example one from which a walk with
+.B UAPI16_ADD_GRACEFUL
+left files out, see
+.BR uapi16_manifest_report_entries_omitted (3).
+.P
+The writer passes the signed part to the callback of
+.BR uapi16_manifest_writer_set_signed_part_fn ()
+and to its verifier as it writes it.
+.P
+After this,
+.BR uapi16_manifest_writer_finish ()
+needs a signature object, and
+.BR uapi16_manifest_writer_finish_unsigned ()
+writes the manifest without one.
+This also holds for a writer without a callback.
+A second call writes nothing and runs no callback.
+It returns the same result as the first, and stores a new report.
+.BR uapi16_manifest_writer_add_object ()
+and
+.BR uapi16_manifest_writer_add_tree ()
+fail with
+.B EINVAL
+afterwards.
+.P
+A failure ends the writer.
+.BR uapi16_manifest_writer_finish (),
+.BR uapi16_manifest_writer_finish_unsigned ()
+and a second call to this function then return the same error, and every
+other later call fails with
+.BR ESTALE .
+The writer removes its temporary file and the new file of
+.BR uapi16_manifest_writer_create_at ().
+.SS uapi16_manifest_writer_add_signature()
+.BR uapi16_manifest_writer_add_signature ()
+adds the signature object
+.IR signature ,
+which
+.BR uapi16_manifest_writer_finish ()
+writes after the signed part.
+The writer encodes it now, so a signature object whose record is too large
+fails here.
+A signature object that is the same as one that was added before is not
+added again, and the first one stays.
+The writer keeps a copy, so the caller can change the signature object, or
+free it.
+.P
+If the writer has a verifier, see
+.BR uapi16_manifest_writer_set_verifier (),
+the writer adds only signature objects for which the verifier returns
+.BR UAPI16_VERDICT_VERIFIED .
+The writer adds at most the number of signature objects that
+.BR uapi16_manifest_writer_set_max_signatures ()
+sets.
+A duplicate is not passed to the verifier.
+Neither a duplicate nor a refused object counts toward the maximum.
+.SS uapi16_manifest_writer_set_verifier()
+.BR uapi16_manifest_writer_set_verifier ()
+sets a verifier, the callbacks in
+.IR ops ,
+for every signature object that
+.BR uapi16_manifest_writer_add_signature ()
+is given from then on, as
+.BR uapi16_writer_set_verifier (3)
+does for a
+.IR uapi16_writer .
+The writer refuses a signature object for which
+.I ops\->verify
+does not return
+.BR UAPI16_VERDICT_VERIFIED ,
+and a signature object whose mechanism is not among the
+.I n_mechanisms
+in
+.IR mechanisms .
+A callback that fails ends the writer, and the new file of
+.BR uapi16_manifest_writer_create_at ()
+is removed.
+.P
+A verifier that is set before
+.BR uapi16_manifest_writer_finish_signed_part ()
+receives the signed part there, through
+.IR ops\->signed_part ,
+after the callback of
+.BR uapi16_manifest_writer_set_signed_part_fn ().
+If
+.I ops\->signed_part
+is NULL, the verifier must check signatures against the data that the
+callback of
+.BR uapi16_manifest_writer_set_signed_part_fn ()
+received.
+A verifier that is set later receives none of the signed part, and its
+.I ops\->signed_part
+must be NULL.
+If the writer finishes without
+.BR uapi16_manifest_writer_finish_signed_part (),
+.BR uapi16_manifest_writer_finish ()
+or
+.BR uapi16_manifest_writer_finish_unsigned ()
+writes the signed part, and the verifier receives it there.
+.SS uapi16_manifest_writer_set_max_signatures()
+.BR uapi16_manifest_writer_set_max_signatures ()
+limits to
+.I max
+the number of signature objects that the writer adds, as
+.BR uapi16_writer_set_max_signatures (3)
+does for a
+.IR uapi16_writer .
+.SS uapi16_manifest_writer_finish()
+.BR uapi16_manifest_writer_finish ()
+writes the rest of the manifest: the signed part, unless
+.BR uapi16_manifest_writer_finish_signed_part ()
+wrote it, then the signature objects and the trailer.
+It stores a report of what the manifest lists in
+.IR *ret_report ,
+unless
+.I ret_report
+is NULL.
+The new file of
+.BR uapi16_manifest_writer_create_at ()
+gets its name now.
+If something fails once the file has its name, such as the sync of its
+directory, the file keeps the name, and the function fails anyway.
+.P
+After
+.BR uapi16_manifest_writer_finish_signed_part (),
+or for a writer with a callback of
+.BR uapi16_manifest_writer_set_signed_part_fn (),
+.BR uapi16_manifest_writer_finish ()
+fails with
+.B ENOKEY
+if no signature object was added.
+It then writes no trailer, and removes the new file of
+.BR uapi16_manifest_writer_create_at ().
+To finish without a signature object, call
+.BR uapi16_manifest_writer_finish_unsigned ()
+instead.
+.P
+The writer is finished afterwards, whether the function succeeded or
+failed.
+A later call to
+.BR uapi16_manifest_writer_finish ()
+or
+.BR uapi16_manifest_writer_finish_unsigned ()
+writes nothing and returns the same result, with a new report, and every
+other later call except
+.BR uapi16_manifest_writer_free ()
+fails with
+.BR ESTALE .
+After a failed
+.BR uapi16_manifest_writer_finish_signed_part (),
+this function returns the error of that call, and after a failed walk
+.BR ESTALE .
+.SS uapi16_manifest_writer_finish_unsigned()
+.BR uapi16_manifest_writer_finish_unsigned ()
+writes the rest of the manifest without a signature object, and stores a
+report of what the manifest lists in
+.IR *ret_report ,
+unless
+.I ret_report
+is NULL.
+It is for a writer that wrote its signed part with
+.BR uapi16_manifest_writer_finish_signed_part (),
+or that has a callback of
+.BR uapi16_manifest_writer_set_signed_part_fn (),
+and does not sign after all.
+For a writer without such a callback, and before
+.BR uapi16_manifest_writer_finish_signed_part (),
+it is the same as
+.BR uapi16_manifest_writer_finish ().
+The writer is finished afterwards, as after
+.BR uapi16_manifest_writer_finish ().
+.SS uapi16_manifest_writer_free()
+.BR uapi16_manifest_writer_free ()
+frees
+.IR writer .
+.I writer
+may be NULL.
+A writer that is not finished writes nothing more, and leaves no new file
+of
+.BR uapi16_manifest_writer_create_at ()
+behind.
+What
+.BR uapi16_manifest_writer_finish_signed_part ()
+wrote to the file descriptor of
+.BR uapi16_manifest_writer_open ()
+stays there, without a trailer.
+The function does not close the file descriptor.
+.SS uapi16_manifest_writer_freep()
+.BR uapi16_manifest_writer_freep ()
+frees
+.I *writer
+with
+.BR uapi16_manifest_writer_free ()
+unless it is NULL, and sets it to NULL, for variables declared with
+.IR __attribute__((cleanup(uapi16_manifest_writer_freep))) .
+See
+.BR libuapi16 (3)
+for
+.BR UAPI16_NO_FREEP .
+.SS uapi16_add_flag_t
+.BR uapi16_manifest_writer_add_tree ()
+takes a set of these flags.
+.TP
+.B UAPI16_ADD_NONE
+No flag.
+.TP
+.B UAPI16_ADD_CROSS_MOUNTS
+Walk into mount points instead of recording them as empty directories.
+.TP
+.B UAPI16_ADD_GRACEFUL
+Leave out the files that the walk cannot record, and count them in
+.BR uapi16_manifest_report_entries_omitted (3),
+instead of failing.
+A directory is left out with everything below it, since a manifest never
+lists a directory without its entries.
+The walk leaves out:
+.RS
+.IP \[bu] 3
+a file whose name a manifest cannot hold
+.IP \[bu] 3
+a file with an extended attribute whose name a manifest cannot hold, if the
+manifest records extended attributes, since a manifest lists all of them or
+none
+.IP \[bu] 3
+an automount point, if the manifest records inode flags or DOS attributes,
+since the walk would have to open it to read them
+.IP \[bu] 3
+a file that the walk may not open or stat, which fails with
+.B EACCES
+or
+.B EPERM
+.IP \[bu] 3
+a directory that the walk may not list, such as lost+found of ext4 for
+anybody but root
+.IP \[bu] 3
+a file whose extended attributes, inode flags or DOS attributes the walk
+may not read, if the manifest records them, since its file object would
+state that it has none, or that its flags are cleared
+.RE
+.IP
+A regular file whose data the walk may not read is listed without its hash,
+which the specification allows, and counted in
+.BR uapi16_manifest_report_fields_omitted (3)
+if the manifest records hashes.
+If the manifest also records extended attributes, which the walk reads
+through the same open file, the file is left out instead.
+.IP
+Any other error still fails the walk, such as
+.BR EIO ,
+or a file that was removed while the walk read its directory.
+So does an error at the root of the walk, which is never left out.
+.TP
+.B UAPI16_ADD_ONLY_AVAILABLE_FEATURES
+Record only the features that the file systems of the walk provide.
+Without this flag, the walk fails with EOPNOTSUPP if the options record a
+feature that a file system cannot provide.
+With it, the walk drops the feature from the whole manifest, since a
+manifest records a feature for all of its files: the manifest does not
+declare it, and no file object has its fields.
+A single file system that cannot provide a feature drops it, including one
+below a mount point that the walk crosses.
+.BR uapi16_manifest_report_feature_dropped (3)
+returns whether a feature was dropped.
+.IP
+A file system cannot provide:
+.RS
+.IP \[bu] 3
+the inode flags if it has none, which drops every inode flag that the
+options record
+.IP \[bu] 3
+the DOS attributes if it has none, which drops every one of hidden, system
+and archive that the options record
+.IP \[bu] 3
+extended attributes if it has none, or if no /proc is mounted to read them
+through
+.IP \[bu] 3
+the label of the root if it cannot report it, or if a manifest cannot hold
+it, since the root is never left out
+.IP \[bu] 3
+the UUID or the volume serial number of the root if the kernel does not
+report it: the UUID of btrfs and of any file system before Linux 6.9, and
+the volume serial number of exFAT.
+The walk then drops
+.B UAPI16_FEATURE_FS_UUID
+or
+.BR UAPI16_FEATURE_FAT_SERIAL ,
+instead of counting the field in
+.BR uapi16_manifest_report_fields_omitted (3).
+.RE
+.IP
+So the walk drops a feature only if what it records is unknown.
+A file system that has no such value does not drop the feature: on FAT,
+which has no UUID, or on ext4, which has no volume serial number, the root
+has no such field, and the manifest still declares the feature.
+A caller can always pass this flag, and treat a feature that it asked for
+and that was dropped as an error.
+.IP
+Nothing else is dropped.
+What a manifest cannot hold of one file, such as an extended attribute
+whose name it cannot hold, or what is read from the open file of an
+automount point, still fails the walk, and
+.B UAPI16_ADD_GRACEFUL
+leaves out that file.
+.SS uapi16_add_flags_t
+.I uapi16_add_flags_t
+holds a set of
+.I uapi16_add_flag_t
+flags, combined with bitwise OR.
+.SH "RETURN VALUE"
+.BR uapi16_manifest_writer_free ()
+returns NULL.
+.P
+.BR uapi16_manifest_writer_freep ()
+returns no value.
+.P
+The other functions return 0 on success, or a negative errno value on
+failure.
+.P
+On failure, the functions that take
+.I reterr_error
+also store an error in
+.IR *reterr_error ,
+unless
+.I reterr_error
+is NULL.
+Its kind is the one given in parentheses after the errno below.
+The caller frees it with
+.BR uapi16_error_free (3).
+.SH ERRORS
+.TP
+.BR E2BIG " (" UAPI16_ERROR_TOO_MANY_SIGNATURES )
+.RB ( uapi16_manifest_writer_add_signature ())
+The writer has already added the maximum number of signature objects.
+.TP
+.BR E2BIG " (" UAPI16_ERROR_TOO_LARGE )
+.RB ( uapi16_manifest_writer_add_signature ())
+The record would be larger than
+.BR UAPI16_RECORD_SIZE_MAX .
+.TP
+.B E2BIG
+.RB ( uapi16_manifest_writer_set_verifier ())
+.I size
+is larger than the
+.I uapi16_verifier_ops_t
+of this library, and
+.I *ops
+sets a field that this library does not know.
+.TP
+.BR EACCES " (" UAPI16_ERROR_IO )
+.RB ( uapi16_manifest_writer_add_tree ())
+The walk may not open, list or read a file, and
+.I flags
+does not have
+.BR UAPI16_ADD_GRACEFUL .
+.TP
+.BR EBADF " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_manifest_writer_create_at (),
+.BR uapi16_manifest_writer_open (),
+.BR uapi16_manifest_writer_add_tree ())
+.IR dir_fd ,
+.I fd
+or
+.I top_fd
+is negative.
+.TP
+.BR EBADMSG " (" UAPI16_ERROR_MANIFEST )
+.RB ( uapi16_manifest_writer_add_object ())
+.I object
+breaks a rule of the specification, or is a root that the writer refuses.
+.BR uapi16_error_manifest_problem (3)
+and
+.BR uapi16_error_field (3)
+return the rule and the field.
+.TP
+.BR EBADMSG " (" UAPI16_ERROR_MANIFEST )
+.RB ( uapi16_manifest_writer_add_signature ())
+.I signature
+breaks a rule of the specification.
+.TP
+.BR ECHILD " (" UAPI16_ERROR_INVALID_ARGUMENT )
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.BR EEXIST " (" UAPI16_ERROR_EXISTS )
+.RB ( uapi16_manifest_writer_create_at ())
+A file named
+.I name
+exists.
+.TP
+.BR EEXIST " (" UAPI16_ERROR_EXISTS )
+.RB ( uapi16_manifest_writer_finish (),
+.BR uapi16_manifest_writer_finish_unsigned ())
+Another file with the name given to
+.BR uapi16_manifest_writer_create_at ()
+was created in the meantime.
+.TP
+.BR EFBIG " (" UAPI16_ERROR_IO )
+.RB ( uapi16_manifest_writer_add_object ())
+The temporary file has reached the maximum file size of its file system,
+see NOTES.
+.TP
+.BR EFBIG " (" UAPI16_ERROR_IO )
+.RB ( uapi16_manifest_writer_add_tree ())
+A regular file is larger than 1\~TiB, and the manifest records hashes, or
+records hard links and the file has more than one name.
+.TP
+.BR EILSEQ " (" UAPI16_ERROR_UNWRITABLE_NAME )
+.RB ( uapi16_manifest_writer_add_tree ())
+A name is not UTF\-8, and
+.I flags
+does not have
+.BR UAPI16_ADD_GRACEFUL .
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I writer
+or
+.I options
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I reterr_error
+points to a pointer that is not NULL, such as an error that was not freed.
+In that case, the function stores no error.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_manifest_writer_create_at ())
+.I name
+is NULL, or names no file below
+.IR dir_fd :
+it is empty or absolute, ends in a slash, "."
+or "..", or has "."
+or ".."
+as an intermediate component.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_manifest_writer_create_at (),
+.BR uapi16_manifest_writer_open ())
+.I options
+record a partition feature, see
+.BR uapi16_feature_name (3).
+.BR uapi16_error_feature (3)
+returns it.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_manifest_writer_add_object (),
+.BR uapi16_manifest_writer_set_signed_part_fn ())
+The signed part has already been written.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_manifest_writer_add_tree ())
+The writer has already walked a tree, or the signed part has already been
+written.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_UNWRITABLE_NAME )
+.RB ( uapi16_manifest_writer_add_tree ())
+A name has a control character or a Unicode noncharacter, or is otherwise a
+name that a manifest cannot hold, and
+.I flags
+does not have
+.BR UAPI16_ADD_GRACEFUL .
+.BR uapi16_error_name_problem (3)
+returns the reason.
+.TP
+.B EINVAL
+.RB ( uapi16_manifest_writer_set_signed_part_fn (),
+.BR uapi16_manifest_writer_set_verifier ())
+.I fn
+or
+.I ops\->verify
+is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_manifest_writer_set_signed_part_fn ())
+The writer already has a callback.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_manifest_writer_add_signature ())
+.BR uapi16_manifest_writer_finish_signed_part ()
+has not been called.
+.TP
+.B EINVAL
+.RB ( uapi16_manifest_writer_set_verifier ())
+.I mechanisms
+or
+.I ops
+is NULL, or
+.I n_mechanisms
+is 0.
+.TP
+.B EINVAL
+.RB ( uapi16_manifest_writer_set_verifier ())
+A mechanism is NULL, is not UTF\-8, or contains a Unicode noncharacter.
+.TP
+.B EINVAL
+.RB ( uapi16_manifest_writer_set_verifier ())
+.I size
+is smaller than the first version of
+.IR uapi16_verifier_ops_t ,
+or larger than
+.BR PTRDIFF_MAX .
+.TP
+.B EINVAL
+.RB ( uapi16_manifest_writer_set_verifier ())
+The writer already has a verifier.
+.TP
+.B EINVAL
+.RB ( uapi16_manifest_writer_set_verifier ())
+.I ops\->signed_part
+is not NULL, and the signed part has already been written.
+.TP
+.B EINVAL
+.RB ( uapi16_manifest_writer_set_max_signatures ())
+A signature object has already been added.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_manifest_writer_finish_unsigned ())
+A signature object was added with
+.BR uapi16_manifest_writer_add_signature ().
+In that case, the writer is not changed.
+.TP
+.BR EKEYREJECTED " (" UAPI16_ERROR_NOT_VERIFIED )
+.RB ( uapi16_manifest_writer_add_signature ())
+The writer has a verifier, and the verifier did not return
+.B UAPI16_VERDICT_VERIFIED
+for
+.IR signature ,
+or
+.I signature
+has a mechanism that is not one of the verifier's.
+.TP
+.BR ELOOP " (" UAPI16_ERROR_IO )
+.RB ( uapi16_manifest_writer_create_at ())
+An intermediate component is a symbolic link.
+.TP
+.BR ELOOP " (" UAPI16_ERROR_LOOP )
+.RB ( uapi16_manifest_writer_add_tree ())
+A directory contains itself through a mount, such as a bind mount of one of
+its parents.
+.TP
+.BR ENAMETOOLONG " (" UAPI16_ERROR_UNWRITABLE_NAME )
+.RB ( uapi16_manifest_writer_add_tree ())
+A name is longer than
+.BR UAPI16_NAME_MAX ,
+and
+.I flags
+does not have
+.BR UAPI16_ADD_GRACEFUL .
+.TP
+.BR ENOKEY " (" UAPI16_ERROR_UNSIGNED )
+.RB ( uapi16_manifest_writer_finish ())
+The writer expects a signature, or
+.BR uapi16_manifest_writer_finish_signed_part ()
+was called, and no signature object was added.
+.TP
+.BR ENOSYS " (" UAPI16_ERROR_IO )
+.RB ( uapi16_manifest_writer_add_tree ())
+The kernel has no
+.B O_EMPTYPATH
+and no /proc is mounted, so the walk cannot open a regular file again.
+.TP
+.BR ENOTDIR " (" UAPI16_ERROR_IO )
+.RB ( uapi16_manifest_writer_create_at ())
+An intermediate component is not a directory.
+.TP
+.BR ENOTDIR " (" UAPI16_ERROR_NOT_DIRECTORY )
+.RB ( uapi16_manifest_writer_add_tree ())
+.I top_fd
+is not a directory.
+The writer is not changed.
+.TP
+.BR EOPNOTSUPP " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_manifest_writer_add_tree ())
+.I flags
+contains a bit that this version of the library does not define.
+.TP
+.BR EOPNOTSUPP " (" UAPI16_ERROR_FEATURE_UNAVAILABLE )
+.RB ( uapi16_manifest_writer_add_tree ())
+A file system of the walk cannot provide a feature that the options record,
+and
+.I flags
+does not have
+.BR UAPI16_ADD_ONLY_AVAILABLE_FEATURES .
+.BR uapi16_error_feature (3)
+returns the feature.
+.TP
+.BR ESTALE " (" UAPI16_ERROR_ENDED )
+The writer is finished, or an earlier walk, write or callback failed and
+ended it.
+A later call to a finish function returns the result of the first instead.
+.TP
+.BR ESTALE " (" UAPI16_ERROR_HARDLINK_MISMATCH )
+.RB ( uapi16_manifest_writer_add_object ())
+.I object
+has the inode token of an object that was added before, but describes the
+file differently.
+.BR uapi16_error_hardlink_path (3)
+returns the name of the earlier object.
+.TP
+.BR ESTALE " (" UAPI16_ERROR_CHANGED )
+.RB ( uapi16_manifest_writer_add_tree ())
+A file changed while the walk read it, or was removed after its directory
+listed it.
+.TP
+.BR ESTALE " (" UAPI16_ERROR_HARDLINK_MISMATCH )
+.RB ( uapi16_manifest_writer_add_tree ())
+Two names of one inode do not describe the same file, see
+.BR uapi16_manifest_writer_add_object ().
+.P
+The following additional errors can occur for
+.BR uapi16_manifest_writer_finish_signed_part (),
+.BR uapi16_manifest_writer_finish ()
+and
+.BR uapi16_manifest_writer_finish_unsigned ():
+.TP
+.BR E2BIG " (" UAPI16_ERROR_TOO_LARGE )
+A record would be larger than
+.BR UAPI16_RECORD_SIZE_MAX .
+.TP
+.BR EBADMSG " (" UAPI16_ERROR_MANIFEST )
+A file object is out of place in the manifest.
+.TP
+.BR EEXIST " (" UAPI16_ERROR_DUPLICATE )
+Two different files were added under the same name, or two file objects of
+a directory differ in their windows of validity or their extension fields.
+.TP
+.BR ENOENT " (" UAPI16_ERROR_MISSING_PARENT )
+Files were added below a directory that was not added itself, and the
+features of the manifest need its file object.
+.TP
+.BR ENOTDIR " (" UAPI16_ERROR_NOT_DIRECTORY )
+Files were added below a file that is not a directory.
+.P
+.BR uapi16_manifest_writer_create_at (),
+.BR uapi16_manifest_writer_add_object (),
+.BR uapi16_manifest_writer_add_tree (),
+.BR uapi16_manifest_writer_finish_signed_part (),
+.BR uapi16_manifest_writer_finish ()
+and
+.BR uapi16_manifest_writer_finish_unsigned ()
+can also fail with any error of the system calls that they use to create,
+read, write, sync and name files, such as
+.BR open (2),
+.BR read (2),
+.BR write (2)
+and
+.BR fsync (2).
+The kind of such an error is
+.BR UAPI16_ERROR_IO .
+.P
+If a callback of the writer or of its verifier fails, the function that ran
+it fails with the errno that the callback returned.
+The kind of such an error is
+.BR UAPI16_ERROR_CALLBACK .
+The writer is ended, and the new file of
+.BR uapi16_manifest_writer_create_at ()
+is removed.
+See
+.BR uapi16_signed_part_fn_t (3)
+and
+.BR uapi16_verify_fn_t (3).
+.SH NOTES
+While it builds the manifest, the writer keeps its records in a temporary
+file.
+For
+.BR uapi16_manifest_writer_create_at (),
+this is an
+.B O_TMPFILE
+file in the directory of the new file, see
+.BR open (2).
+For
+.BR uapi16_manifest_writer_open (),
+and where the file system of the new file has no
+.BR O_TMPFILE ,
+such as FAT, exFAT and NFS, it is in the directory that the environment
+variable TMPDIR names, or in /var/tmp.
+That directory needs room for the manifest, and the caller must trust it,
+since whoever controls it can change the manifest.
+If the file system of that directory has no
+.B O_TMPFILE
+either, the writer refuses a temporary file that other users can access,
+and the add that needs the file fails with
+.BR EIO .
+.P
+On FAT, a file cannot be larger than 4\~GiB.
+So a manifest file on FAT holds about 20\~million file objects at most, and
+a temporary file on FAT about 30\~million, fewer if files have several
+names.
+Beyond that, the add or
+.BR uapi16_manifest_writer_finish ()
+fails with
+.BR EFBIG .
+.SH "SEE ALSO"
+.BR fork (2),
+.BR fsync (2),
+.BR open (2),
+.BR read (2),
+.BR write (2),
+.BR libuapi16 (3),
+.BR uapi16_error (3),
+.BR uapi16_feature_name (3),
+.BR uapi16_file_object (3),
+.BR uapi16_manifest_report (3),
+.BR uapi16_verifier_ops_t (3),
+.BR uapi16_writer (3)

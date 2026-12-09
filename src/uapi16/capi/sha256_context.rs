@@ -4,14 +4,23 @@
 
 use super::*;
 
-/// Computes the SHA-256 hash of data that comes in pieces, such as the data
-/// of a file while it is copied into an image. Made by
-/// uapi16_sha256_context_new(), and freed by uapi16_sha256_context_free().
+/// Summary: compute SHA-256 hashes
 ///
-/// It is for the hashes a manifest records, of the data of files, and for
-/// what a caller checks against them. It is no digest to sign or to verify
-/// a signature with: a signer signs the signed part itself, see
-/// uapi16_reader_set_signed_part_fn().
+/// A uapi16_sha256_context computes the SHA-256 hash of data that comes in
+/// pieces, such as the data of a file while it is copied into an image.
+/// uapi16_sha256_context_new() creates one, and
+/// uapi16_sha256_context_free() frees it.
+///
+/// It computes the hashes of the data of files, both for a manifest that
+/// records them and for a caller that checks data against a manifest. A caller
+/// does not need it to sign a manifest or to verify a signature: a signer signs
+/// the signed part itself, see uapi16_reader_set_signed_part_fn().
+///
+/// Errors:
+///
+/// - EINVAL: `sha256` is NULL, or one of the `ret_` arguments is NULL.
+/// - ECHILD: The function was called in the child of a fork(2) with an
+///   object that the parent created.
 #[derive(Debug)]
 pub(super) struct uapi16_sha256_context {
     /// The computation, until uapi16_sha256_context_finish() takes it, and the
@@ -52,8 +61,10 @@ impl uapi16_sha256_context {
     }
 }
 
-/// Makes a computation that has taken no data yet, and stores it in
-/// `ret_sha256`. It is freed with uapi16_sha256_context_free().
+/// uapi16_sha256_context_new() creates a context that has received no data
+/// yet, and stores it in `*ret_sha256`.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_sha256_context_new(ret_sha256: *mut *mut uapi16_sha256_context) -> c_int {
@@ -67,7 +78,16 @@ pub(super) unsafe extern "C" fn uapi16_sha256_context_new(ret_sha256: *mut *mut 
     unsafe { uapi16_sha256_context::returned(made, ret_sha256, ErrorOut::NONE) }
 }
 
-/// Takes the `size` bytes at `data` as more of the data.
+/// uapi16_sha256_context_update() adds the `size` bytes at `data` to the
+/// data whose hash the context computes. `data` may be NULL if `size` is 0.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `data` is NULL and `size` is not 0, or `size` is larger than
+///   PTRDIFF_MAX.
+/// - ESTALE: The context is finished.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_sha256_context_update(
@@ -92,9 +112,12 @@ pub(super) unsafe extern "C" fn uapi16_sha256_context_update(
     ErrorOut::NONE.returned(updated)
 }
 
-/// Ends the computation and stores the hash of all the data in `ret_digest`. A
-/// later finish stores the same hash, and a later update fails with
-/// -ESTALE.
+/// uapi16_sha256_context_finish() finishes the computation, and stores the
+/// hash of all the data in `*ret_digest`. A later call to
+/// uapi16_sha256_context_finish() stores the same hash, and a later call to
+/// uapi16_sha256_context_update() fails with ESTALE.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_sha256_context_finish(
@@ -114,7 +137,9 @@ pub(super) unsafe extern "C" fn uapi16_sha256_context_finish(
     ErrorOut::NONE.returned(finished)
 }
 
-/// Frees a computation. NULL is fine. Returns NULL.
+/// uapi16_sha256_context_free() frees `sha256`. `sha256` may be NULL.
+///
+/// Return value: NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_sha256_context_free(
     sha256: *mut uapi16_sha256_context,

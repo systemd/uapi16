@@ -1,0 +1,598 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_WRITER 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_writer, uapi16_writer_open, uapi16_writer_set_signed_part_fn, uapi16_writer_begin, uapi16_writer_begin_signatures, uapi16_writer_write_file, uapi16_writer_write_signature, uapi16_writer_set_verifier, uapi16_writer_set_max_signatures, uapi16_writer_finish, uapi16_writer_finish_unsigned, uapi16_writer_free, uapi16_writer_freep \- write a manifest record by record
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef struct uapi16_writer uapi16_writer;"
+.P
+.BI "int uapi16_writer_open(int " fd ", uapi16_writer **" ret_writer ,
+.BI "                       uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_writer_set_signed_part_fn(uapi16_writer *" writer ,
+.BI "                                     uapi16_signed_part_fn_t " fn ,
+.BI "                                     void *" userdata );
+.P
+.BI "int uapi16_writer_begin(uapi16_writer *" writer ,
+.BI "                        const uapi16_file_object *" root ,
+.BI "                        uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_writer_begin_signatures(uapi16_writer *" writer ,
+.BI "                                   uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_writer_write_file(uapi16_writer *" writer ,
+.BI "                             const uapi16_file_object *" object ,
+.BI "                             uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_writer_write_signature(uapi16_writer *" writer ,
+.BI "        const uapi16_signature_object *" signature ,
+.BI "        uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_writer_set_verifier(uapi16_writer *" writer ,
+.BI "                               const char *const *" mechanisms ,
+.BI "                               size_t " n_mechanisms ,
+.BI "                               const uapi16_verifier_ops_t *" ops ,
+.BI "                               size_t " size ", void *" userdata );
+.P
+.BI "int uapi16_writer_set_max_signatures(uapi16_writer *" writer ,
+.BI "                                     uint64_t " max );
+.P
+.BI "int uapi16_writer_finish(uapi16_writer *" writer ,
+.BI "                         uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_writer_finish_unsigned(uapi16_writer *" writer ,
+.BI "                                  uapi16_error **" reterr_error );
+.P
+.BI "uapi16_writer *uapi16_writer_free(uapi16_writer *" writer );
+.P
+.BI "void uapi16_writer_freep(uapi16_writer **" writer );
+.fi
+.SH DESCRIPTION
+A
+.I uapi16_writer
+writes a manifest record by record, for a caller that already has its file
+objects in manifest order: each directory directly followed by everything
+below it, and the entries of a directory sorted by the bytes of their
+names.
+.P
+.BR uapi16_writer_open ()
+creates a writer, and
+.BR uapi16_writer_free ()
+frees it.
+.BR uapi16_writer_set_signed_part_fn (),
+.BR uapi16_writer_set_verifier ()
+and
+.BR uapi16_writer_set_max_signatures ()
+configure it.
+.BR uapi16_writer_begin ()
+then writes the root, or
+.BR uapi16_writer_begin_signatures ()
+lets the writer continue after a signed part that the caller wrote itself.
+.BR uapi16_writer_write_file ()
+writes the file objects,
+.BR uapi16_writer_write_signature ()
+the signature objects, and
+.BR uapi16_writer_finish ()
+the trailer.
+.P
+With a root whose order is
+.BR UAPI16_ORDER_NONE ,
+the manifest declares no order, and the file objects are written in the
+caller's order.
+Everything below a directory must still follow it directly.
+.P
+Each function writes its record before it returns.
+The writer uses no temporary file.
+A writer that is freed before it is finished leaves a manifest without a
+trailer, which a reader rejects.
+A write that fails ends the writer, and so does a callback that fails.
+Every later call except
+.BR uapi16_writer_free ()
+then fails with
+.BR ESTALE .
+.SS uapi16_writer_open()
+.BR uapi16_writer_open ()
+creates a writer that writes a manifest to the file descriptor
+.IR fd ,
+and stores it in
+.IR *ret_writer .
+It does not write to
+.IR fd .
+Until
+.BR uapi16_writer_begin ()
+or
+.BR uapi16_writer_begin_signatures ()
+is called, the writer can be configured, and the functions that write fail
+with
+.BR EINVAL .
+.P
+The writer uses
+.I fd
+until
+.BR uapi16_writer_free ()
+returns, and never closes it.
+The caller must keep
+.I fd
+open until then.
+.SS uapi16_writer_set_signed_part_fn()
+.BR uapi16_writer_set_signed_part_fn ()
+sets
+.I fn
+as the callback that receives the signed part of the manifest as the writer
+writes it, with
+.I userdata
+as its last argument.
+The signed part is the record of the root, which
+.BR uapi16_writer_begin ()
+writes, and the record of each file object, which
+.BR uapi16_writer_write_file ()
+writes.
+.I fn
+receives each record whole, once the writer has written it.
+Signature objects and the trailer are not part of the signed part.
+So
+.I fn
+has received the whole signed part before the first call to
+.BR uapi16_writer_write_signature ().
+A signer signs it then, and passes the signature object to that function.
+.P
+.I fn
+returns and fails as
+.BR uapi16_signed_part_fn_t (3)
+describes, and must not use the writer or change the root or the file
+object that is being written.
+If
+.I fn
+fails, the writer ends.
+The record is written anyway, and the function that wrote it fails with an
+error of the kind
+.BR UAPI16_ERROR_CALLBACK .
+.I userdata
+must stay valid until the writer is freed or ended.
+.P
+A writer with such a callback expects a signature.
+.BR uapi16_writer_finish ()
+then fails with
+.B ENOKEY
+if no signature object was written, and
+.BR uapi16_writer_finish_unsigned ()
+finishes the manifest without one.
+.BR uapi16_writer_begin_signatures ()
+fails with
+.B EINVAL
+on such a writer, since it writes no signed part.
+.SS uapi16_writer_begin()
+.BR uapi16_writer_begin ()
+starts the manifest with the root
+.IR root ,
+and writes its record.
+.I root
+is a file object with the empty name.
+It states what the manifest records and the order in which it lists its
+file objects, see
+.BR uapi16_file_object_has_feature (3)
+and
+.BR uapi16_file_object_order (3).
+If
+.I root
+is NULL, the writer writes the root that
+.BR uapi16_file_object_new (3)
+creates for the empty name, which records the default features and declares
+the code point order.
+With the root of a reader, the new manifest records the same features and
+declares the same order as the one that was read.
+A root that the writer refuses is not written, and the writer is not
+changed.
+.SS uapi16_writer_begin_signatures()
+.BR uapi16_writer_begin_signatures ()
+tells the writer that the caller has already written the signed part to the
+file descriptor, byte for byte as a reader passed it to its callback.
+The writer continues after it.
+This is for a signer that adds a signature to a manifest that another
+program wrote, or that was signed before.
+The caller's
+.BR uapi16_reader_set_signed_part_fn (3)
+callback writes the signed part to the file descriptor, and once the reader
+has read the trailer, the writer writes the signature objects that the
+reader read, the signature object of the signer, and then the trailer.
+.P
+Such a writer writes only signature objects and the trailer, and
+.BR uapi16_writer_write_file ()
+fails on it with
+.BR EBADMSG ,
+as after a signature object.
+.BR uapi16_writer_begin_signatures ()
+itself writes nothing.
+.BR uapi16_writer_finish ()
+then needs a signature object.
+.SS uapi16_writer_write_file()
+.BR uapi16_writer_write_file ()
+writes the file object
+.IR object .
+The writer checks it as a reader does: it has no field of a feature that
+the manifest does not record, it follows its directory with nothing from
+outside that directory in between, and it is in the order that the manifest
+declares.
+A refused object is not written, and the writer is not changed.
+.P
+In a manifest that declares no order, the writer does not check the order
+of the names.
+It still refuses a name that repeats the name directly before it, or the
+name of the directory whose entries it follows, but no other duplicate.
+.SS uapi16_writer_write_signature()
+.BR uapi16_writer_write_signature ()
+writes the signature object
+.IR signature .
+No file object can follow it, since the signature would not cover it.
+.P
+If the writer has a verifier, see
+.BR uapi16_writer_set_verifier (),
+the writer first passes
+.I signature
+to the verifier, and refuses it unless the verifier returns
+.BR UAPI16_VERDICT_VERIFIED .
+It also refuses a signature object of a mechanism that is not one of the
+verifier's.
+A refused object is not written and does not count, and the writer is not
+changed.
+A file object can still follow.
+.SS uapi16_writer_set_verifier()
+.BR uapi16_writer_set_verifier ()
+sets a verifier, the callbacks in
+.IR ops ,
+for every signature object that
+.BR uapi16_writer_write_signature ()
+is given from then on.
+The callbacks receive
+.I userdata
+as their last argument.
+The writer writes only the signature objects of the
+.I n_mechanisms
+mechanisms in
+.I mechanisms
+for which the verifier returns
+.BR UAPI16_VERDICT_VERIFIED ,
+see
+.BR uapi16_writer_write_signature ().
+Unlike the verifier of a reader, the verifier of a writer should check each
+signature object on its own, and return
+.B UAPI16_VERDICT_VERIFIED
+for each one that is valid with a key that it trusts.
+.P
+A verifier that is set before
+.BR uapi16_writer_begin ()
+receives the signed part from its first byte through
+.IR ops\->signed_part ,
+after the callback of
+.BR uapi16_writer_set_signed_part_fn ().
+If
+.I ops\->signed_part
+is NULL, the verifier must check signatures against the data that the
+callback of
+.BR uapi16_writer_set_signed_part_fn ()
+received.
+A verifier that is set later, or before
+.BR uapi16_writer_begin_signatures (),
+which writes no signed part, receives none of it, and its
+.I ops\->signed_part
+must be NULL.
+.P
+The callbacks return and fail as
+.BR uapi16_signed_part_fn_t (3)
+and
+.BR uapi16_verify_fn_t (3)
+describe, and a callback that fails ends the writer.
+.I userdata
+must stay valid until the writer is freed or ended.
+The function copies
+.I *ops
+and the mechanisms.
+.I size
+is sizeof(*ops) as compiled by the caller, as for
+.BR uapi16_reader_set_verifier (3).
+.SS uapi16_writer_set_max_signatures()
+.BR uapi16_writer_set_max_signatures ()
+limits to
+.I max
+the number of signature objects that the writer writes.
+The default is
+.BR UAPI16_SIGNATURES_MAX_DEFAULT ,
+which is also the default of a reader, see
+.BR uapi16_reader_set_max_signatures (3).
+.SS uapi16_writer_finish()
+.BR uapi16_writer_finish ()
+ends the manifest with its trailer.
+The writer is finished afterwards, whether the function succeeded or
+failed.
+A later call to
+.BR uapi16_writer_finish ()
+or
+.BR uapi16_writer_finish_unsigned ()
+writes nothing and returns the same result, and every other later call
+except
+.BR uapi16_writer_free ()
+fails with
+.BR ESTALE .
+A writer that was ended by a failed write cannot be finished, and
+.BR uapi16_writer_finish ()
+fails on it with
+.B ESTALE
+like every other function.
+.P
+If the writer expects a signature, see
+.BR uapi16_writer_set_signed_part_fn ()
+and
+.BR uapi16_writer_begin_signatures (),
+and no signature object was written,
+.BR uapi16_writer_finish ()
+fails with
+.B ENOKEY
+and writes no trailer.
+To end such a manifest without a signature object, call
+.BR uapi16_writer_finish_unsigned ()
+instead.
+.SS uapi16_writer_finish_unsigned()
+.BR uapi16_writer_finish_unsigned ()
+ends the manifest with its trailer and without a signature object.
+Unlike
+.BR uapi16_writer_finish (),
+it also succeeds on a writer that expects a signature, for a caller that
+decides not to sign.
+The writer is finished afterwards, as after
+.BR uapi16_writer_finish ().
+.SS uapi16_writer_free()
+.BR uapi16_writer_free ()
+frees
+.IR writer .
+.I writer
+may be NULL.
+It does not close the file descriptor of
+.BR uapi16_writer_open ().
+.SS uapi16_writer_freep()
+.BR uapi16_writer_freep ()
+frees
+.I *writer
+with
+.BR uapi16_writer_free ()
+unless it is NULL, and sets it to NULL, for variables declared with
+.IR __attribute__((cleanup(uapi16_writer_freep))) .
+See
+.BR libuapi16 (3)
+for
+.BR UAPI16_NO_FREEP .
+.SH "RETURN VALUE"
+.BR uapi16_writer_free ()
+returns NULL.
+.P
+.BR uapi16_writer_freep ()
+returns no value.
+.P
+The other functions return 0 on success, or a negative errno value on
+failure.
+.P
+On failure, the functions that take
+.I reterr_error
+also store an error in
+.IR *reterr_error ,
+unless
+.I reterr_error
+is NULL.
+Its kind is the one given in parentheses after the errno below.
+The caller frees it with
+.BR uapi16_error_free (3).
+.SH ERRORS
+.TP
+.BR E2BIG " (" UAPI16_ERROR_TOO_LARGE )
+.RB ( uapi16_writer_begin (),
+.BR uapi16_writer_write_file (),
+.BR uapi16_writer_write_signature ())
+The record would be larger than
+.BR UAPI16_RECORD_SIZE_MAX .
+.TP
+.BR E2BIG " (" UAPI16_ERROR_TOO_MANY_SIGNATURES )
+.RB ( uapi16_writer_write_signature ())
+The writer has already written the maximum number of signature objects, see
+.BR uapi16_writer_set_max_signatures ().
+.TP
+.B E2BIG
+.RB ( uapi16_writer_set_verifier ())
+.I size
+is larger than the
+.I uapi16_verifier_ops_t
+of this library, and
+.I *ops
+sets a field that this library does not know.
+.TP
+.BR EBADF " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_writer_open ())
+.I fd
+is negative.
+.TP
+.BR EBADMSG " (" UAPI16_ERROR_MANIFEST )
+.RB ( uapi16_writer_begin ())
+The root breaks a rule of the specification.
+.BR uapi16_error_manifest_problem (3)
+and
+.BR uapi16_error_field (3)
+return the rule and the field.
+.TP
+.BR EBADMSG " (" UAPI16_ERROR_MANIFEST )
+.RB ( uapi16_writer_write_file ())
+.I object
+breaks a rule of the specification, or is out of place in the manifest,
+such as after a signature object.
+.BR uapi16_error_manifest_problem (3)
+and
+.BR uapi16_error_field (3)
+return the rule and the field.
+.TP
+.BR EBADMSG " (" UAPI16_ERROR_MANIFEST )
+.RB ( uapi16_writer_write_signature ())
+.I signature
+breaks a rule of the specification.
+.BR uapi16_error_manifest_problem (3)
+and
+.BR uapi16_error_field (3)
+return the rule and the field.
+.TP
+.BR ECHILD " (" UAPI16_ERROR_INVALID_ARGUMENT )
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I writer
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I reterr_error
+points to a pointer that is not NULL, such as an error that was not freed.
+In that case, the function stores no error.
+.TP
+.B EINVAL
+.RB ( uapi16_writer_set_signed_part_fn (),
+.BR uapi16_writer_set_verifier ())
+.I fn
+or
+.I ops\->verify
+is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_writer_set_signed_part_fn ())
+The writer already has a callback.
+.TP
+.B EINVAL
+.RB ( uapi16_writer_set_signed_part_fn ())
+The writer has already begun, see
+.BR uapi16_writer_begin ().
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_writer_begin ())
+.I root
+is not a root: its name is not empty.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_writer_begin (),
+.BR uapi16_writer_begin_signatures ())
+The writer has already begun.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_writer_begin_signatures ())
+The writer has a callback, see
+.BR uapi16_writer_set_signed_part_fn (),
+or a verifier with an
+.I ops\->signed_part
+callback, see
+.BR uapi16_writer_set_verifier ().
+Neither would receive the signed part.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_writer_write_file (),
+.BR uapi16_writer_write_signature ())
+The writer has not begun.
+.TP
+.B EINVAL
+.RB ( uapi16_writer_set_verifier ())
+.I mechanisms
+or
+.I ops
+is NULL, or
+.I n_mechanisms
+is 0.
+.TP
+.B EINVAL
+.RB ( uapi16_writer_set_verifier ())
+A mechanism is NULL, is not UTF\-8, or contains a Unicode noncharacter.
+.TP
+.B EINVAL
+.RB ( uapi16_writer_set_verifier ())
+.I size
+is smaller than the first version of
+.IR uapi16_verifier_ops_t ,
+or larger than
+.BR PTRDIFF_MAX .
+.TP
+.B EINVAL
+.RB ( uapi16_writer_set_verifier ())
+The writer already has a verifier.
+.TP
+.B EINVAL
+.RB ( uapi16_writer_set_verifier ())
+.I ops\->signed_part
+is not NULL, and the writer has already begun.
+.TP
+.B EINVAL
+.RB ( uapi16_writer_set_max_signatures ())
+The writer has already written a signature object.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_writer_finish (),
+.BR uapi16_writer_finish_unsigned ())
+The writer has not begun.
+It is finished anyway.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_writer_finish_unsigned ())
+The writer has written a signature object.
+In that case, the writer is not changed.
+.TP
+.BR EKEYREJECTED " (" UAPI16_ERROR_NOT_VERIFIED )
+.RB ( uapi16_writer_write_signature ())
+The writer has a verifier, and the verifier did not return
+.B UAPI16_VERDICT_VERIFIED
+for
+.IR signature ,
+or
+.I signature
+has a mechanism that is not one of the verifier's.
+.TP
+.BR ENOKEY " (" UAPI16_ERROR_UNSIGNED )
+.RB ( uapi16_writer_finish ())
+The writer expects a signature, and no signature object was written.
+.TP
+.BR ESTALE " (" UAPI16_ERROR_ENDED )
+The writer is finished, or an earlier write or callback failed and ended
+it.
+A later call to a finish function returns the result of the first instead.
+The error of a failed write describes that failure, with its record.
+.P
+.BR uapi16_writer_begin (),
+.BR uapi16_writer_write_file (),
+.BR uapi16_writer_write_signature (),
+.BR uapi16_writer_finish ()
+and
+.BR uapi16_writer_finish_unsigned ()
+can also fail with any error of
+.BR write (2).
+The kind of such an error is
+.BR UAPI16_ERROR_IO .
+.P
+If a callback of the writer or of its verifier fails, the function that ran
+it fails with the errno that the callback returned, and the writer is
+ended.
+The kind of such an error is
+.BR UAPI16_ERROR_CALLBACK .
+See
+.BR uapi16_signed_part_fn_t (3)
+and
+.BR uapi16_verify_fn_t (3).
+.SH "SEE ALSO"
+.BR fork (2),
+.BR write (2),
+.BR libuapi16 (3),
+.BR uapi16_error (3),
+.BR uapi16_file_object (3),
+.BR uapi16_file_object_set_features (3),
+.BR uapi16_reader (3),
+.BR uapi16_verifier_ops_t (3)

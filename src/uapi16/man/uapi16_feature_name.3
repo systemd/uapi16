@@ -1,0 +1,260 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_FEATURE_NAME 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_feature_name, uapi16_feature_from_name, uapi16_feature_next, uapi16_feature_is_default, uapi16_feature_t \- convert features to and from their names
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "enum uapi16_feature_t {"
+.B "        UAPI16_FEATURE_NONE = 0,"
+.B "        UAPI16_FEATURE_MODE = 1,"
+.B "        UAPI16_FEATURE_UID = 2,"
+.B "        UAPI16_FEATURE_GID = 3,"
+.B "        UAPI16_FEATURE_USER_NAME = 4,"
+.B "        UAPI16_FEATURE_GROUP_NAME = 5,"
+.B "        UAPI16_FEATURE_SIZE = 6,"
+.B "        UAPI16_FEATURE_SHA256 = 7,"
+.B "        UAPI16_FEATURE_SYMLINK = 8,"
+.B "        UAPI16_FEATURE_DEVICE = 9,"
+.B "        UAPI16_FEATURE_HARDLINK = 10,"
+.B "        UAPI16_FEATURE_MTIME = 11,"
+.B "        UAPI16_FEATURE_USER_XATTR = 12,"
+.B "        UAPI16_FEATURE_FLAG_HIDDEN = 13,"
+.B "        UAPI16_FEATURE_FLAG_SYSTEM = 14,"
+.B "        UAPI16_FEATURE_FLAG_ARCHIVE = 15,"
+.B "        UAPI16_FEATURE_FLAG_APPEND_ONLY = 16,"
+.B "        UAPI16_FEATURE_FLAG_IMMUTABLE = 17,"
+.B "        UAPI16_FEATURE_FLAG_NO_ATIME = 18,"
+.B "        UAPI16_FEATURE_FLAG_NO_COW = 19,"
+.B "        UAPI16_FEATURE_FLAG_NO_DUMP = 20,"
+.B "        UAPI16_FEATURE_READ_ONLY = 21,"
+.B "        UAPI16_FEATURE_FS_UUID = 22,"
+.B "        UAPI16_FEATURE_FS_LABEL = 23,"
+.B "        UAPI16_FEATURE_FAT_SERIAL = 24,"
+.B "        UAPI16_FEATURE_GPT_LABEL = 25,"
+.B "        UAPI16_FEATURE_GPT_UUID = 26,"
+.B "        UAPI16_FEATURE_GPT_TYPE_UUID = 27,"
+.B "        UAPI16_FEATURE_GPT_DISK_UUID = 28,"
+.B "        UAPI16_FEATURE_GPT_FLAGS = 29,"
+.B "        UAPI16_FEATURE_GPT_FLAG_NO_AUTO = 30,"
+.B "        UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM = 31,"
+.B };
+.B "typedef uint32_t uapi16_feature_t;  /* enum in C23 and C++ */"
+.P
+.BI "const char *uapi16_feature_name(uapi16_feature_t " feature );
+.P
+.BI "uapi16_feature_t uapi16_feature_from_name(const char *" name );
+.P
+.BI "uapi16_feature_t uapi16_feature_next(uapi16_feature_t " after );
+.P
+.BI "bool uapi16_feature_is_default(uapi16_feature_t " feature );
+.fi
+.SH DESCRIPTION
+These functions convert features to and from their names, and list the
+features that the loaded library knows.
+.SS uapi16_feature_name()
+.BR uapi16_feature_name ()
+returns the name that the specification gives the feature
+.IR feature ,
+such as "user-xattr" for
+.BR UAPI16_FEATURE_USER_XATTR .
+The string is a constant of the library.
+.SS uapi16_feature_from_name()
+.BR uapi16_feature_from_name ()
+returns the feature with the name
+.IR name ,
+as the specification spells it.
+For a name that only a later version of the library knows, it returns
+.BR UAPI16_FEATURE_NONE .
+A function given
+.B UAPI16_FEATURE_NONE
+fails with
+.BR EINVAL .
+A caller that looks features up by name should check for
+.BR UAPI16_FEATURE_NONE ,
+which means that the loaded library does not know the name.
+.SS uapi16_feature_next()
+.BR uapi16_feature_next ()
+returns the feature after
+.I after
+among those of the library that is loaded, in the order of their numbers.
+With
+.B UAPI16_FEATURE_NONE
+as
+.IR after ,
+it returns the first one.
+So a loop that starts with
+.B UAPI16_FEATURE_NONE
+and ends when
+.BR uapi16_feature_next ()
+returns
+.B UAPI16_FEATURE_NONE
+again visits each feature of the library once.
+A later uapi16.h can name more features than the loaded library knows.
+.SS uapi16_feature_is_default()
+.BR uapi16_feature_is_default ()
+returns whether the feature
+.I feature
+is one of the default features: those that a manifest records if its root
+lists none, and those of new options and of a new root, see
+.BR uapi16_manifest_options_new (3)
+and
+.BR uapi16_file_object_new (3).
+.SS uapi16_feature_t
+.I uapi16_feature_t
+names a feature of a manifest: a kind of information that its file objects
+record.
+The features are those of the specification, which spells them in lowercase
+with hyphens:
+.B UAPI16_FEATURE_USER_XATTR
+is user-xattr, see
+.BR uapi16_feature_name ().
+A later version of the library adds features after the last one, with the
+next numbers, and never renumbers one.
+.P
+The partition features,
+.B UAPI16_FEATURE_GPT_LABEL
+to
+.BR UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM ,
+do not apply to a tree of files.
+A manifest writer refuses options that record one of them, but a
+.I uapi16_writer
+accepts them.
+.TP
+.B UAPI16_FEATURE_NONE
+No feature.
+.BR uapi16_feature_from_name ()
+returns it for a name that no feature of this version of the library has.
+.TP
+.B UAPI16_FEATURE_MODE
+The access mode.
+.TP
+.B UAPI16_FEATURE_UID
+The user ID of the owner.
+.TP
+.B UAPI16_FEATURE_GID
+The group ID of the owner.
+.TP
+.B UAPI16_FEATURE_USER_NAME
+The name of the user that owns the file, from the user database of the
+host.
+.TP
+.B UAPI16_FEATURE_GROUP_NAME
+The name of the group that owns the file, from the user database of the
+host.
+.TP
+.B UAPI16_FEATURE_SIZE
+The size of the data of a regular file.
+.TP
+.B UAPI16_FEATURE_SHA256
+The SHA\-256 hash of the data of a regular file.
+.TP
+.B UAPI16_FEATURE_SYMLINK
+The targets of symbolic links.
+.TP
+.B UAPI16_FEATURE_DEVICE
+The major and minor numbers of device nodes.
+.TP
+.B UAPI16_FEATURE_HARDLINK
+Which file objects are names of one file.
+.TP
+.B UAPI16_FEATURE_MTIME
+The modification time.
+.TP
+.B UAPI16_FEATURE_USER_XATTR
+The extended attributes of the user namespace.
+.TP
+.B UAPI16_FEATURE_FLAG_HIDDEN
+The DOS attribute hidden.
+.TP
+.B UAPI16_FEATURE_FLAG_SYSTEM
+The DOS attribute system.
+.TP
+.B UAPI16_FEATURE_FLAG_ARCHIVE
+The DOS attribute archive.
+.TP
+.B UAPI16_FEATURE_FLAG_APPEND_ONLY
+The inode flag append only,
+.BR FS_APPEND_FL .
+.TP
+.B UAPI16_FEATURE_FLAG_IMMUTABLE
+The inode flag immutable,
+.BR FS_IMMUTABLE_FL .
+.TP
+.B UAPI16_FEATURE_FLAG_NO_ATIME
+The inode flag no atime updates,
+.BR FS_NOATIME_FL .
+.TP
+.B UAPI16_FEATURE_FLAG_NO_COW
+The inode flag no copy on write,
+.BR FS_NOCOW_FL .
+.TP
+.B UAPI16_FEATURE_FLAG_NO_DUMP
+The inode flag no dump,
+.BR FS_NODUMP_FL .
+.TP
+.B UAPI16_FEATURE_READ_ONLY
+Whether a file is read-only.
+.TP
+.B UAPI16_FEATURE_FS_UUID
+The UUID of the file system of the root.
+.TP
+.B UAPI16_FEATURE_FS_LABEL
+The label of the file system of the root.
+.TP
+.B UAPI16_FEATURE_FAT_SERIAL
+The volume serial number of the FAT or exFAT file system of the root.
+.TP
+.B UAPI16_FEATURE_GPT_LABEL
+The partition label.
+.TP
+.B UAPI16_FEATURE_GPT_UUID
+The partition UUID.
+.TP
+.B UAPI16_FEATURE_GPT_TYPE_UUID
+The partition type UUID.
+.TP
+.B UAPI16_FEATURE_GPT_DISK_UUID
+The disk UUID of a partition table.
+.TP
+.B UAPI16_FEATURE_GPT_FLAGS
+The partition attribute flags.
+.TP
+.B UAPI16_FEATURE_GPT_FLAG_NO_AUTO
+The "no auto" partition attribute flag.
+.TP
+.B UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM
+The "grow file system" partition attribute flag.
+.SH "RETURN VALUE"
+.BR uapi16_feature_name ()
+returns the name, or NULL for a number that is not a feature of this
+version of the library.
+.P
+.BR uapi16_feature_from_name ()
+returns the feature, or
+.B UAPI16_FEATURE_NONE
+for a name that no feature of this version of the library has, or for NULL.
+.P
+.BR uapi16_feature_next ()
+returns the next feature, or
+.B UAPI16_FEATURE_NONE
+after the last one or after a number that is not a feature of this version
+of the library.
+.P
+.BR uapi16_feature_is_default ()
+returns true for a default feature, and false otherwise, including for
+.B UAPI16_FEATURE_NONE
+and for a number that is not a feature of this version of the library.
+.SH "SEE ALSO"
+.BR libuapi16 (3),
+.BR uapi16_file_object (3),
+.BR uapi16_manifest_options (3),
+.BR uapi16_writer (3)

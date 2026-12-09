@@ -1,0 +1,176 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_MANIFEST_REPORT 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_manifest_report, uapi16_manifest_report_files, uapi16_manifest_report_directories, uapi16_manifest_report_others, uapi16_manifest_report_bytes, uapi16_manifest_report_entries_omitted, uapi16_manifest_report_fields_omitted, uapi16_manifest_report_feature_dropped, uapi16_manifest_report_free, uapi16_manifest_report_freep \- get the counts of a written manifest
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef struct uapi16_manifest_report uapi16_manifest_report;"
+.P
+.BI "int uapi16_manifest_report_files(const uapi16_manifest_report *" report ,
+.BI "                                 uint64_t *" ret_files );
+.P
+.B "int uapi16_manifest_report_directories("
+.BI "        const uapi16_manifest_report *" report ,
+.BI "        uint64_t *" ret_directories );
+.P
+.B "int uapi16_manifest_report_others("
+.BI "        const uapi16_manifest_report *" report ", uint64_t *" ret_others );
+.P
+.BI "int uapi16_manifest_report_bytes(const uapi16_manifest_report *" report ,
+.BI "                                 uint64_t *" ret_bytes );
+.P
+.B "int uapi16_manifest_report_entries_omitted("
+.BI "        const uapi16_manifest_report *" report ,
+.BI "        uint64_t *" ret_entries_omitted );
+.P
+.B "int uapi16_manifest_report_fields_omitted("
+.BI "        const uapi16_manifest_report *" report ,
+.BI "        uint64_t *" ret_fields_omitted );
+.P
+.B "bool uapi16_manifest_report_feature_dropped("
+.BI "        const uapi16_manifest_report *" report ,
+.BI "        uapi16_feature_t " feature );
+.P
+.B "uapi16_manifest_report *uapi16_manifest_report_free("
+.BI "        uapi16_manifest_report *" report );
+.P
+.BI "void uapi16_manifest_report_freep(uapi16_manifest_report **" report );
+.fi
+.SH DESCRIPTION
+A
+.I uapi16_manifest_report
+counts what a manifest lists, per file object, so a file with three names
+counts three times.
+.BR uapi16_manifest_writer_finish_signed_part (3),
+.BR uapi16_manifest_writer_finish (3)
+and
+.BR uapi16_manifest_writer_finish_unsigned (3)
+create one, and
+.BR uapi16_manifest_report_free ()
+frees it.
+Any thread can read a report, and so can the child of a
+.BR fork (2).
+.SS uapi16_manifest_report_files()
+.BR uapi16_manifest_report_files ()
+stores the number of regular files that the manifest lists in
+.IR *ret_files .
+.SS uapi16_manifest_report_directories()
+.BR uapi16_manifest_report_directories ()
+stores the number of directories that the manifest lists, the root
+included, in
+.IR *ret_directories .
+.SS uapi16_manifest_report_others()
+.BR uapi16_manifest_report_others ()
+stores the number of other files that the manifest lists in
+.IR *ret_others :
+symbolic links, FIFOs, device nodes and sockets.
+.SS uapi16_manifest_report_bytes()
+.BR uapi16_manifest_report_bytes ()
+stores the total size of the regular files in
+.IR *ret_bytes .
+The data of a file with several names counts once for each name.
+.SS uapi16_manifest_report_entries_omitted()
+.BR uapi16_manifest_report_entries_omitted ()
+stores in
+.I *ret_entries_omitted
+the number of files that the walk of
+.BR uapi16_manifest_writer_add_tree (3)
+left out because of
+.BR UAPI16_ADD_GRACEFUL ,
+see
+.IR uapi16_add_flag_t .
+An omitted directory counts once, whatever it contains.
+.SS uapi16_manifest_report_fields_omitted()
+.BR uapi16_manifest_report_fields_omitted ()
+stores in
+.I *ret_fields_omitted
+the number of fields that the walk of
+.BR uapi16_manifest_writer_add_tree (3)
+left out of the file objects because it cannot read their value or a
+manifest cannot hold it:
+.IP \[bu] 3
+the names of owners that the user database does not have
+.IP \[bu] 3
+the user and group IDs 65535 and 4294967295
+.IP \[bu] 3
+modification times before 1970 or after 2554
+.IP \[bu] 3
+the hash of the data of a regular file that a walk with
+.B UAPI16_ADD_GRACEFUL
+may not read
+.IP \[bu] 3
+a file system UUID or volume serial number that the kernel does not report,
+see
+.B UAPI16_ADD_ONLY_AVAILABLE_FEATURES
+.P
+A field that the file system does not have is not counted, and neither is a
+field of a feature that
+.B UAPI16_ADD_ONLY_AVAILABLE_FEATURES
+dropped.
+.SS uapi16_manifest_report_feature_dropped()
+.BR uapi16_manifest_report_feature_dropped ()
+returns whether
+.B UAPI16_ADD_ONLY_AVAILABLE_FEATURES
+dropped the feature
+.I feature
+from the manifest, because a file system of the walk cannot provide it.
+The manifest does not declare a dropped feature, and no file object has its
+fields.
+.SS uapi16_manifest_report_free()
+.BR uapi16_manifest_report_free ()
+frees
+.IR report .
+.I report
+may be NULL.
+.SS uapi16_manifest_report_freep()
+.BR uapi16_manifest_report_freep ()
+frees
+.I *report
+with
+.BR uapi16_manifest_report_free ()
+unless it is NULL, and sets it to NULL, for variables declared with
+.IR __attribute__((cleanup(uapi16_manifest_report_freep))) .
+See
+.BR libuapi16 (3)
+for
+.BR UAPI16_NO_FREEP .
+.SH "RETURN VALUE"
+.BR uapi16_manifest_report_feature_dropped ()
+returns true if the feature was dropped, and false otherwise, including
+when
+.I report
+is NULL, or
+.I feature
+is
+.B UAPI16_FEATURE_NONE
+or a feature that this version of the library does not define.
+.P
+.BR uapi16_manifest_report_free ()
+returns NULL.
+.P
+.BR uapi16_manifest_report_freep ()
+returns no value.
+.P
+The other functions return 0 on success, or a negative errno value on
+failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.I report
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.SH "SEE ALSO"
+.BR fork (2),
+.BR libuapi16 (3),
+.BR uapi16_feature_name (3),
+.BR uapi16_manifest_writer (3)

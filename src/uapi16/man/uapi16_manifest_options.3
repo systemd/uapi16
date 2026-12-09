@@ -1,0 +1,178 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_MANIFEST_OPTIONS 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_manifest_options, uapi16_manifest_options_new, uapi16_manifest_options_set_features, uapi16_manifest_options_add_feature, uapi16_manifest_options_remove_feature, uapi16_manifest_options_set_sync, uapi16_manifest_options_free, uapi16_manifest_options_freep \- create and set the options of a manifest writer
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef struct uapi16_manifest_options uapi16_manifest_options;"
+.P
+.B "int uapi16_manifest_options_new("
+.BI "        uapi16_manifest_options **" ret_options );
+.P
+.B "int uapi16_manifest_options_set_features("
+.BI "        uapi16_manifest_options *" options ,
+.BI "        const uapi16_feature_t *" features ", size_t " n_features );
+.P
+.B "int uapi16_manifest_options_add_feature("
+.BI "        uapi16_manifest_options *" options ", uapi16_feature_t " feature );
+.P
+.B "int uapi16_manifest_options_remove_feature("
+.BI "        uapi16_manifest_options *" options ", uapi16_feature_t " feature );
+.P
+.BI "int uapi16_manifest_options_set_sync(uapi16_manifest_options *" options ,
+.BI "                                     bool " sync );
+.P
+.B "uapi16_manifest_options *uapi16_manifest_options_free("
+.BI "        uapi16_manifest_options *" options );
+.P
+.BI "void uapi16_manifest_options_freep(uapi16_manifest_options **" options );
+.fi
+.SH DESCRIPTION
+A
+.I uapi16_manifest_options
+holds the options of a manifest writer: the features that the manifest
+records, and whether the writer syncs a new file.
+.BR uapi16_manifest_options_new ()
+creates options, and
+.BR uapi16_manifest_options_free ()
+frees them.
+A writer copies the options that it is created with.
+.SS uapi16_manifest_options_new()
+.BR uapi16_manifest_options_new ()
+creates options with the default features and with syncing off, and stores
+them in
+.IR *ret_options .
+The default features are those of a manifest that lists none:
+.BR UAPI16_FEATURE_MODE ,
+.BR UAPI16_FEATURE_UID ,
+.BR UAPI16_FEATURE_GID ,
+.BR UAPI16_FEATURE_SIZE ,
+.BR UAPI16_FEATURE_SHA256 ,
+.BR UAPI16_FEATURE_SYMLINK ,
+.B UAPI16_FEATURE_DEVICE
+and
+.BR UAPI16_FEATURE_HARDLINK .
+.SS uapi16_manifest_options_set_features()
+.BR uapi16_manifest_options_set_features ()
+sets the features that the manifest records to the
+.I n_features
+features at
+.IR features ,
+and no others.
+If
+.I features
+is NULL or
+.I n_features
+is 0, the manifest records no features.
+A feature that is listed twice counts once.
+On failure, the options are unchanged.
+The partition features, see
+.BR uapi16_feature_name (3),
+are accepted here, but
+.BR uapi16_manifest_writer_create_at (3)
+and
+.BR uapi16_manifest_writer_open (3)
+refuse options that record them.
+.SS uapi16_manifest_options_add_feature()
+.BR uapi16_manifest_options_add_feature ()
+adds the feature
+.I feature
+to the features that the manifest records.
+.SS uapi16_manifest_options_remove_feature()
+.BR uapi16_manifest_options_remove_feature ()
+removes the feature
+.I feature
+from the features that the manifest records.
+A feature that this version of the library does not define cannot be
+recorded, so removing it has no effect.
+.SS uapi16_manifest_options_set_sync()
+.BR uapi16_manifest_options_set_sync ()
+sets whether
+.BR uapi16_manifest_writer_finish (3)
+syncs the new file of
+.BR uapi16_manifest_writer_create_at (3)
+and its directory before it returns.
+By default it does not.
+The writer never syncs the file descriptor of
+.BR uapi16_manifest_writer_open (3).
+Its caller must sync it if needed.
+.SS uapi16_manifest_options_free()
+.BR uapi16_manifest_options_free ()
+frees
+.IR options .
+.I options
+may be NULL.
+.SS uapi16_manifest_options_freep()
+.BR uapi16_manifest_options_freep ()
+frees
+.I *options
+with
+.BR uapi16_manifest_options_free ()
+unless it is NULL, and sets it to NULL, for variables declared with
+.IR __attribute__((cleanup(uapi16_manifest_options_freep))) .
+See
+.BR libuapi16 (3)
+for
+.BR UAPI16_NO_FREEP .
+.SH "RETURN VALUE"
+.BR uapi16_manifest_options_free ()
+returns NULL.
+.P
+.BR uapi16_manifest_options_freep ()
+returns no value.
+.P
+The other functions return 0 on success, or a negative errno value on
+failure.
+.SH ERRORS
+.TP
+.B ECHILD
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.B EINVAL
+.I options
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_manifest_options_set_features ())
+The list contains
+.B UAPI16_FEATURE_NONE
+or a number above
+.BR INT_MAX .
+.TP
+.B EINVAL
+.RB ( uapi16_manifest_options_add_feature (),
+.BR uapi16_manifest_options_remove_feature ())
+.I feature
+is
+.B UAPI16_FEATURE_NONE
+or a number above
+.BR INT_MAX .
+.TP
+.B EOPNOTSUPP
+.RB ( uapi16_manifest_options_set_features ())
+The list contains a feature that this version of the library does not
+define, and no value that fails with
+.BR EINVAL .
+.TP
+.B EOPNOTSUPP
+.RB ( uapi16_manifest_options_add_feature ())
+.I feature
+is a feature that this version of the library does not define.
+.SH "SEE ALSO"
+.BR fork (2),
+.BR libuapi16 (3),
+.BR uapi16_feature_name (3),
+.BR uapi16_manifest_writer (3)

@@ -1117,16 +1117,19 @@ fn kinds_and_errnos() {
     );
 }
 
-/// The header lists the names of the rules: every one of
-/// [`ManifestProblem::ALL`], in its order, and no other.
+/// The header gives the name of each rule at the end of the comment of
+/// its enumerator, in parentheses: every one of [`ManifestProblem::ALL`],
+/// in its order, and no other.
 #[test]
 fn the_header_names_every_rule() {
     let header = include_str!("../uapi16.h");
-    let (_, names) = header.split_once(" * The names are ").unwrap();
-    let (names, _) = names
-        .split_once(".\n */\nconst char *uapi16_manifest_problem_name(")
-        .unwrap();
-    let listed: Vec<&str> = names.split('"').skip(1).step_by(2).collect();
+    let (_, body) = header.split_once("enum uapi16_manifest_problem_t\n").unwrap();
+    let (body, _) = body.split_once("\n};\n").unwrap();
+    let listed: Vec<&str> = body
+        .split("*/")
+        .filter_map(|comment| comment.rsplit_once("(\""))
+        .map(|(_, name)| name.split_once("\")").unwrap().0)
+        .collect();
     let rules: Vec<&str> = ManifestProblem::ALL.iter().map(|problem| problem.as_str()).collect();
     assert_eq!(listed, rules);
 }

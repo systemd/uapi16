@@ -1,0 +1,194 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_FILE_OBJECT_SET_EXTENSIONS 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_file_object_set_extensions, uapi16_file_object_add_extension, uapi16_file_object_extensions, uapi16_file_object_extension, uapi16_file_object_extension_value, uapi16_extension_t \- get and set the extension fields of a file object
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef struct {"
+.BI "        const char *" name ;
+.BI "        const char *" value ;
+.B "} uapi16_extension_t;"
+.P
+.BI "int uapi16_file_object_set_extensions(uapi16_file_object *" object ,
+.BI "        const uapi16_extension_t *" extensions ", size_t " n_extensions ,
+.BI "        uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_file_object_add_extension(uapi16_file_object *" object ,
+.BI "                                     const char *" name ,
+.BI "                                     const char *" value ,
+.BI "                                     uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_file_object_extensions(const uapi16_file_object *" object ,
+.BI "                                  size_t *" ret_count );
+.P
+.BI "int uapi16_file_object_extension(const uapi16_file_object *" object ,
+.BI "                                 size_t " index ,
+.BI "                                 uapi16_extension_t *" ret_extension );
+.P
+.B "int uapi16_file_object_extension_value("
+.BI "        const uapi16_file_object *" object ", const char *" name ,
+.BI "        const char **" ret_value );
+.fi
+.SH DESCRIPTION
+These functions get and set the extension fields of a
+.BR uapi16_file_object (3),
+the fields that a vendor adds to it.
+.SS uapi16_file_object_set_extensions()
+.BR uapi16_file_object_set_extensions ()
+replaces the extension fields of the object with the
+.I n_extensions
+fields at
+.IR extensions .
+If
+.I extensions
+is NULL or
+.I n_extensions
+is 0, the object has no extension fields afterwards.
+The function checks each field as
+.BR uapi16_file_object_add_extension ()
+checks its arguments.
+On failure, the object is unchanged.
+.I extensions
+may point to names and values that the object itself returned.
+.SS uapi16_file_object_add_extension()
+.BR uapi16_file_object_add_extension ()
+adds the extension field
+.I name
+with the JSON text
+.I value
+as its value, or sets the value if the object already has the field.
+The object keeps the value without the whitespace between its tokens.
+The name of an extension field has the form x<Vendor>Foobar: an x, an ASCII
+uppercase letter, and then anything that a string may hold.
+The value is one JSON value that a reader accepts, other than null.
+To remove a field, call
+.BR uapi16_file_object_set_extensions ()
+without it.
+.SS uapi16_file_object_extensions()
+.BR uapi16_file_object_extensions ()
+stores the number of extension fields of the object in
+.IR *ret_count .
+.SS uapi16_file_object_extension()
+.BR uapi16_file_object_extension ()
+stores the extension field at
+.I index
+in
+.IR *ret_extension ,
+counting from 0 in the order of the names.
+The name and the value belong to the object, and stay valid until its
+extension fields change or the object is freed.
+.SS uapi16_file_object_extension_value()
+.BR uapi16_file_object_extension_value ()
+stores the value of the extension field
+.I name
+in
+.IR *ret_value .
+The value belongs to the object, and stays valid until its extension fields
+change or the object is freed.
+.SS uapi16_extension_t
+.I uapi16_extension_t
+holds an extension field of an object, as
+.BR uapi16_file_object_extension ()
+returns it and
+.BR uapi16_file_object_set_extensions ()
+takes it: a name of the form x<Vendor>Foobar, such as "xAmutableQuarry",
+and its value, one JSON value as text.
+The strings that an object returns belong to it.
+.TP
+.I name
+The name.
+.TP
+.I value
+The value, as null-terminated JSON text.
+.SH "RETURN VALUE"
+These functions return 0 on success, or a negative errno value on failure.
+.P
+On failure, the functions that take
+.I reterr_error
+also store an error in
+.IR *reterr_error ,
+unless
+.I reterr_error
+is NULL.
+Its kind is the one given in parentheses after the errno below.
+The caller frees it with
+.BR uapi16_error_free (3).
+.SH ERRORS
+.TP
+.BR ECHILD " (" UAPI16_ERROR_INVALID_ARGUMENT )
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I object
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I reterr_error
+points to a pointer that is not NULL, such as an error that was not freed.
+In that case, the function stores no error.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_file_object_set_extensions ())
+A field has a name or a value that
+.BR uapi16_file_object_add_extension ()
+refuses, or two fields have the same name.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_file_object_add_extension ())
+.I name
+or
+.I value
+is NULL.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_file_object_add_extension ())
+.I name
+is not the name of an extension field.
+.BR uapi16_error_name_problem (3)
+returns
+.B UAPI16_NAME_PROBLEM_NOT_UTF8
+for a name that is not UTF\-8, and
+.B UAPI16_NAME_PROBLEM_NONCHARACTER
+for a name of the right form that contains a Unicode noncharacter.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_file_object_add_extension ())
+.I value
+is the JSON literal null, or is not a single JSON value that a reader
+accepts.
+.BR uapi16_error_manifest_problem (3)
+returns the rule that it breaks, and the message names the byte.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_extension ())
+.I index
+is not smaller than the number that
+.BR uapi16_file_object_extensions ()
+stores.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_extension_value ())
+.I name
+is NULL or not UTF\-8.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_extension_value ())
+The object has no extension field of that name.
+.SH "SEE ALSO"
+.BR fork (2),
+.BR libuapi16 (3),
+.BR uapi16_error (3),
+.BR uapi16_file_object (3)

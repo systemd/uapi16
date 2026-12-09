@@ -1,0 +1,836 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_FILE_OBJECT_NEXT_SOURCE 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_file_object_next_source, uapi16_file_object_source_http_header, uapi16_accept_from_encoding, uapi16_refused_name, uapi16_source_t, uapi16_source_kind_t, uapi16_source_flag_t, uapi16_source_has_t, uapi16_refused_t, uapi16_accept_flag_t, uapi16_accept_flags_t \- list the sources of the data of a file object
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef struct {"
+.BI "        uint64_t " mask ;
+.BI "        size_t " index ;
+.BI "        uapi16_source_kind_t " kind ;
+.BI "        uint64_t " flags ;
+.BI "        uapi16_refused_t " refused ;
+.BI "        const char *" file ;
+.BI "        const char *" url ;
+.BI "        size_t " n_http_headers ;
+.BI "        const void *" literal ;
+.BI "        size_t " literal_size ;
+.BI "        const char *" encoding ;
+.BI "        uint64_t " encoded_size ;
+.BI "        uapi16_sha256_digest_t " encoded_sha256 ;
+.BI "        uint64_t " original_size ;
+.BI "        uapi16_sha256_digest_t " original_sha256 ;
+.BI "        uint64_t " offset ;
+.BI "        uint64_t " stored_offset ;
+.BI "        uint64_t " stored_size ;
+.BI "        uapi16_sha256_digest_t " stored_sha256 ;
+.BI "        uint64_t " decoded_size ;
+.BI "        uapi16_sha256_digest_t " decoded_sha256 ;
+.BI "        uint64_t " cut_offset ;
+.BI "        uint64_t " data_size ;
+.BI "        uapi16_sha256_digest_t " data_sha256 ;
+.B "} uapi16_source_t;"
+.P
+.B "enum uapi16_source_kind_t {"
+.B "        UAPI16_SOURCE_KIND_FILE = 0,"
+.B "        UAPI16_SOURCE_KIND_URL = 1,"
+.B "        UAPI16_SOURCE_KIND_LITERAL = 2,"
+.B };
+.B "typedef uint64_t uapi16_source_kind_t;  /* enum in C23 and C++ */"
+.P
+.B "enum uapi16_source_flag_t {"
+.B "        UAPI16_SOURCE_FLAG_IMPLIED = (1 << 0),"
+.B "        UAPI16_SOURCE_FLAG_RANGE = (1 << 1),"
+.B "        UAPI16_SOURCE_FLAG_CUT = (1 << 2),"
+.B };
+.B "typedef uint64_t uapi16_source_flag_t;  /* enum in C23 and C++ */"
+.P
+.B "enum uapi16_source_has_t {"
+.B "        UAPI16_SOURCE_HAS_FILE = (1 << 0),"
+.B "        UAPI16_SOURCE_HAS_URL = (1 << 1),"
+.B "        UAPI16_SOURCE_HAS_LITERAL = (1 << 2),"
+.B "        UAPI16_SOURCE_HAS_ENCODING = (1 << 3),"
+.B "        UAPI16_SOURCE_HAS_ENCODED_SIZE = (1 << 4),"
+.B "        UAPI16_SOURCE_HAS_ENCODED_SHA256 = (1 << 5),"
+.B "        UAPI16_SOURCE_HAS_ORIGINAL_SIZE = (1 << 6),"
+.B "        UAPI16_SOURCE_HAS_ORIGINAL_SHA256 = (1 << 7),"
+.B "        UAPI16_SOURCE_HAS_STORED_SIZE = (1 << 8),"
+.B "        UAPI16_SOURCE_HAS_STORED_SHA256 = (1 << 9),"
+.B "        UAPI16_SOURCE_HAS_DECODED_SIZE = (1 << 10),"
+.B "        UAPI16_SOURCE_HAS_DECODED_SHA256 = (1 << 11),"
+.B "        UAPI16_SOURCE_HAS_DATA_SIZE = (1 << 12),"
+.B "        UAPI16_SOURCE_HAS_DATA_SHA256 = (1 << 13),"
+.B };
+.B "typedef uint64_t uapi16_source_has_t;  /* enum in C23 and C++ */"
+.P
+.B "enum uapi16_refused_t {"
+.B "        UAPI16_REFUSED_NONE = 0,"
+.B "        UAPI16_REFUSED_URL_SCHEME = 1,"
+.B "        UAPI16_REFUSED_IDENTITY_ENCODING = 2,"
+.B "        UAPI16_REFUSED_NO_FILE = 3,"
+.B "        UAPI16_REFUSED_ENCODING = 4,"
+.B "        UAPI16_REFUSED_CLIENT_HEADER_FIELD = 5,"
+.B "        UAPI16_REFUSED_UNVERIFIABLE = 6,"
+.B "        UAPI16_REFUSED_PART = 7,"
+.B "        UAPI16_REFUSED_SHORT_LITERAL = 8,"
+.B };
+.B "typedef uint64_t uapi16_refused_t;  /* enum in C23 and C++ */"
+.P
+.B "enum uapi16_accept_flag_t {"
+.B "        UAPI16_ACCEPT_FILE = (1 << 0),"
+.B "        UAPI16_ACCEPT_URL = (1 << 1),"
+.B "        UAPI16_ACCEPT_LITERAL = (1 << 2),"
+.B "        UAPI16_ACCEPT_UNVERIFIABLE = (1 << 3),"
+.B "        UAPI16_ACCEPT_RANGE = (1 << 4),"
+.B "        UAPI16_ACCEPT_CUT = (1 << 5),"
+.B "        UAPI16_ACCEPT_URL_OTHER = (1 << 6),"
+.B "        UAPI16_ACCEPT_ENCODING_OTHER = (1 << 7),"
+.B "        UAPI16_ACCEPT_GZIP = (1 << 16),"
+.B "        UAPI16_ACCEPT_DEFLATE = (1 << 17),"
+.B "        UAPI16_ACCEPT_BR = (1 << 18),"
+.B "        UAPI16_ACCEPT_ZSTD = (1 << 19),"
+.B "        UAPI16_ACCEPT_COMPRESS = (1 << 20),"
+.B "        UAPI16_ACCEPT_DCB = (1 << 21),"
+.B "        UAPI16_ACCEPT_DCZ = (1 << 22),"
+.B };
+.B "typedef uint64_t uapi16_accept_flag_t;  /* enum in C23 and C++ */"
+.P
+.B "typedef uint64_t uapi16_accept_flags_t;"
+.P
+.BI "int uapi16_file_object_next_source(const uapi16_file_object *" object ,
+.BI "                                   uapi16_accept_flags_t " accept ,
+.BI "                                   size_t *" cursor ,
+.BI "                                   uapi16_source_t *" ret_source ,
+.BI "                                   size_t " size );
+.P
+.B "int uapi16_file_object_source_http_header("
+.BI "        const uapi16_file_object *" object ", size_t " source_index ,
+.BI "        size_t " index ", uapi16_http_header_t *" ret_http_header );
+.P
+.BI "int uapi16_accept_from_encoding(const char *" name ,
+.BI "                                uapi16_accept_flags_t *" ret_accept );
+.P
+.BI "const char *uapi16_refused_name(uapi16_refused_t " refused );
+.fi
+.SH DESCRIPTION
+These functions list the sources of the data of a
+.BR uapi16_file_object (3):
+where a consumer can get the data of the file, and how to check it.
+.SS uapi16_file_object_next_source()
+.BR uapi16_file_object_next_source ()
+returns the next source of the data of
+.IR object ,
+in the order of the manifest.
+It stores in
+.I *ret_source
+the first source at or after
+.I *cursor
+whose kind is in
+.IR accept ,
+sets its
+.I refused
+field from the other bits of
+.IR accept ,
+and moves
+.I *cursor
+past it.
+A caller starts with a cursor of 0.
+The cursor is not the index of a source, which
+.I uapi16_source_t.index
+holds.
+Sources of other kinds are skipped.
+.P
+.I size
+is sizeof(*ret_source) as compiled by the caller, as for
+.BR clone3 (2)
+and
+.BR openat2 (2),
+so the struct needs no initializer.
+The function writes the fields that fit and no more, clears the rest, and
+sets the bits of
+.I mask
+only for the fields that fit.
+.P
+.BR uapi16_file_object_next_source ()
+does not check whether the object may be used now.
+A caller checks that with
+.BR uapi16_file_object_check_validity (3).
+.SS uapi16_file_object_source_http_header()
+.BR uapi16_file_object_source_http_header ()
+stores in
+.I *ret_http_header
+the HTTP header field at
+.IR index ,
+counting from 0, of the source of
+.I object
+whose
+.I uapi16_source_t.index
+is
+.IR source_index .
+The strings belong to the object, as those of a
+.I uapi16_source_t
+do, and the object overwrites the value with zeros when it frees it.
+.SS uapi16_accept_from_encoding()
+.BR uapi16_accept_from_encoding ()
+stores in
+.I *ret_accept
+the bit of the content coding
+.IR name ,
+ignoring the case of the name, as HTTP does.
+The bit comes from the library that is loaded, which can know codings that
+the program's uapi16.h does not name.
+A program can ask it for each coding that it decodes.
+.SS uapi16_refused_name()
+.BR uapi16_refused_name ()
+returns the name of the refusal
+.IR refused ,
+such as "unverifiable".
+The names never change.
+The string is a constant.
+.SS uapi16_source_t
+.I uapi16_source_t
+describes one place where the data of a file object is stored, as
+.BR uapi16_file_object_next_source ()
+returns it: a contents object, or, for a regular file without any, the file
+of its own name.
+It describes where the data is, how it is stored, and how to get it.
+The caller reads
+.RI [ stored_offset ,
+.I stored_offset
++
+.IR stored_size )
+of the stored bytes and checks it against
+.IR stored_sha256 .
+If the source has an encoding, the caller decodes what it read, and checks
+all of it against
+.I decoded_size
+and
+.IR decoded_sha256 .
+Then it takes
+.RI [ cut_offset ,
+.I cut_offset
++
+.IR data_size )
+of the result, and checks that against
+.IR data_sha256 .
+A size whose bit is not in
+.I mask
+extends to the end, and a hash whose bit is not in
+.I mask
+is not checked.
+.P
+The plan depends on the source:
+.IP \[bu] 3
+An encoded source: the caller reads all of it, checks it against its
+.IR encoded_sha256 ,
+decodes it, cuts the data out, and checks the data against the hash of the
+object.
+.IP \[bu] 3
+An unencoded source that has a hash of the object, or is a literal: the
+caller reads the data, checks it against the hash of all of the source if
+the data is all of it, and against the hash of the object otherwise, and
+cuts nothing.
+.I data_sha256
+is the hash of the object, unless
+.I stored_sha256
+is already that hash.
+.IP \[bu] 3
+An unencoded source without a hash of the object, but with a hash of all of
+it: the caller reads all of it, checks it against its
+.IR original_sha256 ,
+and cuts the data out.
+The plan has no
+.IR data_sha256 .
+.IP \[bu] 3
+An unencoded source without any hash: the caller reads the data, and checks
+nothing.
+.P
+For an encoded source,
+.I decoded_size
+is its
+.IR original_size ,
+and
+.I decoded_sha256
+its
+.IR original_sha256 ,
+unless that is the same hash as
+.I stored_sha256
+or
+.IR data_sha256 .
+The data starts at
+.I offset
+in the decoded source, which is
+.I stored_offset
++
+.IR cut_offset ,
+and is
+.I data_size
+long.
+.P
+.B UAPI16_SOURCE_FLAG_RANGE
+is set when the data is only a part of the stored bytes, so the caller
+reads only
+.RI [ stored_offset ,
+.I stored_offset
++
+.IR stored_size ).
+.B UAPI16_SOURCE_FLAG_CUT
+is set when the caller must read and check all of the source, and then cut
+the data out of what it read and, for an encoded source, decoded.
+A source with one of these flags is refused with
+.B UAPI16_REFUSED_PART
+unless
+.I accept
+has
+.B UAPI16_ACCEPT_RANGE
+or
+.BR UAPI16_ACCEPT_CUT ,
+respectively.
+A literal never needs
+.BR UAPI16_ACCEPT_RANGE .
+.P
+The reader checks a literal as far as it can without decoding it: the
+stored bytes against
+.I encoded_size
+and
+.IR encoded_sha256 ,
+the stored bytes of a literal without an encoding also against
+.I original_size
+and
+.IR original_sha256 ,
+and the data in it, starting at the offset and for the size of the object,
+against the hash of the object.
+So a caller does not hash a literal without an encoding again.
+A caller that decodes a literal checks the result against
+.IR decoded_size ,
+.I decoded_sha256
+and
+.I data_sha256
+itself, as for every source with an encoding.
+.P
+Every plan follows these rules, so a caller need not check them:
+.IP \[bu] 3
+A plan with
+.B UAPI16_SOURCE_FLAG_RANGE
+has neither an encoding nor
+.BR UAPI16_SOURCE_FLAG_CUT .
+.IP \[bu] 3
+A plan with
+.B UAPI16_SOURCE_FLAG_CUT
+has a
+.I stored_offset
+of 0, and a plan without it a
+.I cut_offset
+of 0.
+So at most one of the two is not 0, and with neither flag both are 0: the
+data starts at the start of the source, as it does for the implied one.
+.IP \[bu] 3
+Only a source with an encoding has
+.I decoded_size
+and
+.IR decoded_sha256 .
+.IP \[bu] 3
+A literal without an encoding has
+.I stored_size
+and
+.IR data_size ,
+and a
+.I cut_offset
+of 0: its data is
+.RI [ stored_offset ,
+.I stored_offset
++
+.IR stored_size )
+of the literal.
+An encoded literal has a
+.I stored_offset
+of 0 and
+.IR stored_size .
+The bytes to read lie inside the literal, or the source is refused with
+.BR UAPI16_REFUSED_SHORT_LITERAL ,
+whatever the caller accepts.
+.P
+The strings, the literal and the header fields belong to the object.
+They stay valid until its contents objects or its name are set again, a
+reader fills it again, or it is freed.
+The hashes are copied into the struct.
+The object overwrites its copy of the value of a header field with zeros
+when it frees it, since the value can carry a credential, see
+.IR uapi16_http_header_t .
+.P
+A later version of the library can add fields at the end of the struct,
+each with a new UAPI16_SOURCE_HAS_* bit.
+The caller passes the size of its struct to the function that fills it, and
+tests the bit of a field, never its value.
+.TP
+.I mask
+The UAPI16_SOURCE_HAS_* bits of the fields that the library filled in.
+.TP
+.I index
+The index of its contents object, counting from 0, and 0 for the implied
+source.
+.TP
+.I kind
+A
+.IR uapi16_source_kind_t .
+.TP
+.I flags
+.BR UAPI16_SOURCE_FLAG_IMPLIED ,
+.B UAPI16_SOURCE_FLAG_RANGE
+and
+.BR UAPI16_SOURCE_FLAG_CUT .
+.TP
+.I refused
+Why the caller cannot use the source, or
+.BR UAPI16_REFUSED_NONE .
+.TP
+.I file
+With
+.BR UAPI16_SOURCE_HAS_FILE :
+the path of the file of a source of
+.BR UAPI16_SOURCE_KIND_FILE ,
+relative to the directory of the manifest.
+It is UTF\-8 without a null byte or another control character, at most
+.B UAPI16_NAME_MAX
+bytes long, and none of its components is empty, "."
+or "..".
+.TP
+.I url
+With
+.BR UAPI16_SOURCE_HAS_URL :
+the URL of a source of
+.BR UAPI16_SOURCE_KIND_URL ,
+an absolute URI of any scheme.
+.TP
+.I n_http_headers
+With
+.BR UAPI16_SOURCE_HAS_URL :
+the number of header fields of the HTTP requests for the data, see
+.BR uapi16_file_object_source_http_header ().
+.TP
+.I literal
+With
+.BR UAPI16_SOURCE_HAS_LITERAL :
+the stored bytes of a source of
+.BR UAPI16_SOURCE_KIND_LITERAL .
+.TP
+.I literal_size
+With
+.BR UAPI16_SOURCE_HAS_LITERAL :
+the number of those bytes.
+.TP
+.I encoding
+With
+.BR UAPI16_SOURCE_HAS_ENCODING :
+the HTTP content coding in which the data is stored.
+.TP
+.I encoded_size
+With
+.BR UAPI16_SOURCE_HAS_ENCODED_SIZE :
+the size of all of the stored source.
+.TP
+.I encoded_sha256
+With
+.BR UAPI16_SOURCE_HAS_ENCODED_SHA256 :
+the hash of all of the stored source.
+.TP
+.I original_size
+With
+.BR UAPI16_SOURCE_HAS_ORIGINAL_SIZE :
+the size of all of the decoded data, of which the data of the file object
+can be a part.
+.TP
+.I original_sha256
+With
+.BR UAPI16_SOURCE_HAS_ORIGINAL_SHA256 :
+the hash of all of the decoded data.
+.TP
+.I offset
+The offset of the data in the decoded source, and so in the file of an
+unencoded source.
+.TP
+.I stored_offset
+The offset of the bytes to read in the stored bytes.
+.TP
+.I stored_size
+With
+.BR UAPI16_SOURCE_HAS_STORED_SIZE :
+the number of bytes to read.
+Without it, the bytes to read extend to the end.
+.TP
+.I stored_sha256
+With
+.BR UAPI16_SOURCE_HAS_STORED_SHA256 :
+the hash of exactly the bytes to read.
+.TP
+.I decoded_size
+With
+.BR UAPI16_SOURCE_HAS_DECODED_SIZE :
+the size of all of the decoded bytes, of an encoded source only.
+.TP
+.I decoded_sha256
+With
+.BR UAPI16_SOURCE_HAS_DECODED_SHA256 :
+the hash of all of the decoded bytes, of an encoded source only.
+.TP
+.I cut_offset
+The offset of the data in what was read and decoded.
+.TP
+.I data_size
+With
+.BR UAPI16_SOURCE_HAS_DATA_SIZE :
+the length of the data.
+Without it, the data extends to the end.
+.TP
+.I data_sha256
+With
+.BR UAPI16_SOURCE_HAS_DATA_SHA256 :
+the hash of the data.
+.SS uapi16_source_kind_t
+Where the data of a source is, see
+.IR uapi16_source_t .
+.TP
+.B UAPI16_SOURCE_KIND_FILE
+A file below the directory of the manifest.
+.TP
+.B UAPI16_SOURCE_KIND_URL
+A URL, which the caller fetches.
+.TP
+.B UAPI16_SOURCE_KIND_LITERAL
+Bytes that the manifest carries.
+.SS uapi16_source_flag_t
+The flags of
+.IR uapi16_source_t.flags .
+.TP
+.B UAPI16_SOURCE_FLAG_IMPLIED
+The source is the file of the object's own name, which the specification
+implies for a regular file without contents objects.
+.TP
+.B UAPI16_SOURCE_FLAG_RANGE
+The data is only a part of the stored bytes.
+The caller reads only
+.RI [ stored_offset ,
+.I stored_offset
++
+.IR stored_size ).
+.TP
+.B UAPI16_SOURCE_FLAG_CUT
+The caller reads and checks all of the source, decodes it if it is encoded,
+and cuts out
+.RI [ cut_offset ,
+.I cut_offset
++
+.IR data_size ).
+.SS uapi16_source_has_t
+The bits of
+.IR uapi16_source_t.mask ,
+one for each field that the library filled in.
+A field without a bit is always filled in.
+.TP
+.B UAPI16_SOURCE_HAS_FILE
+.IR file .
+.TP
+.B UAPI16_SOURCE_HAS_URL
+.I url
+and
+.IR n_http_headers .
+.TP
+.B UAPI16_SOURCE_HAS_LITERAL
+.I literal
+and
+.IR literal_size .
+.TP
+.B UAPI16_SOURCE_HAS_ENCODING
+.IR encoding .
+.TP
+.B UAPI16_SOURCE_HAS_ENCODED_SIZE
+.IR encoded_size .
+.TP
+.B UAPI16_SOURCE_HAS_ENCODED_SHA256
+.IR encoded_sha256 .
+.TP
+.B UAPI16_SOURCE_HAS_ORIGINAL_SIZE
+.IR original_size .
+.TP
+.B UAPI16_SOURCE_HAS_ORIGINAL_SHA256
+.IR original_sha256 .
+.TP
+.B UAPI16_SOURCE_HAS_STORED_SIZE
+.IR stored_size .
+.TP
+.B UAPI16_SOURCE_HAS_STORED_SHA256
+.IR stored_sha256 .
+.TP
+.B UAPI16_SOURCE_HAS_DECODED_SIZE
+.IR decoded_size .
+.TP
+.B UAPI16_SOURCE_HAS_DECODED_SHA256
+.IR decoded_sha256 .
+.TP
+.B UAPI16_SOURCE_HAS_DATA_SIZE
+.IR data_size .
+.TP
+.B UAPI16_SOURCE_HAS_DATA_SHA256
+.IR data_sha256 .
+.SS uapi16_refused_t
+Why the caller cannot use a source, as
+.I uapi16_source_t.refused
+holds it: the first of these reasons that applies.
+.BR uapi16_refused_name ()
+returns the name of each.
+.TP
+.B UAPI16_REFUSED_NONE
+The caller can use the source.
+.TP
+.B UAPI16_REFUSED_URL_SCHEME
+.I url
+is neither an http nor an https URL, and
+.I accept
+does not have
+.BR UAPI16_ACCEPT_URL_OTHER .
+.TP
+.B UAPI16_REFUSED_IDENTITY_ENCODING
+.I encoding
+is identity, which stands for no encoding.
+The specification requires consumers to refuse it.
+.TP
+.B UAPI16_REFUSED_NO_FILE
+The contents object names no file, and the file object is the root, whose
+name stands for the directory of the manifest.
+.TP
+.B UAPI16_REFUSED_ENCODING
+The bit of the content coding is not in
+.IR accept ,
+or the coding has no bit and
+.I accept
+does not have
+.BR UAPI16_ACCEPT_ENCODING_OTHER .
+.TP
+.B UAPI16_REFUSED_CLIENT_HEADER_FIELD
+The HTTP header fields include one that the HTTP client sets itself, such
+as Host or Range, whatever the case of the name.
+.TP
+.B UAPI16_REFUSED_UNVERIFIABLE
+No hash covers the data, and
+.I accept
+does not have
+.BR UAPI16_ACCEPT_UNVERIFIABLE .
+A literal is never refused this way, since the manifest itself covers it.
+.TP
+.B UAPI16_REFUSED_PART
+The plan has
+.B UAPI16_SOURCE_FLAG_RANGE
+and
+.I accept
+lacks
+.BR UAPI16_ACCEPT_RANGE ,
+or it has
+.B UAPI16_SOURCE_FLAG_CUT
+and
+.I accept
+lacks
+.BR UAPI16_ACCEPT_CUT .
+A literal never needs
+.BR UAPI16_ACCEPT_RANGE .
+.TP
+.B UAPI16_REFUSED_SHORT_LITERAL
+The source is a literal that is too short for the plan:
+.RI [ stored_offset ,
+.I stored_offset
++
+.IR stored_size )
+does not lie inside it.
+No flag waives this.
+A reader refuses a manifest with such a literal, so only an object that a
+caller changed has one, such as an object with a size larger than its
+literal.
+.SS uapi16_accept_flag_t
+The flags that state which sources of a file object a caller can use.
+The flags of the kinds select the sources that
+.BR uapi16_file_object_next_source ()
+returns, and the other flags set the
+.I refused
+field of each.
+A caller can refuse more on its own, but it can waive a refusal of the
+library only with one of these flags:
+.BR UAPI16_ACCEPT_URL_OTHER ,
+.BR UAPI16_ACCEPT_ENCODING_OTHER ,
+.BR UAPI16_ACCEPT_UNVERIFIABLE ,
+.B UAPI16_ACCEPT_RANGE
+or
+.BR UAPI16_ACCEPT_CUT .
+.TP
+.B UAPI16_ACCEPT_FILE
+Sources that are files below the directory of the manifest.
+.TP
+.B UAPI16_ACCEPT_URL
+Sources at a URL, which the caller fetches.
+.TP
+.B UAPI16_ACCEPT_LITERAL
+Sources that the manifest carries.
+.TP
+.B UAPI16_ACCEPT_UNVERIFIABLE
+Sources that no hash covers.
+.TP
+.B UAPI16_ACCEPT_RANGE
+The caller can read a range of the stored bytes, such as with
+.BR pread (2)
+or an HTTP range request.
+Literals never need it.
+.TP
+.B UAPI16_ACCEPT_CUT
+The caller can read all of a source, check it, decode it, and cut the data
+out.
+.TP
+.B UAPI16_ACCEPT_URL_OTHER
+URLs of schemes other than http and https.
+The caller vets them.
+.TP
+.B UAPI16_ACCEPT_ENCODING_OTHER
+Content codings that have no flag here.
+The caller vets their names.
+.TP
+.B UAPI16_ACCEPT_GZIP
+The content coding gzip, which the caller decodes.
+Bits 16 and above are content codings, named as in the IANA registry, which
+.BR uapi16_accept_from_encoding ()
+looks up by name.
+.TP
+.B UAPI16_ACCEPT_DEFLATE
+The content coding deflate.
+.TP
+.B UAPI16_ACCEPT_BR
+The content coding br.
+.TP
+.B UAPI16_ACCEPT_ZSTD
+The content coding zstd.
+.TP
+.B UAPI16_ACCEPT_COMPRESS
+The content coding compress.
+.TP
+.B UAPI16_ACCEPT_DCB
+The content coding dcb.
+.TP
+.B UAPI16_ACCEPT_DCZ
+The content coding dcz.
+.SS uapi16_accept_flags_t
+.I uapi16_accept_flags_t
+holds a set of
+.I uapi16_accept_flag_t
+flags, combined with bitwise OR.
+.SH "RETURN VALUE"
+.BR uapi16_file_object_next_source ()
+returns 1 if it stored a source, or 0 if there are no more sources, in
+which case it stores nothing.
+On failure, it returns a negative errno value.
+.P
+.BR uapi16_file_object_source_http_header ()
+and
+.BR uapi16_accept_from_encoding ()
+return 0 on success, or a negative errno value on failure.
+.P
+.BR uapi16_refused_name ()
+returns the name, "none" for
+.BR UAPI16_REFUSED_NONE ,
+or "unknown" for a value that this version of the library does not define.
+It never returns NULL.
+.SH ERRORS
+.TP
+.B ECHILD
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.B EINVAL
+.I object
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_next_source ())
+.I cursor
+is NULL, or
+.I size
+is smaller than the first version of
+.I uapi16_source_t
+or larger than
+.BR PTRDIFF_MAX .
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_source_http_header ())
+.I source_index
+is not the index of a source of the object, or
+.I index
+is not smaller than
+.IR uapi16_source_t.n_http_headers .
+.TP
+.B EINVAL
+.RB ( uapi16_accept_from_encoding ())
+.I name
+is NULL or not UTF\-8.
+.TP
+.B ENODATA
+.RB ( uapi16_accept_from_encoding ())
+The content coding has no bit.
+Only
+.B UAPI16_ACCEPT_ENCODING_OTHER
+accepts it.
+.TP
+.B EOPNOTSUPP
+.RB ( uapi16_file_object_next_source ())
+.I accept
+contains a bit that this version of the library does not define.
+.SH NOTES
+A caller should open a file source only below the directory of the
+manifest: with
+.BR openat2 (2)
+and
+.BR RESOLVE_BENEATH ,
+.B RESOLVE_NO_SYMLINKS
+and
+.BR RESOLVE_NO_MAGICLINKS ,
+and with
+.BR O_RDONLY ,
+.BR O_NONBLOCK ,
+.B O_NOCTTY
+and
+.BR O_CLOEXEC ,
+so that a FIFO there cannot block the open.
+Otherwise, a privileged copy could follow a symbolic link that someone
+planted in the directory, and read a file that they cannot read.
+The caller then uses
+.BR fstat (2)
+to check that the source is a regular file of a size that fits: for an
+unencoded source, at least
+.I offset
++
+.I data_size
+long, and
+.I original_size
+long if
+.I mask
+has its bit, and for an encoded one,
+.I encoded_size
+long if
+.I mask
+has its bit.
+.SH "SEE ALSO"
+.BR clone3 (2),
+.BR fork (2),
+.BR fstat (2),
+.BR openat2 (2),
+.BR pread (2),
+.BR libuapi16 (3),
+.BR uapi16_contents_object (3),
+.BR uapi16_file_object (3),
+.BR uapi16_file_object_check_validity (3)

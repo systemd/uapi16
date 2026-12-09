@@ -1,0 +1,904 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_READER 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_reader, uapi16_reader_open, uapi16_reader_open_memory, uapi16_reader_new, uapi16_reader_set_signed_part_fn, uapi16_reader_feed, uapi16_reader_feed_end, uapi16_reader_set_verifier, uapi16_reader_set_verify_flags, uapi16_reader_set_max_signatures, uapi16_reader_root, uapi16_reader_next, uapi16_reader_next_signature, uapi16_reader_free, uapi16_reader_freep, uapi16_read_t, uapi16_verify_flag_t, uapi16_verify_flags_t \- read a manifest record by record
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef struct uapi16_reader uapi16_reader;"
+.P
+.B "enum uapi16_read_t {"
+.B "        UAPI16_READ_END = 0,"
+.B "        UAPI16_READ_FILE = 1,"
+.B "        UAPI16_READ_SIGNATURES_BEGIN = 2,"
+.B "        UAPI16_READ_SIGNATURE = 3,"
+.B "        UAPI16_READ_ROOT = 4,"
+.B };
+.B "typedef uint64_t uapi16_read_t;  /* enum in C23 and C++ */"
+.P
+.B "enum uapi16_verify_flag_t {"
+.B "        UAPI16_VERIFY_NONE = 0,"
+.B "        UAPI16_VERIFY_EVERY_MECHANISM = (1 << 0),"
+.B };
+.B "typedef uint64_t uapi16_verify_flag_t;  /* enum in C23 and C++ */"
+.P
+.B "typedef uint64_t uapi16_verify_flags_t;"
+.P
+.B "#define UAPI16_SIGNATURES_MAX_DEFAULT 16"
+.P
+.BI "int uapi16_reader_open(int " fd ", uapi16_reader **" ret_reader ,
+.BI "                       uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_reader_open_memory(const void *" data ", size_t " size ,
+.BI "                              uapi16_reader **" ret_reader ,
+.BI "                              uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_reader_new(uapi16_reader **" ret_reader );
+.P
+.BI "int uapi16_reader_set_signed_part_fn(uapi16_reader *" reader ,
+.BI "                                     uapi16_signed_part_fn_t " fn ,
+.BI "                                     void *" userdata );
+.P
+.BI "int uapi16_reader_feed(uapi16_reader *" reader ", const void *" data ,
+.BI "                       size_t " size ", size_t *" ret_taken ,
+.BI "                       uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_reader_feed_end(uapi16_reader *" reader );
+.P
+.BI "int uapi16_reader_set_verifier(uapi16_reader *" reader ,
+.BI "                               const char *const *" mechanisms ,
+.BI "                               size_t " n_mechanisms ,
+.BI "                               const uapi16_verifier_ops_t *" ops ,
+.BI "                               size_t " size ", void *" userdata );
+.P
+.BI "int uapi16_reader_set_verify_flags(uapi16_reader *" reader ,
+.BI "                                   uapi16_verify_flags_t " flags );
+.P
+.BI "int uapi16_reader_set_max_signatures(uapi16_reader *" reader ,
+.BI "                                     uint64_t " max );
+.P
+.BI "int uapi16_reader_root(const uapi16_reader *" reader ,
+.BI "                       const uapi16_file_object **" ret_root );
+.P
+.BI "int uapi16_reader_next(uapi16_reader *" reader ,
+.BI "                       uapi16_file_object **" ret_object ,
+.BI "                       uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_reader_next_signature(uapi16_reader *" reader ,
+.BI "        uapi16_signature_object **" ret_signature ,
+.BI "        uapi16_error **" reterr_error );
+.P
+.BI "uapi16_reader *uapi16_reader_free(uapi16_reader *" reader );
+.P
+.BI "void uapi16_reader_freep(uapi16_reader **" reader );
+.fi
+.SH DESCRIPTION
+A
+.I uapi16_reader
+reads a manifest record by record.
+It checks each record against the rules of the specification, including
+that the file objects below a directory follow it directly, in the order
+that the manifest declares.
+.P
+.BR uapi16_reader_open (),
+.BR uapi16_reader_open_memory ()
+and
+.BR uapi16_reader_new ()
+create a reader, and
+.BR uapi16_reader_free ()
+frees it.
+.BR uapi16_reader_set_signed_part_fn (),
+.BR uapi16_reader_set_verifier (),
+.BR uapi16_reader_set_verify_flags ()
+and
+.BR uapi16_reader_set_max_signatures ()
+configure it, and must be called before the first read.
+.P
+.BR uapi16_reader_next ()
+returns
+.B UAPI16_READ_ROOT
+once it has read the root, then
+.B UAPI16_READ_FILE
+for each file object, and
+.B UAPI16_READ_END
+once it has read and checked the trailer.
+If signature objects follow the file objects, it returns
+.B UAPI16_READ_SIGNATURES_BEGIN
+before them.
+The caller can then read them with
+.BR uapi16_reader_next_signature (),
+or call
+.BR uapi16_reader_next ()
+again, which reads and checks them without returning them.
+.P
+The library does not verify signatures itself.
+Until a read returns
+.BR UAPI16_READ_END ,
+the manifest may be incomplete.
+A caller that needs a signed manifest must set a verifier with
+.BR uapi16_reader_set_verifier ().
+With a verifier,
+.B UAPI16_READ_END
+means that the manifest is complete and that the verifier accepted it.
+Without one, it means only that the manifest is complete, and a manifest
+that ends without
+.B UAPI16_READ_SIGNATURES_BEGIN
+has no signature objects.
+.P
+As the reader reads the signed part of the manifest, the bytes that its
+signatures cover, it passes them to the callback of
+.BR uapi16_reader_set_signed_part_fn ()
+and to the verifier.
+.P
+A read that fails ends the reader.
+Every later call to
+.BR uapi16_reader_next (),
+.BR uapi16_reader_next_signature ()
+and
+.BR uapi16_reader_feed ()
+then fails with
+.BR ESTALE .
+A failure with
+.B \-EAGAIN
+does not end the reader.
+.SS uapi16_reader_open()
+.BR uapi16_reader_open ()
+creates a reader for the manifest that the file descriptor
+.I fd
+refers to, and stores it in
+.IR *ret_reader .
+It does not read from
+.IR fd .
+The first call to
+.BR uapi16_reader_next ()
+reads the root, and fails if the manifest is malformed or empty.
+.P
+The reader uses
+.I fd
+until
+.BR uapi16_reader_free ()
+returns, and never closes it.
+The caller must keep
+.I fd
+open until then.
+.P
+.I fd
+may be nonblocking, such as a pipe that an event loop polls.
+.BR uapi16_reader_next ()
+then returns
+.B \-EAGAIN
+when
+.I fd
+has no data ready.
+.SS uapi16_reader_open_memory()
+.BR uapi16_reader_open_memory ()
+creates a reader for the manifest in the
+.I size
+bytes at
+.IR data ,
+and stores it in
+.IR *ret_reader .
+Like
+.BR uapi16_reader_open (),
+it does not read the manifest yet.
+.P
+The reader uses the buffer until
+.BR uapi16_reader_free ()
+returns, and the caller must not change or free it until then.
+Nothing that the reader returns points into the buffer, so the objects and
+errors that it returned stay valid after the buffer is freed.
+The end of the buffer is the end of the input, so
+.BR uapi16_reader_next ()
+never returns
+.B \-EAGAIN
+for such a reader.
+.SS uapi16_reader_new()
+.BR uapi16_reader_new ()
+creates a reader that the caller feeds with
+.BR uapi16_reader_feed (),
+and stores it in
+.IR *ret_reader .
+The caller marks the end of the input with
+.BR uapi16_reader_feed_end ().
+This is for a manifest that arrives in pieces, such as in the callbacks of
+a download.
+.P
+.BR uapi16_reader_next ()
+returns
+.B \-EAGAIN
+when the reader needs more input.
+It returns
+.B UAPI16_READ_END
+only after
+.BR uapi16_reader_feed_end (),
+since nothing may follow the trailer.
+.SS uapi16_reader_set_signed_part_fn()
+.BR uapi16_reader_set_signed_part_fn ()
+sets
+.I fn
+as the callback that receives the signed part of the manifest as the reader
+reads it, with
+.I userdata
+as its last argument.
+.P
+The signed part is what the signature objects sign: the bytes of the
+manifest before the record separator of the first signature object, or
+before the record separator of the trailer in a manifest without signature
+objects.
+These are the raw bytes of the manifest, with its record separators, empty
+records, whitespace and the objects of other media types, which the reader
+otherwise skips.
+A signer signs exactly these bytes.
+.P
+The reader passes the bytes to
+.I fn
+in order, each byte once, in nonempty pieces of at most
+.B UAPI16_RECORD_SIZE_MAX
+bytes.
+It passes the bytes of a record, and those between two records, once it has
+read them, and passes nothing after the signed part.
+A piece is in a buffer of the reader, and is valid only during the call to
+.IR fn .
+.I fn
+has received the whole signed part by the time
+.BR uapi16_reader_next ()
+returns
+.B UAPI16_READ_SIGNATURES_BEGIN
+or
+.BR UAPI16_READ_END .
+.P
+.I fn
+runs inside
+.BR uapi16_reader_next (),
+on the calling thread, and in no other function.
+It returns and fails as
+.BR uapi16_signed_part_fn_t (3)
+describes.
+If it fails, the reader ends, and
+.BR uapi16_reader_next ()
+fails with an error of the kind
+.BR UAPI16_ERROR_CALLBACK .
+.I userdata
+must stay valid until the reader is freed or a read fails.
+.I fn
+must not use the reader, its root, or the object in
+.I *ret_object
+of the running call.
+.P
+A tool that derives an identifier from a manifest, such as a file system
+UUID, should derive it from the signed part, which does not change when the
+manifest is signed.
+.SS uapi16_reader_feed()
+.BR uapi16_reader_feed ()
+passes the
+.I size
+bytes at
+.I data
+to a reader created with
+.BR uapi16_reader_new (),
+and stores in
+.I *ret_taken
+how many of them the reader took.
+The reader takes bytes up to the end of the record that it is reading, and
+holds at most one record.
+Once it has taken the end of a record, it takes no more bytes until
+.BR uapi16_reader_next ()
+or
+.BR uapi16_reader_next_signature ()
+has returned
+.BR \-EAGAIN .
+So a caller feeds bytes, reads until a read returns
+.BR \-EAGAIN ,
+and then feeds the bytes that the reader did not take.
+.P
+The reader copies the bytes that it takes.
+.BR uapi16_reader_feed ()
+reads no record and runs no callback, so it does not fail for a malformed
+manifest.
+The next read fails instead.
+.SS uapi16_reader_feed_end()
+.BR uapi16_reader_feed_end ()
+marks the end of the input of a reader created with
+.BR uapi16_reader_new ().
+The reader then reads the rest of what it was fed, and takes no more bytes.
+If the input ends before the trailer,
+.BR uapi16_reader_next ()
+fails with
+.BR EBADMSG .
+Calling
+.BR uapi16_reader_feed_end ()
+again has no effect.
+.SS uapi16_reader_set_verifier()
+.BR uapi16_reader_set_verifier ()
+sets a verifier, the callbacks in
+.IR ops ,
+for the signature objects of the
+.I n_mechanisms
+mechanisms in
+.IR mechanisms ,
+such as "pkcs7".
+The callbacks receive
+.I userdata
+as their last argument.
+The read of the trailer then returns
+.B UAPI16_READ_END
+only if the verifier returned
+.B UAPI16_VERDICT_VERIFIED
+for a signature object of one of these mechanisms.
+With
+.BR UAPI16_VERIFY_EVERY_MECHANISM ,
+see
+.BR uapi16_reader_set_verify_flags (),
+each of the mechanisms needs such a signature object.
+Signature objects of other mechanisms are not passed to the verifier and do
+not count.
+A mechanism that is listed twice counts once.
+.P
+.I ops\->signed_part
+receives the signed part in the same pieces as the callback of
+.BR uapi16_reader_set_signed_part_fn (),
+after that callback.
+The reader calls
+.I ops\->verify
+for each signature object of these mechanisms, from the function that reads
+it:
+.BR uapi16_reader_next_signature (),
+before it returns the object, or
+.BR uapi16_reader_next (),
+which does not return it.
+By then
+.I ops\->signed_part
+has received the whole signed part.
+A signature object whose verdict can no longer change the outcome is not
+passed to the verifier: a signature object whose mechanism already has a
+.B UAPI16_VERDICT_VERIFIED
+verdict, and, without
+.BR UAPI16_VERIFY_EVERY_MECHANISM ,
+any signature object after the first such verdict.
+.P
+The callbacks run only inside the functions of the reader, and return and
+fail as
+.BR uapi16_signed_part_fn_t (3)
+and
+.BR uapi16_verify_fn_t (3)
+describe.
+.I userdata
+must stay valid until the reader is freed or a read fails.
+The function copies
+.I *ops
+and the mechanisms, so one static
+.I uapi16_verifier_ops_t
+can serve every reader.
+.I size
+is sizeof(*ops) as compiled by the caller, see
+.BR uapi16_verifier_ops_t (3).
+.SS uapi16_reader_set_verify_flags()
+.BR uapi16_reader_set_verify_flags ()
+sets flags that change how the verdicts of the verifier count.
+.I flags
+is a set of
+.I uapi16_verify_flag_t
+flags.
+By default, one signature object for which the verifier returned
+.B UAPI16_VERDICT_VERIFIED
+is enough.
+.SS uapi16_reader_set_max_signatures()
+.BR uapi16_reader_set_max_signatures ()
+limits the number of signature objects that the reader reads, of any
+mechanism, to
+.IR max .
+The default is
+.BR UAPI16_SIGNATURES_MAX_DEFAULT .
+.B UINT64_MAX
+allows any number, and 0 allows none.
+A read past the limit fails with
+.B E2BIG
+and ends the reader.
+.SS uapi16_reader_root()
+.BR uapi16_reader_root ()
+stores the root of the manifest in
+.IR *ret_root :
+the file object with the empty name.
+The root belongs to the reader, and stays valid until the reader is freed.
+The caller must not change or free it.
+.SS uapi16_reader_next()
+.BR uapi16_reader_next ()
+reads the next part of the manifest, and returns what it read as a
+.I uapi16_read_t
+value: the root, a file object, the start of the signature objects or the
+end of the manifest.
+After
+.BR UAPI16_READ_SIGNATURES_BEGIN ,
+it reads and checks the signature objects without returning them, and
+passes them to the verifier.
+It then returns
+.B UAPI16_READ_END
+once it has read the trailer.
+.P
+If it reads a file object, it stores it in
+.IR *ret_object .
+.I *ret_object
+must be NULL or point to a file object that the caller owns.
+If it is NULL, the reader stores a new object there.
+Otherwise the reader clears the object and fills it again, and the strings
+and bytes that its getters returned before are no longer valid.
+So the caller can use one object for the whole manifest.
+A call that does not return
+.B UAPI16_READ_FILE
+leaves
+.I *ret_object
+unchanged.
+The caller owns the object, even after a failure, and frees it with
+.BR uapi16_file_object_free (3).
+.P
+The first call that does not fail with
+.B EINVAL
+or
+.B ECHILD
+starts the reading, whatever it returns.
+The functions that configure the reader fail with
+.B EINVAL
+after that.
+.P
+.BR uapi16_reader_next ()
+fails with
+.B EBADMSG
+for a name that repeats the name directly before it, or the name of the
+directory whose entries it follows, and for any duplicate name in a
+manifest that declares an order.
+In a manifest that declares no order, the reader does not detect other
+duplicates, and returns a second file object with the same name.
+The specification says that a consumer should refuse duplicate names, so a
+caller that builds a tree from the file objects must detect them itself, or
+refuse a manifest whose root declares no order, see
+.BR uapi16_file_object_order (3).
+.SS uapi16_reader_next_signature()
+.BR uapi16_reader_next_signature ()
+reads the next signature object of the manifest, and returns
+.BR UAPI16_READ_SIGNATURE ,
+or
+.B UAPI16_READ_END
+once it has read the trailer.
+It stores the signature object in
+.IR *ret_signature ,
+which is handled like
+.I *ret_object
+of
+.BR uapi16_reader_next (),
+and the caller frees it with
+.BR uapi16_signature_object_free (3).
+If the reader has a verifier and the object has one of its mechanisms, the
+reader passes the object to the verifier before the function returns.
+.P
+The signature objects follow the file objects, so
+.BR uapi16_reader_next_signature ()
+can only be called after
+.BR uapi16_reader_next ()
+has returned
+.B UAPI16_READ_SIGNATURES_BEGIN
+or
+.BR UAPI16_READ_END .
+No signature covers a signature object, and its key and its other fields
+are only hints, see
+.BR uapi16_signature_object (3).
+.SS uapi16_reader_free()
+.BR uapi16_reader_free ()
+frees
+.I reader
+and its root.
+.I reader
+may be NULL.
+It does not close the file descriptor of
+.BR uapi16_reader_open (),
+and the caller may free the buffer of
+.BR uapi16_reader_open_memory ()
+once the function returns.
+.SS uapi16_reader_freep()
+.BR uapi16_reader_freep ()
+frees
+.I *reader
+with
+.BR uapi16_reader_free ()
+unless it is NULL, and sets it to NULL, for variables declared with
+.IR __attribute__((cleanup(uapi16_reader_freep))) .
+See
+.BR libuapi16 (3)
+for
+.BR UAPI16_NO_FREEP .
+.SS uapi16_read_t
+On success,
+.BR uapi16_reader_next ()
+and
+.BR uapi16_reader_next_signature ()
+return one of these values to report what they read.
+.TP
+.B UAPI16_READ_END
+The reader has read and checked the trailer, and the input ended after it.
+The manifest is complete, and the callbacks of the reader have received the
+whole signed part.
+If the reader has a verifier, the verifier accepted the manifest, see
+.BR uapi16_reader_set_verifier ().
+Every later call returns
+.B UAPI16_READ_END
+again.
+.TP
+.B UAPI16_READ_FILE
+The reader has read a file object, and stored it in
+.IR *ret_object .
+.TP
+.B UAPI16_READ_SIGNATURES_BEGIN
+The file objects have ended, and signature objects follow.
+The callbacks of the reader have received the whole signed part.
+.TP
+.B UAPI16_READ_SIGNATURE
+The reader has read a signature object, and stored it in
+.IR *ret_signature .
+Only
+.BR uapi16_reader_next_signature ()
+returns this.
+.TP
+.B UAPI16_READ_ROOT
+The reader has read and checked the root.
+.BR uapi16_reader_next ()
+returns this once, before anything else, and
+.BR uapi16_reader_root ()
+returns the root from then on.
+.SS uapi16_verify_flag_t
+.BR uapi16_reader_set_verify_flags ()
+takes a set of these flags.
+.TP
+.B UAPI16_VERIFY_NONE
+No flag.
+.TP
+.B UAPI16_VERIFY_EVERY_MECHANISM
+Each mechanism of the verifier needs a signature object of its own for
+which the verifier returned
+.BR UAPI16_VERDICT_VERIFIED ,
+as for a manifest that must be signed with both pkcs7 and openpgp.
+.SS uapi16_verify_flags_t
+.I uapi16_verify_flags_t
+holds a set of
+.I uapi16_verify_flag_t
+flags, combined with bitwise OR.
+.SS Constants
+.TP
+.B UAPI16_SIGNATURES_MAX_DEFAULT
+The default maximum number of signature objects that a reader reads and a
+writer writes, see
+.BR uapi16_reader_set_max_signatures (),
+.BR uapi16_writer_set_max_signatures (3)
+and
+.BR uapi16_manifest_writer_set_max_signatures (3).
+.SH "RETURN VALUE"
+.BR uapi16_reader_next ()
+and
+.BR uapi16_reader_next_signature ()
+return a
+.I uapi16_read_t
+value on success, or a negative errno value on failure.
+.P
+.BR uapi16_reader_free ()
+returns NULL.
+.P
+.BR uapi16_reader_freep ()
+returns no value.
+.P
+The other functions return 0 on success, or a negative errno value on
+failure.
+.P
+On failure, the functions that take
+.I reterr_error
+also store an error in
+.IR *reterr_error ,
+unless
+.I reterr_error
+is NULL.
+Its kind is the one given in parentheses after the errno below.
+The caller frees it with
+.BR uapi16_error_free (3).
+.SH ERRORS
+.TP
+.B E2BIG
+.RB ( uapi16_reader_set_verifier ())
+.I size
+is larger than the
+.I uapi16_verifier_ops_t
+of this library, and
+.I *ops
+sets a field that this library does not know.
+.TP
+.BR E2BIG " (" UAPI16_ERROR_TOO_LARGE )
+.RB ( uapi16_reader_next (),
+.BR uapi16_reader_next_signature ())
+A record is larger than
+.BR UAPI16_RECORD_SIZE_MAX .
+.TP
+.BR E2BIG " (" UAPI16_ERROR_TOO_MANY_SIGNATURES )
+.RB ( uapi16_reader_next (),
+.BR uapi16_reader_next_signature ())
+The manifest has more signature objects than
+.BR uapi16_reader_set_max_signatures ()
+allows.
+.TP
+.B EAGAIN
+.RB ( uapi16_reader_next (),
+.BR uapi16_reader_next_signature ())
+The file descriptor is nonblocking and has no data ready, or a reader
+created with
+.BR uapi16_reader_new ()
+needs more input, see
+.BR uapi16_reader_feed ().
+The reader loses nothing, and the next call continues the read.
+No error is stored, so the caller can pass the same
+.I reterr_error
+again.
+.TP
+.BR EBADF " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_reader_open ())
+.I fd
+is negative.
+.TP
+.BR EBADMSG " (" UAPI16_ERROR_MANIFEST )
+.RB ( uapi16_reader_next (),
+.BR uapi16_reader_next_signature ())
+The manifest breaks a rule of the specification, or ends before its
+trailer.
+.BR uapi16_error_manifest_problem (3),
+.BR uapi16_error_field (3)
+and
+.BR uapi16_error_record_number (3)
+return the rule, the field and the record.
+.TP
+.BR ECHILD " (" UAPI16_ERROR_INVALID_ARGUMENT )
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I reader
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I reterr_error
+points to a pointer that is not NULL, such as an error that was not freed.
+In that case, the function stores no error.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_reader_open_memory (),
+.BR uapi16_reader_feed ())
+.I data
+is NULL and
+.I size
+is not 0, or
+.I size
+is larger than
+.BR PTRDIFF_MAX .
+.TP
+.B EINVAL
+.RB ( uapi16_reader_set_signed_part_fn ())
+.I fn
+is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_reader_set_signed_part_fn ())
+The reader already has a callback.
+.TP
+.B EINVAL
+.RB ( uapi16_reader_set_signed_part_fn (),
+.BR uapi16_reader_set_verifier (),
+.BR uapi16_reader_set_verify_flags (),
+.BR uapi16_reader_set_max_signatures ())
+The reader has started reading, see
+.BR uapi16_reader_next ().
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_reader_feed (),
+.BR uapi16_reader_feed_end ())
+The reader was not created with
+.BR uapi16_reader_new ().
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_reader_feed ())
+.BR uapi16_reader_feed_end ()
+was already called, even if a read failed after it.
+.TP
+.B EINVAL
+.RB ( uapi16_reader_set_verifier ())
+.I mechanisms
+or
+.I ops
+is NULL, or
+.I n_mechanisms
+is 0.
+.TP
+.B EINVAL
+.RB ( uapi16_reader_set_verifier ())
+A mechanism is NULL, is not UTF\-8, or contains a Unicode noncharacter.
+.TP
+.B EINVAL
+.RB ( uapi16_reader_set_verifier ())
+.I ops\->signed_part
+or
+.I ops\->verify
+is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_reader_set_verifier ())
+.I size
+is smaller than the first version of
+.IR uapi16_verifier_ops_t ,
+or larger than
+.BR PTRDIFF_MAX .
+.TP
+.B EINVAL
+.RB ( uapi16_reader_set_verifier ())
+The reader already has a verifier.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_reader_next_signature ())
+.BR uapi16_reader_next ()
+has not returned
+.B UAPI16_READ_SIGNATURES_BEGIN
+or
+.B UAPI16_READ_END
+yet.
+.TP
+.BR EKEYREJECTED " (" UAPI16_ERROR_NOT_VERIFIED )
+.RB ( uapi16_reader_next (),
+.BR uapi16_reader_next_signature ())
+The reader has a verifier, and the verifier did not return
+.B UAPI16_VERDICT_VERIFIED
+for any signature object, or, with
+.BR UAPI16_VERIFY_EVERY_MECHANISM ,
+for any signature object of at least one mechanism.
+.TP
+.B ENODATA
+.RB ( uapi16_reader_root ())
+.BR uapi16_reader_next ()
+has not returned
+.B UAPI16_READ_ROOT
+yet.
+.TP
+.BR ENOKEY " (" UAPI16_ERROR_UNSIGNED )
+.RB ( uapi16_reader_next (),
+.BR uapi16_reader_next_signature ())
+The reader has a verifier, and the manifest has no signature object of any
+of its mechanisms, or, with
+.BR UAPI16_VERIFY_EVERY_MECHANISM ,
+lacks one for at least one mechanism.
+.TP
+.B EOPNOTSUPP
+.RB ( uapi16_reader_set_verify_flags ())
+.I flags
+contains a bit that this version of the library does not define.
+.TP
+.BR ESTALE " (" UAPI16_ERROR_ENDED )
+.RB ( uapi16_reader_feed (),
+.BR uapi16_reader_next (),
+.BR uapi16_reader_next_signature ())
+An earlier read failed and ended the reader.
+The error describes that failure, with its record and its file.
+.P
+.BR uapi16_reader_next ()
+and
+.BR uapi16_reader_next_signature ()
+can also fail with any error of
+.BR read (2).
+The kind of such an error is
+.BR UAPI16_ERROR_IO .
+.P
+If a callback of the reader or of its verifier fails,
+.BR uapi16_reader_next ()
+and
+.BR uapi16_reader_next_signature ()
+fail with the errno that the callback returned.
+The kind of such an error is
+.BR UAPI16_ERROR_CALLBACK .
+See
+.BR uapi16_signed_part_fn_t (3)
+and
+.BR uapi16_verify_fn_t (3).
+.SH NOTES
+A reader keeps at most one record and a buffer of 64\~KiB in memory,
+whatever the size of the manifest.
+It reads its input once, from start to end, so the input can be a pipe.
+.P
+The reader does not compare the file objects that share an inode token, see
+.BR uapi16_file_object_inode_token (3).
+A caller that turns the file objects with the same token into hard links of
+one file must compare each of them with the first file object that has the
+token, and refuse one that differs in type, mode, owner, size or hash.
+Otherwise a later name gets the first one's file, whatever its own file
+object states.
+.SH EXAMPLES
+The following program prints the number of regular files that a manifest
+lists, and the sum of the sizes that the manifest records for them.
+It sets no verifier, so it reads any complete manifest, signed or not.
+.P
+.in +4n
+.EX
+#include <fcntl.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <uapi16.h>
+
+int
+main(int argc, char *argv[])
+{
+    int fd, r;
+    uint32_t type;
+    uint64_t size, files = 0, bytes = 0;
+    uapi16_error *error = NULL;
+    uapi16_reader *reader = NULL;
+    uapi16_file_object *object = NULL;
+
+    if (argc != 2) {
+        fprintf(stderr, "Usage: %s MANIFEST\en", argv[0]);
+        exit(EXIT_FAILURE);
+    }
+
+    fd = open(argv[1], O_RDONLY | O_CLOEXEC);
+    if (fd == \-1) {
+        perror("open");
+        exit(EXIT_FAILURE);
+    }
+
+    r = uapi16_reader_open(fd, &reader, &error);
+    while (r >= 0) {
+        r = uapi16_reader_next(reader, &object, &error);
+        if (r == UAPI16_READ_END)
+            break;
+        if (r != UAPI16_READ_FILE)
+            continue;
+        if (uapi16_file_object_type(object, &type) < 0
+            || !S_ISREG(type))
+            continue;
+        files++;
+        if (uapi16_file_object_size(object, &size) == 0)
+            bytes += size;
+    }
+    if (r < 0) {
+        const char *message = strerror(\-r);
+
+        if (error != NULL)
+            message = uapi16_error_message(error);
+        fprintf(stderr, "%s: %s\en", argv[1], message);
+        exit(EXIT_FAILURE);
+    }
+
+    printf("%" PRIu64 " regular files, %" PRIu64 " bytes\en",
+           files, bytes);
+
+    uapi16_file_object_free(object);
+    uapi16_reader_free(reader);
+    close(fd);
+    exit(EXIT_SUCCESS);
+}
+.EE
+.in
+.SH "SEE ALSO"
+.BR fsmanifest (1),
+.BR fork (2),
+.BR read (2),
+.BR libuapi16 (3),
+.BR uapi16_error (3),
+.BR uapi16_file_object (3),
+.BR uapi16_file_object_set_features (3),
+.BR uapi16_manifest_writer (3),
+.BR uapi16_signature_object (3),
+.BR uapi16_verifier_ops_t (3),
+.BR uapi16_writer (3)

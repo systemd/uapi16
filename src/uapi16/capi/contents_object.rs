@@ -19,29 +19,48 @@ struct ContentsTexts {
     extensions: ExtensionTexts,
 }
 
-/// A contents object: one place the data of a file object can be taken
-/// from, and how the data is stored there. Made by
-/// uapi16_contents_object_new(), and freed by uapi16_contents_object_free().
-/// A file object lends its own, see uapi16_file_object_contents_object().
+/// Summary: create, get and set contents objects
 ///
-/// It names one place at most: a file next to the manifest, a URL, or the
-/// data itself, which the manifest carries as a literal. One that names
-/// none has the data in the file of the file object's own name next to the
-/// manifest. The data can be stored in an encoding, such as gzip. The
-/// encoded size and hash are those of the data as it is stored, and the
-/// original ones those of all of the decoded data. The data of the file
-/// object is the part of the decoded data that starts at the offset.
+/// A uapi16_contents_object describes one place where the data of a file
+/// object is stored, and how it is stored there.
+/// uapi16_contents_object_new() creates one, and
+/// uapi16_contents_object_free() frees it.
+/// uapi16_file_object_add_contents_object() gives a contents object to a
+/// file object, and uapi16_file_object_contents_object() returns one of the
+/// contents objects of a file object.
 ///
-/// A setter stores what it is given and checks the call alone, as a setter
-/// of a file object does, and a writer checks the contents objects with the
-/// file object they belong to. A getter of a field that the object does not
-/// have fails with -ENODATA and stores nothing. What a reader filled in
-/// reads like any other value: the sizes and the hashes that follow from
-/// other fields. A setter of the place, the encoding, a size or a hash
-/// takes those away, as they may no longer follow. A setter says what takes
-/// its field away, where the object can do without it.
+/// A contents object names one place at most: a file next to the manifest,
+/// a URL, or a literal, which is the data itself, carried in the manifest.
+/// A contents object that names none has the data in the file of the file
+/// object's own name next to the manifest. The data can be stored in an
+/// encoding, an HTTP content coding such as gzip. The encoded size and hash
+/// are those of the stored data, and the original size and hash are those
+/// of all of the decoded data. The data of the file object is the part of
+/// the decoded data that starts at the offset.
 ///
-/// The object keeps a copy of every string and of all bytes it is given.
+/// A setter stores what it is given, and checks only its arguments. A
+/// writer checks the contents objects together with their file object. A
+/// reader fills in the sizes and hashes that follow from other fields, and
+/// getters return them like any other value. A setter of the place, the
+/// encoding, a size or a hash removes the values that a reader filled in,
+/// since they may no longer be correct.
+///
+/// The object keeps a copy of every string and all bytes that it is given.
+///
+/// Return value: On failure, the functions that take `reterr_error` also
+/// store an error in `*reterr_error`, unless `reterr_error` is NULL. Its
+/// kind is the one given in parentheses after the errno below. The caller
+/// frees it with uapi16_error_free().
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `contents` is NULL, or one of
+///   the `ret_` arguments is NULL.
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `reterr_error` points to a
+///   pointer that is not NULL, such as an error that was not freed. In that
+///   case, the function stores no error.
+/// - ECHILD (UAPI16_ERROR_INVALID_ARGUMENT): The function was called in the
+///   child of a fork(2) with an object that the parent created.
 #[derive(Debug)]
 pub(super) struct uapi16_contents_object {
     pub(super) contents: ContentsObject,
@@ -257,9 +276,12 @@ impl uapi16_contents_object {
     }
 }
 
-/// Makes a contents object that names no place and says nothing else, and
-/// stores it in `ret_contents`: the data is in the file of the file object's
-/// own name next to the manifest, from its start, as it is stored.
+/// uapi16_contents_object_new() creates a contents object that names no
+/// place and has no other fields, and stores it in `*ret_contents`. The
+/// data is then in the file of the file object's own name next to the
+/// manifest, from its start, without an encoding.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_new(ret_contents: *mut *mut uapi16_contents_object) -> c_int {
@@ -273,9 +295,12 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_new(ret_contents: *mut *m
     unsafe { uapi16_contents_object::returned(made, ret_contents, ErrorOut::NONE) }
 }
 
-/// Frees a contents object. NULL is fine. Returns NULL. A contents object
-/// of uapi16_file_object_contents_object() belongs to its file object and
-/// is not freed with this.
+/// uapi16_contents_object_free() frees `contents`. `contents` may be NULL.
+/// A contents object that uapi16_file_object_contents_object() returned
+/// belongs to its file object, and must not be freed with
+/// uapi16_contents_object_free().
+///
+/// Return value: NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_contents_object_free(
     contents: *mut uapi16_contents_object,
@@ -285,18 +310,25 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_free(
     unsafe { uapi16_contents_object::free(contents) }
 }
 
-/// Says that the data is in the file `file` next to the manifest, in place
-/// of the place the object named. `file` is a path relative to the
-/// directory of the manifest, which follows the rules of the name of a file
-/// object: UTF-8 of 1 to UAPI16_NAME_MAX bytes without control characters
-/// and without Unicode noncharacters, and components separated by single
-/// slashes, none of them empty, "." or "..". So it never leads out of that
-/// directory. Its first component can be "Uapi16Manifest" or begin with
-/// "Uapi16Manifest.", which no name of a file object can: such a file
-/// belongs to the manifest, and can hold the data of file objects. One that
-/// breaks a rule fails with UAPI16_ERROR_INVALID_ARGUMENT, and
-/// uapi16_error_name_problem() says which. A `file` of NULL names no place:
-/// the data is in the file of the file object's own name then.
+/// uapi16_contents_object_set_file() sets the place of the data to the file
+/// `file` next to the manifest. `file` is a path relative to the directory
+/// of the manifest, and follows the rules for the name of a file object:
+/// UTF-8 of 1 to UAPI16_NAME_MAX bytes without control characters and
+/// Unicode noncharacters, and components separated by single slashes, none
+/// of them empty, "." or "..". So it cannot lead out of that directory. Its
+/// first component can be "Uapi16Manifest" or start with "Uapi16Manifest.",
+/// which no name of a file object can: such a file belongs to the manifest,
+/// and can hold the data of file objects. If `file` is NULL, the object
+/// names no place, and the data is in the file of the file object's own
+/// name.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `file` is not a path that a
+///   contents object can name. uapi16_error_name_problem() returns the
+///   reason.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_set_file(
@@ -321,8 +353,14 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_file(
     reterr_error.returned(set)
 }
 
-/// Stores the file next to the manifest that the data is in in `ret_file`.
-/// -ENODATA where the object names none. The string belongs to the object.
+/// uapi16_contents_object_file() stores in `*ret_file` the path of the file
+/// next to the manifest that holds the data.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - ENODATA: The object names no file.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_file(
@@ -335,11 +373,17 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_file(
     unsafe { uapi16_contents_object::read(contents, ret_file, uapi16_contents_object::file) }
 }
 
-/// Says that the data is at the URL `url`, in place of the place the object
-/// named. The specification has http and https URLs alone, but a writer
-/// takes a URL of any scheme, as a reader does: an absolute URI, a scheme
-/// and a colon in front of what else it has. A consumer refuses what it
-/// can't fetch. A `url` of NULL names no place, as a `file` of NULL does.
+/// uapi16_contents_object_set_url() sets the place of the data to the URL
+/// `url`. The specification has only http and https URLs, but a writer
+/// accepts any absolute URI, as a reader does. A consumer refuses what it
+/// cannot fetch, see uapi16_file_object_next_source(). If `url` is NULL,
+/// the object names no place, as with a NULL `file`.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `url` is not UTF-8.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_set_url(
@@ -355,8 +399,13 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_url(
     unsafe { uapi16_contents_object::change(contents, |object| object.set_url(url?)) }
 }
 
-/// Stores the URL the data is at in `ret_url`. -ENODATA where the object names
-/// none. The string belongs to the object.
+/// uapi16_contents_object_url() stores in `*ret_url` the URL of the data.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - ENODATA: The object names no URL.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_url(
@@ -369,11 +418,18 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_url(
     unsafe { uapi16_contents_object::read(contents, ret_url, uapi16_contents_object::url) }
 }
 
-/// Says that the data is the `size` bytes at `data`, which the manifest
-/// carries itself, in place of the place the object named. The bytes need
-/// not be UTF-8, and no NUL ends them. A `data` of NULL names no place, as a
-/// `file` of NULL does, whatever the size is. Data of no bytes is any other
-/// pointer with the size 0.
+/// uapi16_contents_object_set_literal() sets the data to the `size` bytes
+/// at `data`, which the manifest carries itself as a literal. The bytes
+/// need not be UTF-8, and are not null-terminated. If `data` is NULL, the
+/// object names no place, as with a NULL `file`, regardless of `size`. An
+/// empty literal is set with a `data` pointer that is not NULL and a `size`
+/// of 0.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `size` is larger than PTRDIFF_MAX.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_set_literal(
@@ -390,9 +446,15 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_literal(
     unsafe { uapi16_contents_object::change(contents, |object| object.set_literal(data?)) }
 }
 
-/// Stores the data that the manifest carries itself in `ret_literal`, and its
-/// size in `ret_size`. No NUL ends the bytes. -ENODATA where the object names
-/// no literal. The bytes belong to the object.
+/// uapi16_contents_object_literal() stores a pointer to the data that the
+/// manifest carries itself in `*ret_literal`, and its size in `*ret_size`.
+/// The bytes are not null-terminated.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - ENODATA: The object names no literal.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_literal(
@@ -406,11 +468,18 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_literal(
     unsafe { uapi16_contents_object::read_bytes(contents, ret_literal, ret_size, uapi16_contents_object::literal) }
 }
 
-/// Sets the encoding the data is stored in, an HTTP content coding such as
-/// "gzip". A writer takes a name in lower case, but not an empty one. It
-/// takes "identity", which stands for no encoding, as a reader does, and a
-/// consumer refuses it. An `encoding` of NULL takes it away: the data is
-/// stored as it is then.
+/// uapi16_contents_object_set_encoding() sets the encoding of the stored
+/// data to `encoding`, an HTTP content coding such as "gzip". A writer
+/// accepts any nonempty lowercase name. Like a reader, it also accepts
+/// "identity", which stands for no encoding, but a consumer refuses it. If
+/// `encoding` is NULL, the function removes the encoding, and the data is
+/// stored unencoded.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `encoding` is not UTF-8.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_set_encoding(
@@ -426,8 +495,14 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_encoding(
     unsafe { uapi16_contents_object::change(contents, |object| object.set_encoding(encoding?)) }
 }
 
-/// Stores the encoding the data is stored in in `ret_encoding`. -ENODATA where
-/// it is stored as it is. The string belongs to the object.
+/// uapi16_contents_object_encoding() stores in `*ret_encoding` the encoding
+/// of the stored data.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - ENODATA: The data is stored without an encoding.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_encoding(
@@ -440,8 +515,10 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_encoding(
     unsafe { uapi16_contents_object::read(contents, ret_encoding, uapi16_contents_object::encoding) }
 }
 
-/// Sets the size of the data as it is stored, in bytes. UAPI16_SIZE_NONE, a
-/// size no manifest has, takes it away.
+/// uapi16_contents_object_set_encoded_size() sets the size of the stored
+/// data to `size` bytes. UAPI16_SIZE_NONE removes the size.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_encoded_size(
@@ -454,8 +531,14 @@ unsafe extern "C" fn uapi16_contents_object_set_encoded_size(
     unsafe { uapi16_contents_object::put(contents, |contents| contents.set_encoded_size(size)) }
 }
 
-/// Stores the size of the data as it is stored in `ret_encoded_size`, in
-/// bytes.
+/// uapi16_contents_object_encoded_size() stores in `*ret_encoded_size` the
+/// size of the stored data, in bytes.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - ENODATA: The object has no encoded size.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_encoded_size(
@@ -472,8 +555,11 @@ unsafe extern "C" fn uapi16_contents_object_encoded_size(
     }
 }
 
-/// Sets the SHA-256 hash of the data as it is stored to the one at
-/// `sha256`. A `sha256` of NULL takes it away.
+/// uapi16_contents_object_set_encoded_sha256() sets the SHA-256 hash of the
+/// stored data to the hash at `sha256`. If `sha256` is NULL, it removes the
+/// hash.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_encoded_sha256(
@@ -488,8 +574,14 @@ unsafe extern "C" fn uapi16_contents_object_set_encoded_sha256(
     unsafe { uapi16_contents_object::put(contents, |contents| contents.set_encoded_sha256(sha256)) }
 }
 
-/// Stores the SHA-256 hash of the data as it is stored in
-/// `ret_encoded_sha256`.
+/// uapi16_contents_object_encoded_sha256() stores in `*ret_encoded_sha256`
+/// the SHA-256 hash of the stored data.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - ENODATA: The object has no encoded hash.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_encoded_sha256(
@@ -511,9 +603,11 @@ unsafe extern "C" fn uapi16_contents_object_encoded_sha256(
     }
 }
 
-/// Sets the size of all of the decoded data, in bytes. The data of the file
-/// object can be a part of it. UAPI16_SIZE_NONE, a size no manifest has,
-/// takes it away.
+/// uapi16_contents_object_set_original_size() sets the size of all of the
+/// decoded data to `size` bytes. The data of the file object can be a part
+/// of it. UAPI16_SIZE_NONE removes the size.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_set_original_size(
@@ -526,8 +620,14 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_original_size(
     unsafe { uapi16_contents_object::put(contents, |contents| contents.set_original_size(size)) }
 }
 
-/// Stores the size of all of the decoded data in `ret_original_size`, in
-/// bytes.
+/// uapi16_contents_object_original_size() stores in `*ret_original_size`
+/// the size of all of the decoded data, in bytes.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - ENODATA: The object has no original size.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_original_size(
@@ -544,8 +644,11 @@ unsafe extern "C" fn uapi16_contents_object_original_size(
     }
 }
 
-/// Sets the SHA-256 hash of all of the decoded data to the one at `sha256`.
-/// A `sha256` of NULL takes it away.
+/// uapi16_contents_object_set_original_sha256() sets the SHA-256 hash of
+/// all of the decoded data to the hash at `sha256`. If `sha256` is NULL, it
+/// removes the hash.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_set_original_sha256(
@@ -560,8 +663,14 @@ unsafe extern "C" fn uapi16_contents_object_set_original_sha256(
     unsafe { uapi16_contents_object::put(contents, |contents| contents.set_original_sha256(sha256)) }
 }
 
-/// Stores the SHA-256 hash of all of the decoded data in
-/// `ret_original_sha256`.
+/// uapi16_contents_object_original_sha256() stores in
+/// `*ret_original_sha256` the SHA-256 hash of all of the decoded data.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - ENODATA: The object has no original hash.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_original_sha256(
@@ -583,9 +692,12 @@ unsafe extern "C" fn uapi16_contents_object_original_sha256(
     }
 }
 
-/// Sets where the data of the file object starts in the decoded data. 0 is
-/// the start, which is where it starts in an object that was given no
-/// offset, and takes the offset away: a writer writes none then.
+/// uapi16_contents_object_set_offset() sets the offset of the data of the
+/// file object within the decoded data to `offset`. 0 is the start, which
+/// is also where the data starts in an object without an offset. So 0
+/// removes the offset, and a writer then writes none.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_set_offset(
@@ -597,9 +709,11 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_offset(
     unsafe { uapi16_contents_object::put(contents, |contents| contents.set_offset(offset)) }
 }
 
-/// Stores where the data of the file object starts in the decoded data in
-/// `ret_offset`. An object without an offset stores 0, the start, which
-/// uapi16_contents_object_set_offset() takes as none.
+/// uapi16_contents_object_offset() stores in `*ret_offset` the offset of
+/// the data of the file object within the decoded data. For an object
+/// without an offset, the function stores 0.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_contents_object_offset(
@@ -612,16 +726,20 @@ unsafe extern "C" fn uapi16_contents_object_offset(
     unsafe { uapi16_contents_object::read(contents, ret_offset, |object| Ok(object.contents()?.offset())) }
 }
 
-/// Sets the header fields of the HTTP requests for the data to the
-/// `n_headers` at `headers`, in their order, in place of those the object
-/// has. NULL takes them all away, whatever `n_headers` is, and so does an
-/// `n_headers` of 0: the requests have none then. Each field is checked as
-/// uapi16_contents_object_add_http_header() checks its arguments, and a
-/// name that comes twice, whatever its case, fails with -EINVAL. A call
-/// that fails changes nothing. The object keeps a copy of every name and
-/// value, and they can be those it handed out. A value can carry a
-/// credential, so the object overwrites the values it replaces with
-/// zeroes, and so it does with every value it frees.
+/// uapi16_contents_object_set_http_headers() replaces the header fields of
+/// the HTTP requests for the data with the `n_headers` fields at `headers`,
+/// in their order. If `headers` is NULL or `n_headers` is 0, the function
+/// removes all header fields, and the requests have none. The function
+/// checks each field as uapi16_contents_object_add_http_header() checks its
+/// arguments. On failure, the object is unchanged. `headers` may point to
+/// names and values that the object itself returned.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: A field has a name or a value that is NULL or not UTF-8.
+/// - EINVAL: Two fields have the same name, ignoring case.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_set_http_headers(
@@ -641,14 +759,19 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_http_headers(
     unsafe { uapi16_contents_object::change(contents, |object| object.set_http_headers(headers?)) }
 }
 
-/// Adds the header field `name` with the value `value` to the HTTP requests
-/// for the data at the URL, or gives the field of that name, whatever its
-/// case, the name `name` and the value `value` where the object has it
-/// already. A writer takes header fields only with a URL, with names that
-/// HTTP allows and values without a line break. It writes them in the order
-/// of their names, so a reader hands them out in that order. A value can
-/// carry a credential, so the object overwrites the one it replaces with
-/// zeroes, and so it does with every value it frees.
+/// uapi16_contents_object_add_http_header() adds the header field `name`
+/// with the value `value` to the HTTP requests for the data at the URL. If
+/// the object already has a field of that name, ignoring case, the function
+/// sets the name of that field to `name` and its value to `value`. A writer
+/// accepts header fields only with a URL, and only names that HTTP allows
+/// and values without a line break. It writes them in the order of their
+/// names, so a reader returns them in that order.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `name` or `value` is NULL or not UTF-8.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_add_http_header(
@@ -665,8 +788,10 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_add_http_header(
     unsafe { uapi16_contents_object::change(contents, |object| object.add_http_header(name?, value?)) }
 }
 
-/// Stores in `ret_count` how many header fields the object has for the HTTP
-/// requests for the data.
+/// uapi16_contents_object_http_headers() stores in `*ret_count` the number
+/// of header fields that the object has for the HTTP requests for the data.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_http_headers(
@@ -679,11 +804,17 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_http_headers(
     unsafe { uapi16_contents_object::read(contents, ret_count, uapi16_contents_object::http_headers) }
 }
 
-/// Stores in `ret_http_header` header field number `index`, counting from 0 in
-/// their order. An `index` that is not below the count of
-/// uapi16_contents_object_http_headers() fails with -EINVAL. The strings
-/// belong to the object and live until it is changed or freed. The value
-/// is overwritten with zeroes then, as the one the object keeps is.
+/// uapi16_contents_object_http_header() stores in `*ret_http_header` the
+/// header field at `index`, counting from 0 in their order. The strings
+/// belong to the object, and stay valid until its header fields change or
+/// the object is freed.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `index` is not smaller than the number that
+///   uapi16_contents_object_http_headers() stores.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_http_header(
@@ -697,9 +828,17 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_http_header(
     unsafe { uapi16_contents_object::read(contents, ret_http_header, |object| object.http_header(index)) }
 }
 
-/// Puts the `n_extensions` extension fields at `extensions` in place of
-/// those of the contents object, as uapi16_file_object_set_extensions() does
-/// for a file object.
+/// uapi16_contents_object_set_extensions() replaces the extension fields of
+/// the contents object with the `n_extensions` fields at `extensions`, as
+/// uapi16_file_object_set_extensions() does for a file object.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): A field has a name or a value
+///   that uapi16_contents_object_add_extension() refuses, or two fields have
+///   the same name.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_set_extensions(
@@ -728,10 +867,18 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_set_extensions(
     reterr_error.returned(set)
 }
 
-/// Adds the extension field `name` with the JSON text `value` as its value
-/// to the contents object, or gives it that value, as
-/// uapi16_file_object_add_extension() does for a file object, which says
-/// what it takes and how it refuses the rest.
+/// uapi16_contents_object_add_extension() adds the extension field `name`
+/// with the JSON text `value` as its value, or sets the value if the object
+/// already has the field, as uapi16_file_object_add_extension() does for a
+/// file object.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` or `value` is NULL,
+///   `name` is not the name of an extension field, or `value` is not a JSON
+///   value that a reader accepts, see uapi16_file_object_add_extension().
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_add_extension(
@@ -757,8 +904,10 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_add_extension(
     reterr_error.returned(added)
 }
 
-/// Stores in `ret_count` how many extension fields the contents object has,
-/// 0 for none.
+/// uapi16_contents_object_extensions() stores in `*ret_count` the number of
+/// extension fields of the object.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_extensions(
@@ -771,11 +920,17 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_extensions(
     unsafe { uapi16_contents_object::read(contents, ret_count, uapi16_contents_object::extensions) }
 }
 
-/// Stores in `ret_extension` the extension field number `index` of the
-/// contents object, counting from 0 in the order of the names. An `index`
-/// that is not below the count of uapi16_contents_object_extensions() fails
-/// with -EINVAL. The name and the value belong to the object and live until
-/// it is changed or freed.
+/// uapi16_contents_object_extension() stores in `*ret_extension` the
+/// extension field at `index`, counting from 0 in the order of the names.
+/// The name and the value belong to the object, and stay valid until its
+/// extension fields change or the object is freed.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `index` is not smaller than the number that
+///   uapi16_contents_object_extensions() stores.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_extension(
@@ -789,11 +944,16 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_extension(
     unsafe { uapi16_contents_object::read(contents, ret_extension, |object| object.extension(index)) }
 }
 
-/// Stores in `ret_value` the value of the extension field `name` of the
-/// contents object. -ENODATA where it has no field of that name, which is so
-/// for every name that is not of the form x<Vendor>Foobar, and -EINVAL for a
-/// name that is not UTF-8. The value belongs to the object and lives until
-/// it is changed or freed.
+/// uapi16_contents_object_extension_value() stores in `*ret_value` the value
+/// of the extension field `name`. The value belongs to the object, and
+/// stays valid until its extension fields change or the object is freed.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `name` is NULL or not UTF-8.
+/// - ENODATA: The object has no extension field of that name.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_contents_object_extension_value(

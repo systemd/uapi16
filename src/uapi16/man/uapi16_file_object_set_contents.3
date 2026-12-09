@@ -1,0 +1,153 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_FILE_OBJECT_SET_CONTENTS 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_file_object_set_contents, uapi16_file_object_add_contents_object, uapi16_file_object_contents, uapi16_file_object_contents_object \- get and set the contents objects of a file object
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "#define UAPI16_CONTENTS_MAX 256"
+.P
+.BI "int uapi16_file_object_set_contents(uapi16_file_object *" object ,
+.BI "                                    uapi16_contents_object **" contents ,
+.BI "                                    size_t " n_contents );
+.P
+.BI "int uapi16_file_object_add_contents_object(uapi16_file_object *" object ,
+.BI "        uapi16_contents_object **" contents );
+.P
+.BI "int uapi16_file_object_contents(const uapi16_file_object *" object ,
+.BI "                                size_t *" ret_count );
+.P
+.B "int uapi16_file_object_contents_object("
+.BI "        const uapi16_file_object *" object ", size_t " index ,
+.BI "        const uapi16_contents_object **" ret_contents );
+.fi
+.SH DESCRIPTION
+These functions get and set the contents objects of a
+.BR uapi16_file_object (3),
+which describe where the data of the file is stored, see
+.BR uapi16_contents_object (3).
+.SS uapi16_file_object_set_contents()
+.BR uapi16_file_object_set_contents ()
+replaces the contents objects of
+.I object
+with the
+.I n_contents
+contents objects at
+.IR contents ,
+in their order, and takes ownership of them: the file object frees them,
+and the function sets each pointer at
+.I contents
+to NULL.
+If
+.I contents
+is NULL or
+.I n_contents
+is 0, the function removes all contents objects, and a regular file has its
+data in the file of its own name next to the manifest again.
+On failure, nothing changes, and the caller keeps every contents object.
+The values that a reader filled in from the old contents objects are
+dropped, and the object fills in the values that the new ones imply, as
+.BR uapi16_file_object_add_contents_object ()
+does.
+.SS uapi16_file_object_add_contents_object()
+.BR uapi16_file_object_add_contents_object ()
+adds the contents object
+.I *contents
+after the contents objects of
+.IR object ,
+as one more place to get the data of the file from, and takes ownership of
+it: the file object frees it, and the function sets
+.I *contents
+to NULL.
+On failure, nothing changes, and the caller keeps the contents object.
+The object fills in the values that its contents objects imply, as a reader
+does, such as the size of the data if a contents object gives the size of
+all of it.
+.SS uapi16_file_object_contents()
+.BR uapi16_file_object_contents ()
+stores the number of contents objects of the object in
+.IR *ret_count .
+A regular file without any has its data in the file of its own name next to
+the manifest.
+.SS uapi16_file_object_contents_object()
+.BR uapi16_file_object_contents_object ()
+stores the contents object at
+.I index
+in
+.IR *ret_contents ,
+counting from 0 in their order.
+The contents object belongs to the file object.
+The caller may read it with the getters of
+.BR uapi16_contents_object (3),
+but must not change or free it, or pass it to
+.BR uapi16_file_object_set_contents ()
+or
+.BR uapi16_file_object_add_contents_object ().
+It stays valid until
+.I object
+is freed, or until a function changes the contents objects of
+.IR object :
+.BR uapi16_file_object_set_contents (),
+.BR uapi16_file_object_add_contents_object (),
+.BR uapi16_file_object_set_symlink_target (3),
+.BR uapi16_file_object_set_type (3),
+and
+.BR uapi16_file_object_retain_features (3)
+if it removes the target of a symbolic link.
+It also becomes invalid when a reader fills
+.I object
+again.
+.SS Constants
+.TP
+.B UAPI16_CONTENTS_MAX
+The maximum number of contents objects that a writer accepts for a file
+object, see
+.BR uapi16_file_object_add_contents_object ().
+.SH "RETURN VALUE"
+These functions return 0 on success, or a negative errno value on failure.
+.SH ERRORS
+.TP
+.B ECHILD
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.B EINVAL
+.I object
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_contents ())
+A pointer at
+.I contents
+is NULL, or two of them point to the same contents object.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_add_contents_object ())
+.I contents
+or
+.I *contents
+is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_contents_object ())
+.I index
+is not smaller than the number that
+.BR uapi16_file_object_contents ()
+stores.
+.SH "SEE ALSO"
+.BR fork (2),
+.BR libuapi16 (3),
+.BR uapi16_contents_object (3),
+.BR uapi16_file_object (3),
+.BR uapi16_file_object_set_features (3)

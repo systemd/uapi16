@@ -3,27 +3,43 @@
 
 use super::*;
 
-/// A signature object: a signature over the manifest up to the first
-/// signature object. Made by uapi16_signature_object_new() and by
-/// uapi16_reader_next_signature(), and freed by
-/// uapi16_signature_object_free().
+/// Summary: create, get and set signature objects
 ///
-/// A manifest can carry several. The library reads and writes them, and
-/// neither makes nor verifies a signature: that takes an OpenPGP or an X.509
-/// implementation.
+/// A uapi16_signature_object holds a signature over the signed part of a
+/// manifest, see uapi16_reader_set_signed_part_fn(). It also holds the
+/// name of its mechanism, such as "pkcs7", and data that identifies the
+/// key, such as its fingerprint. A manifest can carry several signature
+/// objects after its file objects. uapi16_signature_object_new() creates
+/// one, uapi16_reader_next_signature() reads one, and
+/// uapi16_signature_object_free() frees it. The library reads and writes
+/// signature objects, but does not create or verify signatures itself.
 ///
-/// No signature covers a signature object itself. Its mechanism, its key and
-/// its extension fields are outside of the signed part, and anyone can add,
-/// change or remove them without breaking a signature. The key is only for
-/// picking the certificate a signature is verified with, and the extension
-/// fields are for nothing a signature is to vouch for. Metadata that a
-/// signature is to vouch for, such as what a manifest is for, goes into the
-/// root object, which is signed, see uapi16_file_object_add_extension().
+/// No signature covers a signature object. Anyone can add, change or remove
+/// its mechanism, its key and its extension fields without breaking a
+/// signature. The key only helps to pick the certificate to verify a
+/// signature with, and the extension fields must not carry anything that a
+/// signature is meant to vouch for. Metadata that a signature should cover,
+/// such as the purpose of a manifest, belongs in the root, which is signed,
+/// see uapi16_file_object_add_extension().
 ///
-/// A key that signs manifests should sign nothing else. Nothing in a
+/// A setter stores what it is given, and checks only its arguments. A
+/// writer checks the whole object when it writes it.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `signature` is NULL, or one of
+///   the `ret_` arguments is NULL.
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `reterr_error` points to a
+///   pointer that is not NULL, such as an error that was not freed. In that
+///   case, the function stores no error.
+/// - ECHILD (UAPI16_ERROR_INVALID_ARGUMENT): The function was called in the
+///   child of a fork(2) with an object that the parent created.
+///
+/// Notes: A key that signs manifests should sign nothing else. Nothing in a
 /// signature of the mechanism "pkcs7" marks it as the signature of a
-/// manifest: a detached signature of CMS that the key makes for another
-/// purpose over the same bytes, as for a kernel module, would verify as one.
+/// manifest, so a detached CMS signature by the same key over the same
+/// bytes for another purpose, such as for a kernel module, verifies as a
+/// signature of the manifest.
 #[derive(Debug)]
 pub(super) struct uapi16_signature_object {
     pub(super) signature: SignatureObject,
@@ -125,9 +141,16 @@ impl uapi16_signature_object {
     }
 }
 
-/// Makes a signature object of the mechanism `mechanism`, without a key and
-/// without data, and stores it in `ret_signature`. The specification has
-/// "openpgp" and "pkcs7".
+/// uapi16_signature_object_new() creates a signature object with the
+/// mechanism `mechanism` and without a key or data, and stores it in
+/// `*ret_signature`. The specification defines the mechanisms "openpgp" and
+/// "pkcs7".
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `mechanism` is NULL or not UTF-8.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_new(
@@ -148,9 +171,15 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_new(
     unsafe { uapi16_signature_object::returned(made, ret_signature, ErrorOut::NONE) }
 }
 
-/// Sets how the signature was made, its mechanism, to `mechanism`, such as
-/// "openpgp" or "pkcs7". Every signature object has one, so NULL fails with
-/// -EINVAL, as for the name of a file object.
+/// uapi16_signature_object_set_mechanism() sets the mechanism of the
+/// signature to `mechanism`, such as "openpgp" or "pkcs7". Every signature
+/// object has a mechanism, so it cannot be removed.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `mechanism` is NULL or not UTF-8.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_set_mechanism(
@@ -166,8 +195,10 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_mechanism(
     unsafe { uapi16_signature_object::change(signature, |signature| signature.set_mechanism(mechanism?)) }
 }
 
-/// Stores how the signature was made in `ret_mechanism`: its mechanism. The
-/// string belongs to the object.
+/// uapi16_signature_object_mechanism() stores the mechanism of the
+/// signature in `*ret_mechanism`.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_mechanism(
@@ -180,8 +211,15 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_mechanism(
     unsafe { uapi16_signature_object::read(signature, ret_mechanism, uapi16_signature_object::mechanism) }
 }
 
-/// Sets what identifies the key, such as its fingerprint: the `size` bytes
-/// at `key`. A `key` of NULL takes it away.
+/// uapi16_signature_object_set_key() sets the data that identifies the key
+/// of the signature, such as its fingerprint, to the `size` bytes at `key`.
+/// If `key` is NULL, it removes the key.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `size` is larger than PTRDIFF_MAX.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_set_key(
@@ -203,9 +241,15 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_key(
     ErrorOut::NONE.returned(set)
 }
 
-/// Stores what identifies the key in `ret_key`, and its size in `ret_size`. No
-/// NUL ends the bytes. -ENODATA where the object has none. The bytes belong
-/// to the object.
+/// uapi16_signature_object_key() stores a pointer to the data that
+/// identifies the key in `*ret_key`, and its size in `*ret_size`. The data
+/// is not null-terminated.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - ENODATA: The object has no key.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_key(
@@ -223,8 +267,14 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_key(
     }
 }
 
-/// Sets the signature: the `size` bytes at `data`. A `data` of NULL takes it
-/// away.
+/// uapi16_signature_object_set_data() sets the signature itself to the
+/// `size` bytes at `data`. If `data` is NULL, it removes the signature.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `size` is larger than PTRDIFF_MAX.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_set_data(
@@ -246,9 +296,15 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_data(
     ErrorOut::NONE.returned(set)
 }
 
-/// Stores the signature in `ret_data`, and its size in `ret_size`. No NUL ends
-/// the bytes. -ENODATA where the object has none. The bytes belong to the
-/// object.
+/// uapi16_signature_object_data() stores a pointer to the signature itself
+/// in `*ret_data`, and its size in `*ret_size`. The data is not
+/// null-terminated.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - ENODATA: The object has no signature.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_data(
@@ -266,9 +322,19 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_data(
     }
 }
 
-/// Puts the `n_extensions` extension fields at `extensions` in place of
-/// those of the signature object, as uapi16_file_object_set_extensions()
-/// does for a file object.
+/// uapi16_signature_object_set_extensions() replaces the extension fields
+/// of the signature object with the `n_extensions` fields at `extensions`,
+/// as uapi16_file_object_set_extensions() does for a file object. If
+/// `extensions` is NULL or `n_extensions` is 0, the object has no extension
+/// fields afterwards. On failure, the object is unchanged.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): A field has a name or a value
+///   that uapi16_signature_object_add_extension() refuses, or two fields
+///   have the same name.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_set_extensions(
@@ -297,10 +363,20 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_extensions(
     reterr_error.returned(set)
 }
 
-/// Adds the extension field `name` with the JSON text `value` as its value
-/// to the signature object, or gives it that value, as
-/// uapi16_file_object_add_extension() does for a file object, which says
-/// what it takes and how it refuses the rest.
+/// uapi16_signature_object_add_extension() adds the extension field `name`
+/// with the JSON text `value` as its value, or sets the value of the field
+/// if the object already has it, as uapi16_file_object_add_extension() does
+/// for a file object.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` or `value` is NULL,
+///   `name` is not the name of an extension field, or `value` is not a JSON
+///   value that a reader accepts, see uapi16_file_object_add_extension().
+///   uapi16_error_name_problem() and uapi16_error_manifest_problem() return
+///   the reason.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_add_extension(
@@ -326,9 +402,10 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_add_extension(
     reterr_error.returned(added)
 }
 
-/// Stores in `ret_count` how many extension fields the signature object
-/// has, 0 for none. No signature covers them: anyone can add, change or
-/// remove them without breaking one, see uapi16_signature_object.
+/// uapi16_signature_object_extensions() stores the number of extension
+/// fields of the signature object in `*ret_count`.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_extensions(
@@ -341,12 +418,17 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_extensions(
     unsafe { uapi16_signature_object::read(signature, ret_count, uapi16_signature_object::extension_count) }
 }
 
-/// Stores in `ret_extension` the extension field number `index` of the
-/// signature object, counting from 0 in the order of the names. An `index`
-/// that is not below the count of uapi16_signature_object_extensions() fails
-/// with -EINVAL. The name and the value belong to the object and live until
-/// it is changed or freed. No signature covers the field, see
-/// uapi16_signature_object.
+/// uapi16_signature_object_extension() stores the extension field at
+/// `index` in `*ret_extension`, counting from 0 in the order of the names.
+/// The name and the value belong to the object, and stay valid until the
+/// extension fields are changed or the object is freed.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `index` is not smaller than the number that
+///   uapi16_signature_object_extensions() stores.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_extension(
@@ -360,12 +442,17 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_extension(
     unsafe { uapi16_signature_object::read(signature, ret_extension, |signature| signature.extension(index)) }
 }
 
-/// Stores in `ret_value` the value of the extension field `name` of the
-/// signature object. -ENODATA where it has no field of that name, which is
-/// so for every name that is not of the form x<Vendor>Foobar, and -EINVAL
-/// for a name that is not UTF-8. The value belongs to the object and lives
-/// until it is changed or freed. No signature covers the field, see
-/// uapi16_signature_object.
+/// uapi16_signature_object_extension_value() stores the value of the
+/// extension field `name` in `*ret_value`. The value belongs to the object,
+/// and stays valid until the extension fields are changed or the object is
+/// freed.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `name` is NULL or not UTF-8.
+/// - ENODATA: The object has no extension field of that name.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_extension_value(
@@ -387,7 +474,10 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_extension_value(
     unsafe { uapi16_signature_object::read(signature, ret_value, |signature| signature.extension_value(name?)) }
 }
 
-/// Frees a signature object. NULL is fine. Returns NULL.
+/// uapi16_signature_object_free() frees `signature`. `signature` may be
+/// NULL.
+///
+/// Return value: NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_signature_object_free(
     signature: *mut uapi16_signature_object,

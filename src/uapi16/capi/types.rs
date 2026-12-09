@@ -5,22 +5,22 @@
 
 use super::*;
 
-/// A feature of a manifest: what its file objects record. The features
-/// are those of the specification, which spells them in lower case with
-/// dashes: UAPI16_FEATURE_USER_XATTR is user-xattr. A feature is a number.
-/// Later versions add features after the last one, with the next numbers,
-/// and never renumber one: a number keeps its feature. A call takes one
-/// feature, or a list of them, and says whether an object has one.
+/// uapi16_feature_t names a feature of a manifest: a kind of information
+/// that its file objects record. The features are those of the
+/// specification, which spells them in lowercase with hyphens:
+/// UAPI16_FEATURE_USER_XATTR is user-xattr, see uapi16_feature_name(). A
+/// later version of the library adds features after the last one, with the
+/// next numbers, and never renumbers one.
 ///
-/// The features of partitions, UAPI16_FEATURE_GPT_LABEL to
-/// UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM, don't apply to a tree of
-/// files. No manifest writer is made for options that have one of them. The
-/// writer of records takes them.
+/// The partition features, UAPI16_FEATURE_GPT_LABEL to
+/// UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM, do not apply to a tree of
+/// files. A manifest writer refuses options that record one of them, but a
+/// uapi16_writer accepts them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub(super) enum uapi16_feature_t {
     /// No feature. uapi16_feature_from_name() returns it for a name that no
-    /// feature of this library has.
+    /// feature of this version of the library has.
     UAPI16_FEATURE_NONE = 0,
     /// The access mode.
     UAPI16_FEATURE_MODE = 1,
@@ -28,11 +28,11 @@ pub(super) enum uapi16_feature_t {
     UAPI16_FEATURE_UID = 2,
     /// The group ID of the owner.
     UAPI16_FEATURE_GID = 3,
-    /// The name of the owning user, as the user database of the host has
-    /// it.
+    /// The name of the user that owns the file, from the user database of
+    /// the host.
     UAPI16_FEATURE_USER_NAME = 4,
-    /// The name of the owning group, as the user database of the host has
-    /// it.
+    /// The name of the group that owns the file, from the user database of
+    /// the host.
     UAPI16_FEATURE_GROUP_NAME = 5,
     /// The size of the data of a regular file.
     UAPI16_FEATURE_SIZE = 6,
@@ -47,16 +47,6 @@ pub(super) enum uapi16_feature_t {
     /// The modification time.
     UAPI16_FEATURE_MTIME = 11,
     /// The extended attributes of the user namespace.
-    ///
-    /// The walk of uapi16_manifest_writer_add_tree() opens no file for its
-    /// extended attributes. Those of a file that is open anyway are read
-    /// from the open file: a directory that is walked into, a regular file
-    /// whose data is hashed, and a regular file or a directory that is
-    /// opened for its inode flags, its DOS attributes or the identity of
-    /// its file system. Those of any other file are read through /proc.
-    /// Without a /proc they can't be read, and it has to be the one of the
-    /// kernel: whoever can mount something else there can have such a file
-    /// recorded with the attributes of another one.
     UAPI16_FEATURE_USER_XATTR = 12,
     /// The DOS attribute hidden.
     UAPI16_FEATURE_FLAG_HIDDEN = 13,
@@ -64,66 +54,55 @@ pub(super) enum uapi16_feature_t {
     UAPI16_FEATURE_FLAG_SYSTEM = 14,
     /// The DOS attribute archive.
     UAPI16_FEATURE_FLAG_ARCHIVE = 15,
-    /// The inode flag append only.
+    /// The inode flag append only, FS_APPEND_FL.
     UAPI16_FEATURE_FLAG_APPEND_ONLY = 16,
-    /// The inode flag immutable.
+    /// The inode flag immutable, FS_IMMUTABLE_FL.
     UAPI16_FEATURE_FLAG_IMMUTABLE = 17,
-    /// The inode flag no atime updates.
+    /// The inode flag no atime updates, FS_NOATIME_FL.
     UAPI16_FEATURE_FLAG_NO_ATIME = 18,
-    /// The inode flag no copy on write.
+    /// The inode flag no copy on write, FS_NOCOW_FL.
     UAPI16_FEATURE_FLAG_NO_COW = 19,
-    /// The inode flag no dump.
+    /// The inode flag no dump, FS_NODUMP_FL.
     UAPI16_FEATURE_FLAG_NO_DUMP = 20,
     /// Whether a file is read-only.
     UAPI16_FEATURE_READ_ONLY = 21,
     /// The UUID of the file system of the root.
-    ///
-    /// UAPI16_FEATURE_FS_UUID and UAPI16_FEATURE_FAT_SERIAL are read from the
-    /// root. A root whose file system has no UUID is written without one,
-    /// as FAT and exFAT have none, and so is one whose file system has no
-    /// volume serial number, which only FAT and exFAT have. That leaves
-    /// nothing out. A UUID or a volume serial number the file system has
-    /// and the kernel doesn't tell is left out as well, and counted in
-    /// uapi16_manifest_report_fields_omitted(): the UUID of btrfs, any UUID
-    /// before Linux 6.9, and the volume serial number of exFAT. A manifest
-    /// without a root has neither.
     UAPI16_FEATURE_FS_UUID = 22,
     /// The label of the file system of the root.
     UAPI16_FEATURE_FS_LABEL = 23,
-    /// The volume serial number of the FAT file system of the root.
+    /// The volume serial number of the FAT or exFAT file system of the root.
     UAPI16_FEATURE_FAT_SERIAL = 24,
-    /// The label of a partition.
+    /// The partition label.
     UAPI16_FEATURE_GPT_LABEL = 25,
-    /// The UUID of a partition.
+    /// The partition UUID.
     UAPI16_FEATURE_GPT_UUID = 26,
-    /// The type UUID of a partition.
+    /// The partition type UUID.
     UAPI16_FEATURE_GPT_TYPE_UUID = 27,
     /// The disk UUID of a partition table.
     UAPI16_FEATURE_GPT_DISK_UUID = 28,
-    /// The attribute flags of a partition.
+    /// The partition attribute flags.
     UAPI16_FEATURE_GPT_FLAGS = 29,
-    /// The partition attribute flag no auto.
+    /// The "no auto" partition attribute flag.
     UAPI16_FEATURE_GPT_FLAG_NO_AUTO = 30,
-    /// The partition attribute flag grow file system.
+    /// The "grow file system" partition attribute flag.
     UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM = 31,
 }
 
-/// The order a manifest lists its file objects in.
+/// The order in which a manifest lists its file objects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_order_t {
-    /// No order. uapi16_file_object_set_order() takes the order of the root
-    /// away with it, and uapi16_file_object_order() fails with -ENODATA for
-    /// a root without one. With such a root uapi16_writer_begin() writes a
-    /// manifest that declares none.
+    /// No order. uapi16_file_object_set_order() removes the order of the root
+    /// with it, and uapi16_file_object_order() fails with ENODATA for a root
+    /// without one. With such a root, uapi16_writer_begin() writes a manifest
+    /// that declares no order.
     UAPI16_ORDER_NONE = 0,
-    /// The order of the code points of the names, component by component:
-    /// codepoint in the specification.
+    /// Code point order: names compared component by component, by their
+    /// code points. The specification calls it codepoint.
     UAPI16_ORDER_CODEPOINT = 1,
 }
 
-/// A flag of uapi16_manifest_writer_add_tree(). A set of them is a
-/// uapi16_add_flags_t.
+/// uapi16_manifest_writer_add_tree() takes a set of these flags.
 #[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 pub(super) enum uapi16_add_flag_t {
@@ -131,285 +110,296 @@ pub(super) enum uapi16_add_flag_t {
     // Only C names it: a set without a flag is 0 here.
     #[allow(dead_code)]
     UAPI16_ADD_NONE = 0,
-    /// Walk into mount points instead of writing them as empty
-    /// directories.
+    /// Walk into mount points instead of recording them as empty directories.
     UAPI16_ADD_CROSS_MOUNTS = 1 << 0,
-    /// Leave out what the walk can't list as it is, a directory with
-    /// everything below it, and count it in
-    /// uapi16_manifest_report_entries_omitted(), instead of failing: a file
-    /// whose name a manifest can't hold, a file with an extended attribute
-    /// whose name a manifest can't hold, where the manifest records extended
-    /// attributes, since a manifest lists all of them or none, an automount
-    /// point, which the walk never opens, where the manifest records what is
-    /// read from the open file, its inode flags or its DOS attributes, a
-    /// file the walk may not open or
-    /// take the status of, which fails with EACCES or EPERM, a directory it
-    /// may not list, such as lost+found of ext4 for anybody but root, as a
-    /// directory is never listed without what is in it, and a file whose
-    /// extended attributes, inode flags or DOS attributes it may not read
-    /// where the manifest records them. Its object without them would say
-    /// that it has none, or that its flags are cleared. The extended
-    /// attributes of a regular file whose data is hashed are read through
-    /// the file opened for that, so one the walk may not open is left out
-    /// where the manifest records them. A regular file whose data the walk
-    /// may not read is listed without its hash, which the specification
-    /// gives no meaning, and that counts in
-    /// uapi16_manifest_report_fields_omitted() where the manifest records
-    /// hashes. Any other error fails the walk still, such as EIO or a file
-    /// that was removed while the walk read its directory. So does one at
-    /// the root of the walk, which is never left out.
+    /// Leave out the files that the walk cannot record, and count them in
+    /// uapi16_manifest_report_entries_omitted(), instead of failing. A
+    /// directory is left out with everything below it, since a manifest never
+    /// lists a directory without its entries. The walk leaves out:
+    ///
+    /// - a file whose name a manifest cannot hold
+    /// - a file with an extended attribute whose name a manifest cannot hold,
+    ///   if the manifest records extended attributes, since a manifest lists
+    ///   all of them or none
+    /// - an automount point, if the manifest records inode flags or DOS
+    ///   attributes, since the walk would have to open it to read them
+    /// - a file that the walk may not open or stat, which fails with EACCES or
+    ///   EPERM
+    /// - a directory that the walk may not list, such as lost+found of ext4 for
+    ///   anybody but root
+    /// - a file whose extended attributes, inode flags or DOS attributes the
+    ///   walk may not read, if the manifest records them, since its file object
+    ///   would state that it has none, or that its flags are cleared
+    ///
+    /// A regular file whose data the walk may not read is listed without its
+    /// hash, which the specification allows, and counted in
+    /// uapi16_manifest_report_fields_omitted() if the manifest records hashes.
+    /// If the manifest also records extended attributes, which the walk reads
+    /// through the same open file, the file is left out instead.
+    ///
+    /// Any other error still fails the walk, such as EIO, or a file that was
+    /// removed while the walk read its directory. So does an error at the root
+    /// of the walk, which is never left out.
     UAPI16_ADD_GRACEFUL = 1 << 1,
-    /// Record only the features the file systems of the walk provide.
-    /// Without the flag a feature that was asked for and that a file system
-    /// can't provide fails the walk with UAPI16_ERROR_FEATURE_UNAVAILABLE.
-    /// With it the feature is dropped from the whole manifest, since a
-    /// manifest records a feature for all of its files: it is not declared,
-    /// and no file object has its fields, not even those collected before it
-    /// was dropped, the root's among them. One file system that can't provide
-    /// it drops it, also below a mount point the walk crosses. A file system
-    /// can't provide the inode flags where it has none, which drops every
-    /// inode flag that was asked for, the DOS attributes where it has none,
-    /// which drops every one of hidden, system and archive that was asked
-    /// for, extended attributes where it has none, or where /proc is not
-    /// mounted to read them through, the label of the root where it can't
-    /// tell it, or where a manifest can't hold it, since the root is never
-    /// left out, and a UUID or a volume serial number of the root where the
-    /// kernel doesn't tell it, the UUID of btrfs and of any file system before
-    /// Linux 6.9 and the volume serial number of exFAT, which drops
-    /// UAPI16_FEATURE_FS_UUID or UAPI16_FEATURE_FAT_SERIAL instead of counting
-    /// it in uapi16_manifest_report_fields_omitted(). So a feature is dropped
-    /// only where what it records is unknown. One that a file system has none
-    /// of says so: the root of a file system without a UUID or a volume serial
-    /// number, such as FAT or ext4, has none in the manifest, which declares
-    /// its feature all the same, as without the flag. A caller can pass the
-    /// flag always, and take a feature it asked for among those dropped for an
-    /// error.
-    /// uapi16_manifest_report_feature_dropped() says what was dropped.
-    /// Nothing else that was asked for is dropped: not what a manifest can't
-    /// hold of one file, an extended attribute whose name it can't hold or
-    /// what is read from the open file of an automount point, which fails the
-    /// walk as before, and which UAPI16_ADD_GRACEFUL leaves out with the
-    /// file. An automount point at the root fails the walk for that, and the
-    /// UUID and the volume serial number of one count in
-    /// uapi16_manifest_report_fields_omitted() as before. The flag is about
-    /// what a file system provides and UAPI16_ADD_GRACEFUL about what the walk
-    /// may read and what a manifest can hold of one file, and the two are
-    /// independent of each other.
+    /// Record only the features that the file systems of the walk provide.
+    /// Without this flag, the walk fails with EOPNOTSUPP if the options
+    /// record a feature that a file system cannot provide. With it, the walk
+    /// drops the feature from the whole manifest, since a manifest records a
+    /// feature for all of its files: the manifest does not declare it, and no
+    /// file object has its fields. A single file system that cannot provide a
+    /// feature drops it, including one below a mount point that the walk
+    /// crosses. uapi16_manifest_report_feature_dropped() returns whether a
+    /// feature was dropped.
+    ///
+    /// A file system cannot provide:
+    ///
+    /// - the inode flags if it has none, which drops every inode flag that the
+    ///   options record
+    /// - the DOS attributes if it has none, which drops every one of hidden,
+    ///   system and archive that the options record
+    /// - extended attributes if it has none, or if no /proc is mounted to read
+    ///   them through
+    /// - the label of the root if it cannot report it, or if a manifest cannot
+    ///   hold it, since the root is never left out
+    /// - the UUID or the volume serial number of the root if the kernel does
+    ///   not report it: the UUID of btrfs and of any file system before Linux
+    ///   6.9, and the volume serial number of exFAT. The walk then drops
+    ///   UAPI16_FEATURE_FS_UUID or UAPI16_FEATURE_FAT_SERIAL, instead of
+    ///   counting the field in uapi16_manifest_report_fields_omitted().
+    ///
+    /// So the walk drops a feature only if what it records is unknown. A file
+    /// system that has no such value does not drop the feature: on FAT, which
+    /// has no UUID, or on ext4, which has no volume serial number, the root
+    /// has no such field, and the manifest still declares the feature. A
+    /// caller can always pass this flag, and treat a feature that it asked
+    /// for and that was dropped as an error.
+    ///
+    /// Nothing else is dropped. What a manifest cannot hold of one file, such
+    /// as an extended attribute whose name it cannot hold, or what is read
+    /// from the open file of an automount point, still fails the walk, and
+    /// UAPI16_ADD_GRACEFUL leaves out that file.
     UAPI16_ADD_ONLY_AVAILABLE_FEATURES = 1 << 2,
 }
 
-/// What kind of error a uapi16_error is, with the errno of each kind.
+/// The kinds of errors, as uapi16_error_kind() returns them, each with the
+/// errno that a function returns with it. A later version of the library
+/// can add kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_error_kind_t {
-    /// Reading or writing failed. The errno is that of the system call
-    /// that failed, or EIO where none did.
+    /// Reading or writing failed. The errno is that of the system call that
+    /// failed, or EIO if none failed.
     UAPI16_ERROR_IO = 1,
-    /// The name of the file to create is taken. EEXIST.
+    /// A file with the name of the file to create already exists. The errno
+    /// is EEXIST.
     UAPI16_ERROR_EXISTS = 2,
-    /// The same name was added for two different files that are not both
-    /// directories. EEXIST.
+    /// Two different files were added under the same name. The errno is
+    /// EEXIST.
     UAPI16_ERROR_DUPLICATE = 3,
-    /// A file changed while it was read. ESTALE.
+    /// A file changed while it was read. The errno is ESTALE.
     UAPI16_ERROR_CHANGED = 4,
-    /// Two names of one inode don't show the same file. ESTALE.
+    /// Two names of one inode do not describe the same file. The errno is
+    /// ESTALE.
     UAPI16_ERROR_HARDLINK_MISMATCH = 5,
-    /// A file has a name that a manifest can't hold. EILSEQ for a name that
-    /// is not UTF-8, ENAMETOOLONG for one that is too long, and EINVAL for
-    /// any other.
+    /// A file has a name that a manifest cannot hold. The errno is EILSEQ for
+    /// a name that is not UTF-8, ENAMETOOLONG for a name that is too long, and
+    /// EINVAL for any other name.
     UAPI16_ERROR_UNWRITABLE_NAME = 6,
-    /// A file that is not a directory is where a directory is needed.
-    /// ENOTDIR.
+    /// A file that is not a directory was found where a directory is
+    /// needed. The errno is ENOTDIR.
     UAPI16_ERROR_NOT_DIRECTORY = 7,
-    /// A feature that was asked for can't be read here. EOPNOTSUPP.
+    /// A file system cannot provide a feature that was asked for, see
+    /// uapi16_error_feature(). The errno is EOPNOTSUPP.
     UAPI16_ERROR_FEATURE_UNAVAILABLE = 8,
-    /// The call is not a valid one. EINVAL for a NULL object or string, a
-    /// NULL pointer to store an object other than a report in, and a name
-    /// that is none.
-    /// EBADF for a negative descriptor. EOPNOTSUPP for a flag that this
-    /// library doesn't know and a later one may, which is checked after
-    /// those. ECHILD in a child of fork(). EINVAL for options with a feature
-    /// of partitions, which a call that makes a manifest writer checks after
-    /// the process.
+    /// The call is not valid. The errno is EINVAL for a NULL object, string
+    /// or result pointer, a value or a name that the function refuses, or
+    /// options that record a partition feature, EBADF for a negative file
+    /// descriptor, EOPNOTSUPP for a value that this version of the library
+    /// does not define, E2BIG for a struct of a later uapi16.h that sets a
+    /// field this version does not know, and ECHILD for an object of the
+    /// parent in the child of a fork(2).
     UAPI16_ERROR_INVALID_ARGUMENT = 9,
-    /// A directory is one of the directories it is in, because a mount
-    /// shows it again. ELOOP.
+    /// A directory contains itself through a mount, such as a bind mount of
+    /// one of its parents. The errno is ELOOP.
     UAPI16_ERROR_LOOP = 10,
-    /// A directory that files were added below was not added itself, and
-    /// the features need what it would record. ENOENT.
+    /// Files were added below a directory that was not added itself, and the
+    /// features of the manifest need its file object. The errno is ENOENT.
     UAPI16_ERROR_MISSING_PARENT = 11,
-    /// A record is larger than UAPI16_RECORD_SIZE_MAX: one that a reader
-    /// reads, or the one that a writer would write, where what a manifest
-    /// records of a file is more than one of its records has room for, such
-    /// as more than 4 MiB of extended attributes. Its rule is
-    /// UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE. E2BIG.
+    /// A record is larger than UAPI16_RECORD_SIZE_MAX: a record that a reader
+    /// reads, or the record that a writer would write, such as one with more
+    /// than 4 MiB of extended attributes. uapi16_error_manifest_problem()
+    /// returns UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE. The errno is E2BIG.
     UAPI16_ERROR_TOO_LARGE = 12,
-    /// The object takes nothing more: a writer or a computation that is
-    /// finished, a writer that failed to write a record or whose callback
-    /// failed, a manifest writer whose walk failed, or a reader that failed
-    /// to read an object or whose callback failed. ESTALE. The error of a
-    /// reader or of a writer of records that a read, a write or its callback
-    /// ended says what failed, and names its record and its file where
-    /// those are known. A finish that comes again is no such call: it
-    /// returns what the first one returned. A call is checked for what it
-    /// is given first and for its process next, so one that is
-    /// UAPI16_ERROR_INVALID_ARGUMENT is that on such an object as well.
+    /// The object accepts no further calls: a writer or a SHA-256 context that
+    /// is finished, a writer that failed to write a record or whose callback
+    /// failed, a manifest writer whose walk, signed part or verify callback
+    /// failed, or a reader that failed to read an object or whose callback
+    /// failed. The errno is ESTALE. For a reader or a uapi16_writer, the error
+    /// describes what ended the object, with the record and the file where they
+    /// are known. A second call to a finish function does not fail this way: it
+    /// returns the same result as the first.
     UAPI16_ERROR_ENDED = 13,
-    /// A manifest is malformed, or a file object is not one a manifest can
-    /// hold. uapi16_error_manifest_problem() gives the rule that is broken,
-    /// uapi16_error_field() the field and uapi16_error_record_number() the
-    /// record. EBADMSG.
+    /// A manifest is malformed, or a file object is not one that a manifest
+    /// can hold. uapi16_error_manifest_problem() returns the rule that it
+    /// breaks, uapi16_error_field() the field, and uapi16_error_record_number()
+    /// the record. The errno is EBADMSG.
     UAPI16_ERROR_MANIFEST = 14,
     // 15 to 18 were kinds of errors of the data of files, which the library
     // reads no more. A later kind takes none of their numbers.
-    /// A file object or a manifest is revoked. EKEYREVOKED.
+    /// A file object or a manifest is revoked. The errno is EKEYREVOKED.
     UAPI16_ERROR_REVOKED = 19,
-    /// The time is before the one a file object or a manifest may be used
-    /// from. EKEYEXPIRED.
+    /// The time is before the start of the validity window of a file object
+    /// or a manifest. The errno is EKEYEXPIRED.
     UAPI16_ERROR_NOT_YET_VALID = 20,
-    /// The time is not before the one a file object or a manifest may be
-    /// used until. EKEYEXPIRED.
+    /// The time is at or after the end of the validity window of a file
+    /// object or a manifest. The errno is EKEYEXPIRED.
     UAPI16_ERROR_EXPIRED = 21,
-    /// A callback of the caller failed: one that took the signed part, see
-    /// uapi16_reader_set_signed_part_fn() and uapi16_verifier_ops_t, or one
-    /// that judged a signature object, see uapi16_verify_fn_t. The errno is
-    /// the one it returned, EIO for one that says that nothing was lost and
-    /// for a number that is no errno, or EOPNOTSUPP for a verdict that this
-    /// library doesn't have.
+    /// A callback that the caller set failed: one that received the signed
+    /// part, see uapi16_reader_set_signed_part_fn() and uapi16_verifier_ops_t,
+    /// or one that verified a signature object, see uapi16_verify_fn_t. The
+    /// errno is the one that the callback returned, EIO if it returned -EAGAIN,
+    /// -EWOULDBLOCK, -EINTR or a number below -4095, and EOPNOTSUPP if it
+    /// stored a verdict that this version of the library does not define.
     UAPI16_ERROR_CALLBACK = 22,
-    /// The manifest has no signature object that the verifier of the
-    /// reader needs, see uapi16_reader_set_verifier(). Or a writer that
-    /// handed out its signed part to be signed was to finish without a
-    /// signature object, see uapi16_manifest_writer_finish() and
-    /// uapi16_writer_finish(). ENOKEY.
+    /// The manifest has no signature object, and the verifier of the reader
+    /// needs one, see uapi16_reader_set_verifier(). It is also the error of a
+    /// writer that is finished without a signature object after it passed its
+    /// signed part to be signed, see uapi16_manifest_writer_finish() and
+    /// uapi16_writer_finish(). The errno is ENOKEY.
     UAPI16_ERROR_UNSIGNED = 23,
-    /// No signature object got the verdict UAPI16_VERDICT_VERIFIED that the
-    /// reader needs, see uapi16_reader_set_verifier(), or the verifier of a
-    /// writer didn't judge a signature object so, see
-    /// uapi16_writer_set_verifier(). EKEYREJECTED.
+    /// The verifier of the reader did not return UAPI16_VERDICT_VERIFIED for
+    /// any signature object, see uapi16_reader_set_verifier(), or the
+    /// verifier of a writer did not return UAPI16_VERDICT_VERIFIED for a
+    /// signature object, see uapi16_writer_set_verifier(). The errno is
+    /// EKEYREJECTED.
     UAPI16_ERROR_NOT_VERIFIED = 24,
-    /// A manifest has more signature objects than a reader takes, or a
+    /// A manifest has more signature objects than a reader accepts, or a
     /// writer was given more than it writes, see
-    /// uapi16_reader_set_max_signatures(). E2BIG.
+    /// uapi16_reader_set_max_signatures(). The errno is E2BIG.
     UAPI16_ERROR_TOO_MANY_SIGNATURES = 25,
 }
 
-/// Which rule of the names of a manifest a name breaks.
+/// The naming rules of a manifest, as uapi16_error_name_problem() returns
+/// the one that a name breaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_name_problem_t {
-    /// It is not UTF-8.
+    /// The name is not UTF-8.
     UAPI16_NAME_PROBLEM_NOT_UTF8 = 1,
-    /// It is empty.
+    /// The name is empty.
     UAPI16_NAME_PROBLEM_EMPTY = 2,
-    /// It is longer than UAPI16_NAME_MAX bytes.
+    /// The name is longer than UAPI16_NAME_MAX bytes.
     UAPI16_NAME_PROBLEM_TOO_LONG = 3,
-    /// Its first component is Uapi16Manifest or begins with
-    /// Uapi16Manifest., which the specification reserves for the manifest
-    /// and what belongs to it. No file object has such a name, but the
-    /// file a contents object names can.
+    /// The first component of the name is "Uapi16Manifest" or starts with
+    /// "Uapi16Manifest.", which the specification reserves for the manifest
+    /// and the files that belong to it. No file object has such a name, but
+    /// the file that a contents object names can.
     UAPI16_NAME_PROBLEM_RESERVED = 4,
-    /// It has a control character: ASCII 0 to 31 or 127.
+    /// The name contains a control character: ASCII 0 to 31 or 127.
     UAPI16_NAME_PROBLEM_CONTROL_CHARACTER = 5,
-    /// It has a Unicode noncharacter.
+    /// The name contains a Unicode noncharacter.
     UAPI16_NAME_PROBLEM_NONCHARACTER = 6,
-    /// One of its components is empty: it begins or ends with a slash, or
-    /// has two slashes in a row.
+    /// A component of the name is empty: the name starts or ends with a slash,
+    /// or has two slashes in a row.
     UAPI16_NAME_PROBLEM_EMPTY_COMPONENT = 7,
-    /// One of its components is "." or "..".
+    /// A component of the name is "." or "..".
     UAPI16_NAME_PROBLEM_DOT_COMPONENT = 8,
 }
 
-/// Which rule of the specification a manifest or a file object breaks, as
-/// uapi16_error_manifest_problem() has it. uapi16_manifest_problem_name()
-/// gives the name of each, which never changes.
+/// The rules of the specification that a manifest or a file object can
+/// break, as uapi16_error_manifest_problem() returns them. Each rule has a
+/// name that never changes, given here in parentheses, which
+/// uapi16_manifest_problem_name() returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_manifest_problem_t {
-    /// A record is not valid JSON.
+    /// A record is not valid JSON ("notJson").
     UAPI16_MANIFEST_PROBLEM_NOT_JSON = 1,
-    /// An object of a record has a key twice, which the specification does
-    /// not permit.
+    /// An object of a record has a key twice, which the specification does not
+    /// permit ("duplicateKey").
     UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY = 2,
-    /// A string holds what the specification does not permit in strings: a
-    /// noncharacter or the NUL character, written as it is or with an
-    /// escape.
+    /// A string contains what the specification does not permit in strings: a
+    /// Unicode noncharacter or U+0000, raw or escaped ("invalidString").
     UAPI16_MANIFEST_PROBLEM_INVALID_STRING = 3,
-    /// A record is not a JSON object.
+    /// A record is not a JSON object ("notObject").
     UAPI16_MANIFEST_PROBLEM_NOT_OBJECT = 4,
-    /// A record is not UTF-8.
+    /// A record is not UTF-8 ("notUtf8").
     UAPI16_MANIFEST_PROBLEM_NOT_UTF8 = 5,
-    /// A record contains a NUL byte.
+    /// A record contains a null byte ("nulByte").
     UAPI16_MANIFEST_PROBLEM_NUL_BYTE = 6,
-    /// A record does not start with the record separator.
+    /// A record does not start with the record separator ("recordSeparator").
     UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR = 7,
-    /// A record is larger than UAPI16_RECORD_SIZE_MAX, the rule of
-    /// UAPI16_ERROR_TOO_LARGE, and of a value that a setter refuses for its
-    /// size, as UAPI16_ERROR_INVALID_ARGUMENT.
+    /// A record is larger than UAPI16_RECORD_SIZE_MAX ("recordTooLarge").
+    /// uapi16_error_manifest_problem() returns it for UAPI16_ERROR_TOO_LARGE,
+    /// and for a value that a setter refuses as too large.
     UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE = 8,
-    /// The manifest holds no object at all.
+    /// The manifest contains no object at all ("empty").
     UAPI16_MANIFEST_PROBLEM_NO_OBJECTS = 9,
-    /// The trailer object is missing.
+    /// The trailer object is missing ("noTrailer").
     UAPI16_MANIFEST_PROBLEM_NO_TRAILER = 10,
-    /// Data follows the trailer object.
+    /// Data follows the trailer object ("dataAfterTrailer").
     UAPI16_MANIFEST_PROBLEM_DATA_AFTER_TRAILER = 11,
-    /// A file object follows a signature object.
+    /// A file object follows a signature object ("fileAfterSignature").
     UAPI16_MANIFEST_PROBLEM_FILE_AFTER_SIGNATURE = 12,
-    /// The media type is missing on the first object, is not a string, or
-    /// is not the one of a manifest where it has to be.
+    /// The first object has no media type, or a media type is not a string,
+    /// or is not that of a manifest where the specification requires it
+    /// ("mediaType").
     UAPI16_MANIFEST_PROBLEM_INVALID_MEDIA_TYPE = 13,
-    /// The root file object has a name.
+    /// The root file object has a name ("firstHasName").
     UAPI16_MANIFEST_PROBLEM_ROOT_HAS_NAME = 14,
-    /// The root file object is not a directory.
+    /// The root file object is not a directory ("firstNotDirectory").
     UAPI16_MANIFEST_PROBLEM_ROOT_NOT_DIRECTORY = 15,
-    /// An object after the first has no name.
+    /// An object after the first one has no name ("noName").
     UAPI16_MANIFEST_PROBLEM_NO_NAME = 16,
-    /// A name is not one a file object can have, for the rule
-    /// uapi16_error_name_problem() gives.
+    /// A name is not one that a file object can have, for the rule that
+    /// uapi16_error_name_problem() returns ("invalidName").
     UAPI16_MANIFEST_PROBLEM_INVALID_NAME = 17,
-    /// Two objects carry the same name.
+    /// Two objects have the same name ("duplicateName").
     UAPI16_MANIFEST_PROBLEM_DUPLICATE_NAME = 18,
-    /// A file object does not come right after the file object of its
-    /// directory: the directory is not listed, or its entries ended.
+    /// A file object is out of place: its directory is not listed, or the
+    /// entries of its directory ended before it ("misplaced").
     UAPI16_MANIFEST_PROBLEM_MISPLACED = 19,
-    /// A file object comes after one it sorts before, in the order the
-    /// manifest declares.
+    /// A file object comes after one that it sorts before, in the order that
+    /// the manifest declares ("outOfOrder").
     UAPI16_MANIFEST_PROBLEM_OUT_OF_ORDER = 20,
-    /// A file object has a field of a feature the manifest does not list in
-    /// `features`, whatever the field holds.
+    /// A file object has a field of a feature that the manifest does not list
+    /// in `features`, whatever the field holds ("unlistedFeature").
     UAPI16_MANIFEST_PROBLEM_UNLISTED_FEATURE = 21,
-    /// A symbolic link has no target in a manifest that records the targets
-    /// of symbolic links.
+    /// A symbolic link has no target in a manifest that records the targets of
+    /// symbolic links ("noTarget").
     UAPI16_MANIFEST_PROBLEM_NO_TARGET = 22,
-    /// An inode type the specification does not have.
+    /// A file object has an inode type that the specification does not define
+    /// ("unknownType").
     UAPI16_MANIFEST_PROBLEM_UNKNOWN_TYPE = 23,
-    /// A field is of the wrong JSON type or shape.
+    /// A field has the wrong JSON type or shape ("fieldType").
     UAPI16_MANIFEST_PROBLEM_WRONG_FIELD_TYPE = 24,
-    /// The value of a field is out of range.
+    /// The value of a field is out of range ("fieldRange").
     UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE = 25,
-    /// A field the object cannot have, whatever it holds: one its inode type
-    /// does not permit, one only the root file object has on another object,
-    /// or one only the other file objects have on the root file object.
+    /// An object has a field that it cannot have, whatever the field holds: one
+    /// that its inode type does not permit, one that only the root file object
+    /// has on another object, or one that only the other file objects have on
+    /// the root file object ("fieldNotPermitted").
     UAPI16_MANIFEST_PROBLEM_FIELD_NOT_PERMITTED = 26,
-    /// Two fields contradict each other.
+    /// Two fields contradict each other ("contradiction").
     UAPI16_MANIFEST_PROBLEM_CONTRADICTION = 27,
-    /// A contents object is malformed, there are more than
-    /// UAPI16_CONTENTS_MAX of them, or a regular file has `contents` without
-    /// one.
+    /// A contents object is malformed, a file object has more than
+    /// UAPI16_CONTENTS_MAX of them, or the `contents` field of a regular
+    /// file is an empty list ("contents").
     UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS = 28,
-    /// A signature object is malformed.
+    /// A signature object is malformed ("signature").
     UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE = 29,
-    /// The `extendedAttributes` field is malformed.
+    /// The field `extendedAttributes` is malformed ("extendedAttributes").
     UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,
 }
 
-/// Whether a file object says that its file is read-only.
+/// The read-only state of a file object, see
+/// uapi16_file_object_set_read_only().
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_read_only_t {
-    /// The object does not say. uapi16_file_object_set_read_only() takes
-    /// the field away with it, and uapi16_file_object_read_only() fails
-    /// with -ENODATA for an object that does not say.
+    /// The object does not state whether the file is read-only.
+    /// uapi16_file_object_set_read_only() removes the field with it, and
+    /// uapi16_file_object_read_only() fails with ENODATA for such an object.
     UAPI16_READ_ONLY_UNSTATED = 0,
     /// The file is not read-only.
     UAPI16_READ_ONLY_NO = 1,
@@ -417,65 +407,65 @@ pub(super) enum uapi16_read_only_t {
     UAPI16_READ_ONLY_YES = 2,
 }
 
-/// Where one name comes to another in the code point order, as
-/// uapi16_name_compare() returns it. This is the one signed enum: its
-/// numbers are those a comparison function of qsort() returns.
+/// uapi16_name_order_t is the result of uapi16_name_compare(): whether one
+/// name sorts before or after another in code point order, or is the
+/// same.
 #[derive(Clone, Copy, Debug)]
 #[repr(i64)]
 pub(super) enum uapi16_name_order_t {
     /// The first name comes before the second.
     UAPI16_NAME_BEFORE = -1,
-    /// The two names are the same.
+    /// The names are the same.
     UAPI16_NAME_SAME = 0,
     /// The first name comes after the second.
     UAPI16_NAME_AFTER = 1,
 }
 
-/// What uapi16_reader_next() and uapi16_reader_next_signature() read. Each
-/// returns one of these as an int, or a negative errno.
+/// On success, uapi16_reader_next() and uapi16_reader_next_signature()
+/// return one of these values to report what they read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_read_t {
-    /// The trailer was read and checked, and the input ended. The manifest
-    /// is complete, and the callbacks of the reader have had all of its
-    /// signed part, see uapi16_reader_set_signed_part_fn(). Where the reader
-    /// has a verifier, its verdict holds as well, see
-    /// uapi16_reader_set_verifier().
+    /// The reader has read and checked the trailer, and the input ended
+    /// after it. The manifest is complete, and the callbacks of the reader
+    /// have received the whole signed part. If the reader has a verifier, the
+    /// verifier accepted the manifest, see uapi16_reader_set_verifier().
+    /// Every later call returns UAPI16_READ_END again.
     UAPI16_READ_END = 0,
-    /// One file object was read, and is in `ret_object`.
+    /// The reader has read a file object, and stored it in `*ret_object`.
     UAPI16_READ_FILE = 1,
     /// The file objects have ended, and signature objects follow. The
-    /// callback of the reader has had all that they sign, see
-    /// uapi16_reader_set_signed_part_fn().
+    /// callbacks of the reader have received the whole signed part.
     UAPI16_READ_SIGNATURES_BEGIN = 2,
-    /// One signature object was read, and is in `ret_signature`. Only
-    /// uapi16_reader_next_signature() returns this.
+    /// The reader has read a signature object, and stored it in
+    /// `*ret_signature`. Only uapi16_reader_next_signature() returns this.
     UAPI16_READ_SIGNATURE = 3,
-    /// The root was read and checked. uapi16_reader_next() returns this
-    /// first, once, and uapi16_reader_root() has the root from now on.
+    /// The reader has read and checked the root. uapi16_reader_next()
+    /// returns this once, before anything else, and uapi16_reader_root()
+    /// returns the root from then on.
     UAPI16_READ_ROOT = 4,
 }
 
-/// The verdict of a verifier on one signature object, see
-/// uapi16_verify_fn_t. Only UAPI16_VERDICT_VERIFIED counts. Its number is
-/// none of 0, 1 and true, so that no verifier says it by accident.
+/// A uapi16_verify_fn_t stores one of these verdicts for a signature
+/// object. Only UAPI16_VERDICT_VERIFIED counts. Its value does not fit in
+/// 32 bits, so that a verifier that stores true or 1 by mistake does not
+/// accept a signature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_verdict_t {
-    /// The verifier checked the signature against the signed part, and it
-    /// does not hold.
+    /// The verifier checked the signature against the signed part, and the
+    /// signature is not valid.
     UAPI16_VERDICT_BAD = 0,
-    /// The signature decides nothing: it is not the verifier's to judge, as
-    /// it has no key that the signature names or doesn't take its
-    /// algorithm, or it holds but doesn't complete what the verifier needs
-    /// yet, such as several keys that all have to sign. It counts no more
-    /// than UAPI16_VERDICT_BAD does, and an error says which came.
+    /// The verifier cannot use the signature: it has no key that the
+    /// signature names, it does not support the algorithm, or the signature
+    /// is valid but does not yet complete a set of required signatures. The
+    /// library treats it as UAPI16_VERDICT_BAD, but the error of a reader
+    /// that fails distinguishes the two.
     UAPI16_VERDICT_DECLINED = 1,
     /// The verifier checked the signature against the signed part with a
-    /// key it trusts, it holds, and the verifier needs no other: where it
-    /// needs several signatures, this is the one that completes them. A
-    /// magic number above 32 bits, which no callback reaches by returning 1
-    /// or by storing true, an int or nothing.
+    /// key that it trusts, the signature is valid, and the verifier needs no
+    /// other signature. If the verifier needs several signatures, this is
+    /// the verdict for the one that completes the set.
     UAPI16_VERDICT_VERIFIED = 0x417274687572,
 }
 
@@ -504,37 +494,35 @@ impl uapi16_verdict_t {
     }
 }
 
-/// Where a source has its data, see uapi16_source_t. Enums only grow, so
-/// a switch over one needs a default case.
+/// Where the data of a source is, see uapi16_source_t.
 #[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 pub(super) enum uapi16_source_kind_t {
     /// A file below the directory of the manifest.
     UAPI16_SOURCE_KIND_FILE = 0,
-    /// A URL, an absolute URI, which the caller fetches.
+    /// A URL, which the caller fetches.
     UAPI16_SOURCE_KIND_URL = 1,
     /// Bytes that the manifest carries.
     UAPI16_SOURCE_KIND_LITERAL = 2,
 }
 
-/// A flag of uapi16_source_t.flags.
+/// The flags of `uapi16_source_t.flags`.
 #[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 pub(super) enum uapi16_source_flag_t {
-    /// No contents object: the source a regular file without any has, the
-    /// file of the object's own name.
+    /// The source is the file of the object's own name, which the specification
+    /// implies for a regular file without contents objects.
     UAPI16_SOURCE_FLAG_IMPLIED = 1 << 0,
-    /// The data is known to be a part of the stored bytes: read just
-    /// [stored_offset, stored_offset + stored_size).
+    /// The data is only a part of the stored bytes. The caller reads only
+    /// [`stored_offset`, `stored_offset` + `stored_size`).
     UAPI16_SOURCE_FLAG_RANGE = 1 << 1,
-    /// The data is known to be a part of the source: read all of it, check
-    /// it, decode it if it is encoded, and cut out
-    /// [cut_offset, cut_offset + data_size).
+    /// The caller reads and checks all of the source, decodes it if it is
+    /// encoded, and cuts out [`cut_offset`, `cut_offset` + `data_size`).
     UAPI16_SOURCE_FLAG_CUT = 1 << 2,
 }
 
-/// A bit of uapi16_source_t.mask: a field the library filled in. A field
-/// without a bit is always filled in.
+/// The bits of `uapi16_source_t.mask`, one for each field that the library
+/// filled in. A field without a bit is always filled in.
 #[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 pub(super) enum uapi16_source_has_t {
@@ -554,7 +542,7 @@ pub(super) enum uapi16_source_has_t {
     UAPI16_SOURCE_HAS_ORIGINAL_SIZE = 1 << 6,
     /// `original_sha256`.
     UAPI16_SOURCE_HAS_ORIGINAL_SHA256 = 1 << 7,
-    /// `stored_size`. Without it the stored range reaches to the end.
+    /// `stored_size`.
     UAPI16_SOURCE_HAS_STORED_SIZE = 1 << 8,
     /// `stored_sha256`.
     UAPI16_SOURCE_HAS_STORED_SHA256 = 1 << 9,
@@ -562,56 +550,58 @@ pub(super) enum uapi16_source_has_t {
     UAPI16_SOURCE_HAS_DECODED_SIZE = 1 << 10,
     /// `decoded_sha256`.
     UAPI16_SOURCE_HAS_DECODED_SHA256 = 1 << 11,
-    /// `data_size`. Without it the data reaches to the end.
+    /// `data_size`.
     UAPI16_SOURCE_HAS_DATA_SIZE = 1 << 12,
     /// `data_sha256`.
     UAPI16_SOURCE_HAS_DATA_SHA256 = 1 << 13,
 }
 
-/// Why the caller can't take a source, as uapi16_source_t.refused has it:
-/// the first of these that applies. uapi16_refused_name() names each.
+/// Why the caller cannot use a source, as `uapi16_source_t.refused` holds
+/// it: the first of these reasons that applies. uapi16_refused_name()
+/// returns the name of each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_refused_t {
-    /// The caller can take it.
+    /// The caller can use the source.
     UAPI16_REFUSED_NONE = 0,
-    /// `url` is neither an http nor an https URL, and UAPI16_ACCEPT_URL_OTHER
-    /// is not in `accept`.
+    /// `url` is neither an http nor an https URL, and `accept` does not have
+    /// UAPI16_ACCEPT_URL_OTHER.
     UAPI16_REFUSED_URL_SCHEME = 1,
-    /// `encoding` is identity, which stands for none. The specification
-    /// has consumers refuse it.
+    /// `encoding` is identity, which stands for no encoding. The
+    /// specification requires consumers to refuse it.
     UAPI16_REFUSED_IDENTITY_ENCODING = 2,
-    /// A contents object that names no place on the root: the object's own
-    /// name is that of the directory of the manifest, which is no file.
+    /// The contents object names no file, and the file object is the root,
+    /// whose name stands for the directory of the manifest.
     UAPI16_REFUSED_NO_FILE = 3,
-    /// The bit of the content coding is not in `accept`, or it has none and
-    /// UAPI16_ACCEPT_ENCODING_OTHER is not.
+    /// The bit of the content coding is not in `accept`, or the coding has no
+    /// bit and `accept` does not have UAPI16_ACCEPT_ENCODING_OTHER.
     UAPI16_REFUSED_ENCODING = 4,
-    /// The HTTP header fields have one that the HTTP client sets itself,
-    /// such as Host or Range, whatever its case.
+    /// The HTTP header fields include one that the HTTP client sets itself,
+    /// such as Host or Range, whatever the case of the name.
     UAPI16_REFUSED_CLIENT_HEADER_FIELD = 5,
-    /// No hash covers the data, and UAPI16_ACCEPT_UNVERIFIABLE is not in
-    /// `accept`. The manifest covers a literal.
+    /// No hash covers the data, and `accept` does not have
+    /// UAPI16_ACCEPT_UNVERIFIABLE. A literal is never refused this way, since
+    /// the manifest itself covers it.
     UAPI16_REFUSED_UNVERIFIABLE = 6,
     /// The plan has UAPI16_SOURCE_FLAG_RANGE and `accept` lacks
-    /// UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_FLAG_CUT and `accept`
-    /// lacks UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
+    /// UAPI16_ACCEPT_RANGE, or it has UAPI16_SOURCE_FLAG_CUT and `accept` lacks
+    /// UAPI16_ACCEPT_CUT. A literal never needs UAPI16_ACCEPT_RANGE.
     UAPI16_REFUSED_PART = 7,
     /// The source is a literal that is too short for the plan:
-    /// [stored_offset, stored_offset + stored_size) does not lie inside
-    /// it. Nothing waives it. A reader refuses a manifest with such a
-    /// literal, so only an object a caller changed has one, such as one
-    /// given a size larger than its literal.
+    /// [`stored_offset`, `stored_offset` + `stored_size`) does not lie inside
+    /// it. No flag waives this. A reader refuses a manifest with such a
+    /// literal, so only an object that a caller changed has one, such as an
+    /// object with a size larger than its literal.
     UAPI16_REFUSED_SHORT_LITERAL = 8,
 }
 
-/// What a caller can take of the sources of a file object. The bits of the
-/// kinds select the sources uapi16_file_object_next_source() hands out, and
-/// the rest judge them. A caller can refuse more on its own, but it waives
-/// a refusal of the library only with a bit here: UAPI16_ACCEPT_URL_OTHER,
-/// UAPI16_ACCEPT_ENCODING_OTHER, UAPI16_ACCEPT_UNVERIFIABLE,
-/// UAPI16_ACCEPT_RANGE or UAPI16_ACCEPT_CUT. A set of them is a
-/// uapi16_accept_flags_t.
+/// The flags that state which sources of a file object a caller can use.
+/// The flags of the kinds select the sources that
+/// uapi16_file_object_next_source() returns, and the other flags set the
+/// `refused` field of each. A caller can refuse more on its own, but it can
+/// waive a refusal of the library only with one of these flags:
+/// UAPI16_ACCEPT_URL_OTHER, UAPI16_ACCEPT_ENCODING_OTHER,
+/// UAPI16_ACCEPT_UNVERIFIABLE, UAPI16_ACCEPT_RANGE or UAPI16_ACCEPT_CUT.
 // Only C names them: the library passes a set on as Accept, see the
 // assertion below, which rustc 1.85 does not count as a use.
 #[allow(dead_code)]
@@ -626,19 +616,19 @@ pub(super) enum uapi16_accept_flag_t {
     UAPI16_ACCEPT_LITERAL = 1 << 2,
     /// Sources that no hash covers.
     UAPI16_ACCEPT_UNVERIFIABLE = 1 << 3,
-    /// The caller can read a range of the stored bytes: pread(), an HTTP
-    /// range request. Literals never need it.
+    /// The caller can read a range of the stored bytes, such as with pread(2)
+    /// or an HTTP range request. Literals never need it.
     UAPI16_ACCEPT_RANGE = 1 << 4,
-    /// The caller can read all of a source, check it, decode it, and cut
-    /// the data out.
+    /// The caller can read all of a source, check it, decode it, and cut the
+    /// data out.
     UAPI16_ACCEPT_CUT = 1 << 5,
-    /// URLs of other schemes than http and https. The caller vets them.
+    /// URLs of schemes other than http and https. The caller vets them.
     UAPI16_ACCEPT_URL_OTHER = 1 << 6,
-    /// Content codings that have no bit here. The caller vets their names.
+    /// Content codings that have no flag here. The caller vets their names.
     UAPI16_ACCEPT_ENCODING_OTHER = 1 << 7,
-    /// The content coding gzip, which the caller decodes. Bit 16 and up are
-    /// content codings by their names in the IANA registry, which
-    /// uapi16_accept_from_encoding() gives.
+    /// The content coding gzip, which the caller decodes. Bits 16 and above
+    /// are content codings, named as in the IANA registry, which
+    /// uapi16_accept_from_encoding() looks up by name.
     UAPI16_ACCEPT_GZIP = 1 << 16,
     /// The content coding deflate.
     UAPI16_ACCEPT_DEFLATE = 1 << 17,
@@ -654,17 +644,18 @@ pub(super) enum uapi16_accept_flag_t {
     UAPI16_ACCEPT_DCZ = 1 << 22,
 }
 
-/// A flag of uapi16_gpt_flags_t that a field of a file object stands for,
-/// as the Discoverable Partitions Specification defines it for its
-/// partition types.
+/// The flags of uapi16_gpt_flags_t that a file object also holds as
+/// separate fields, as the Discoverable Partitions Specification defines
+/// them for its partition types.
 #[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 pub(super) enum uapi16_gpt_flag_t {
-    /// gptFlagGrowFileSystem.
+    /// The "grow file system" flag, see
+    /// uapi16_file_object_set_gpt_named_flags().
     UAPI16_GPT_FLAG_GROW_FILE_SYSTEM = 1u64 << 59,
-    /// readOnly, see uapi16_file_object_set_read_only().
+    /// The "read-only" flag, see uapi16_file_object_set_read_only().
     UAPI16_GPT_FLAG_READ_ONLY = 1u64 << 60,
-    /// gptFlagNoAuto.
+    /// The "no auto" flag, see uapi16_file_object_set_gpt_named_flags().
     UAPI16_GPT_FLAG_NO_AUTO = 1u64 << 63,
 }
 
@@ -674,50 +665,52 @@ const _: () = {
     assert!(uapi16_gpt_flag_t::UAPI16_GPT_FLAG_NO_AUTO as u64 == GptPartition::FLAG_NO_AUTO);
 };
 
-/// A set of uapi16_add_flag_t: their bitwise OR.
+/// uapi16_add_flags_t holds a set of uapi16_add_flag_t flags, combined with
+/// bitwise OR.
 pub(super) type uapi16_add_flags_t = u64;
 
-/// A flag of uapi16_reader_set_verify_flags(). A set of them is a
-/// uapi16_verify_flags_t.
+/// uapi16_reader_set_verify_flags() takes a set of these flags.
 #[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 pub(super) enum uapi16_verify_flag_t {
-    /// No flag: one signature object that the verifier judged
-    /// UAPI16_VERDICT_VERIFIED is enough.
+    /// No flag.
     // Only C names it: a set without a flag is 0 here.
     #[allow(dead_code)]
     UAPI16_VERIFY_NONE = 0,
     /// Each mechanism of the verifier needs a signature object of its own
-    /// that the verifier judged UAPI16_VERDICT_VERIFIED, such as for a
-    /// manifest that has to be signed with pkcs7 and with openpgp. Which
-    /// keys and how many of them is up to the verifier, see
-    /// uapi16_reader_set_verifier().
+    /// for which the verifier returned UAPI16_VERDICT_VERIFIED, as for a
+    /// manifest that must be signed with both pkcs7 and openpgp.
     UAPI16_VERIFY_EVERY_MECHANISM = 1 << 0,
 }
 
-/// A set of uapi16_verify_flag_t: their bitwise OR.
+/// uapi16_verify_flags_t holds a set of uapi16_verify_flag_t flags,
+/// combined with bitwise OR.
 pub(super) type uapi16_verify_flags_t = u64;
 
-/// A set of uapi16_accept_flag_t: their bitwise OR.
+/// uapi16_accept_flags_t holds a set of uapi16_accept_flag_t flags, combined
+/// with bitwise OR.
 pub(super) type uapi16_accept_flags_t = u64;
 
-/// gptFlags: the attribute field of a GPT partition entry, all 64 bits of
-/// it. Bits 0 to 2 are defined by UEFI, bits 3 to 47 are reserved, and bits
-/// 48 to 63 are defined by the partition type. uapi16_gpt_flag_t names the
-/// three of the latter that a field of a file object stands for.
+/// uapi16_gpt_flags_t holds the attribute field of a GPT partition entry.
+/// UEFI defines bits 0 to 2, bits 3 to 47 are reserved, and the partition
+/// type defines bits 48 to 63. uapi16_gpt_flag_t names the three of these
+/// that a file object also holds as separate fields.
 pub(super) type uapi16_gpt_flags_t = u64;
 
-/// The token of a file, see uapi16_file_object_set_inode_token().
+/// uapi16_inode_token_t holds the inode token of a file, see
+/// uapi16_file_object_set_inode_token().
 pub(super) type uapi16_inode_token_t = u64;
 
-/// The number that is no token, see uapi16_file_object_set_inode_token().
+/// The value that removes the inode token of a file object, see
+/// uapi16_file_object_set_inode_token(). A manifest treats an inode token
+/// of 0 as no token.
 // cbindgen writes only the constants that are pub.
 #[allow(unreachable_pub)]
 pub const UAPI16_INODE_TOKEN_NONE: uapi16_inode_token_t = 0;
 
-/// The number that is no size, see uapi16_file_object_set_size() and
-/// uapi16_contents_object_set_encoded_size(). No data is that long, and a
-/// reader and a writer refuse it as a size.
+/// The value that removes a size, see uapi16_file_object_set_size() and
+/// uapi16_contents_object_set_encoded_size(). A reader and a writer refuse
+/// it as a size.
 #[allow(unreachable_pub)]
 pub const UAPI16_SIZE_NONE: u64 = u64::MAX;
 
@@ -775,31 +768,30 @@ pub(super) fn size_in(size: u64) -> Option<u64> {
     (size != UAPI16_SIZE_NONE).then_some(size)
 }
 
-/// The number that is no user or group ID, see
+/// The value that removes a user or group ID, see
 /// uapi16_file_object_set_uid() and uapi16_file_object_set_gid(). A
-/// manifest holds no ID of that number.
+/// manifest cannot hold this ID.
 #[allow(unreachable_pub)]
 pub const UAPI16_ID_NONE: u32 = u32::MAX;
 
-/// The number that is no mode, see uapi16_file_object_set_mode(). No mode
-/// has its bits.
+/// The value that removes a mode, see uapi16_file_object_set_mode().
 #[allow(unreachable_pub)]
 pub const UAPI16_MODE_NONE: u32 = u32::MAX;
 
-/// The number that is no time, see uapi16_file_object_set_mtime_nsec() and
-/// uapi16_file_object_set_valid_until_usec(). A reader and a writer refuse
-/// it as a time.
+/// The value that removes a time, see uapi16_file_object_set_mtime_nsec()
+/// and uapi16_file_object_set_valid_until_usec(). A reader and a writer
+/// refuse it as a time.
 #[allow(unreachable_pub)]
 pub const UAPI16_TIME_NONE: u64 = u64::MAX;
 
-/// The number that is no major or minor number of a device node, see
+/// The value that removes the major or minor number of a device node, see
 /// uapi16_file_object_set_major() and uapi16_file_object_set_minor(). A
 /// reader and a writer refuse it as either.
 #[allow(unreachable_pub)]
 pub const UAPI16_DEVICE_NONE: u64 = u64::MAX;
 
-/// The most contents objects a writer takes for a file object, see
-/// uapi16_file_object_add_contents_object().
+/// The maximum number of contents objects that a writer accepts for a file
+/// object, see uapi16_file_object_add_contents_object().
 // It is for C, and Rust has MAX_CONTENTS, which the assertion below holds it
 // to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
@@ -807,10 +799,10 @@ pub const UAPI16_CONTENTS_MAX: usize = 256;
 
 const _: () = assert!(UAPI16_CONTENTS_MAX == crate::MAX_CONTENTS);
 
-/// The most signature objects a reader takes and a writer writes, unless
-/// uapi16_reader_set_max_signatures(), uapi16_writer_set_max_signatures() or
-/// uapi16_manifest_writer_set_max_signatures() says otherwise: 16, the most
-/// that systemd, erofs-utils and fsmanifest try.
+/// The default maximum number of signature objects that a reader reads and
+/// a writer writes, see uapi16_reader_set_max_signatures(),
+/// uapi16_writer_set_max_signatures() and
+/// uapi16_manifest_writer_set_max_signatures().
 // It is for C, and Rust has DEFAULT_MAX_SIGNATURES, which the assertion
 // below holds it to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
@@ -818,9 +810,10 @@ pub const UAPI16_SIGNATURES_MAX_DEFAULT: u64 = 16;
 
 const _: () = assert!(UAPI16_SIGNATURES_MAX_DEFAULT == crate::DEFAULT_MAX_SIGNATURES);
 
-/// The largest record a reader takes and a writer writes, from its record
-/// separator up to the next one, 4 MiB. No piece of the signed part that a
-/// callback gets is larger, see uapi16_reader_set_signed_part_fn().
+/// The maximum size of a record that a reader reads and a writer writes,
+/// 4 MiB, counted from its record separator up to the next one. No piece of
+/// the signed part that a callback receives is larger, see
+/// uapi16_reader_set_signed_part_fn().
 // It is for C, and Rust has MAX_RECORD_SIZE, which the assertion below holds
 // it to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
@@ -828,7 +821,8 @@ pub const UAPI16_RECORD_SIZE_MAX: usize = 4 * 1024 * 1024;
 
 const _: () = assert!(UAPI16_RECORD_SIZE_MAX == crate::MAX_RECORD_SIZE);
 
-/// The byte every record starts with, 0x1E, the ASCII record separator.
+/// The byte that every record starts with, 0x1E, the ASCII record
+/// separator.
 // It is for C, and Rust has RECORD_SEPARATOR, which the assertion below
 // holds it to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
@@ -836,8 +830,8 @@ pub const UAPI16_RECORD_SEPARATOR: u8 = 0x1E;
 
 const _: () = assert!(UAPI16_RECORD_SEPARATOR == crate::RECORD_SEPARATOR);
 
-/// The most bytes the name of a file object has, as the specification
-/// says, without the NUL that ends it in C, as NAME_MAX counts them.
+/// The maximum length of the name of a file object in bytes, without the
+/// terminating null byte.
 // It is for C, and Rust has Name::MAX_LEN, which the assertion below holds
 // it to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
@@ -845,23 +839,50 @@ pub const UAPI16_NAME_MAX: usize = 4095;
 
 const _: () = assert!(UAPI16_NAME_MAX == Name::MAX_LEN);
 
-/// Takes a piece of the signed part of a manifest: the `size` bytes at
-/// `data`, which are there during the call only, with the `userdata` its
-/// caller passed with it. Returns 0, or a negative errno, see
-/// uapi16_reader_set_signed_part_fn().
+/// A uapi16_signed_part_fn_t receives a piece of the signed part of a
+/// manifest: the `size` bytes at `data`, which are valid only during the
+/// call. `userdata` is the pointer that was passed with the callback.
+/// uapi16_reader_set_signed_part_fn() describes the pieces that a reader
+/// passes, and uapi16_writer_set_signed_part_fn() and
+/// uapi16_manifest_writer_set_signed_part_fn() those of a writer.
+///
+/// Return value: The callback returns 0, or another nonnegative number, on
+/// success, or a negative errno value on failure. A failure ends the reader
+/// or the writer, and the function that ran the callback fails with that
+/// errno and the kind UAPI16_ERROR_CALLBACK.
+///
+/// Errors: If the callback fails, the function that ran it fails with the
+/// errno that the callback returned, except in these cases:
+///
+/// - EIO (UAPI16_ERROR_CALLBACK): The callback returned -EAGAIN,
+///   -EWOULDBLOCK or -EINTR, or a number below -4095. The message of the
+///   error states what the callback returned.
 pub(super) type uapi16_signed_part_fn_t =
     Option<unsafe extern "C-unwind" fn(data: *const c_void, size: usize, userdata: *mut c_void) -> c_int>;
 
-/// Judges the signature object `signature` against the signed part of a
-/// manifest, which the verifier had in full before, and stores its verdict
-/// in `ret_verdict`, which holds UAPI16_VERDICT_BAD when the call starts, see
-/// uapi16_verifier_ops_t. Returns 0, or any other number that is not
-/// negative, where it judged. A negative errno fails the call that runs it
-/// with UAPI16_ERROR_CALLBACK, and ends the reader or the writer.
-/// `signature` is there during the call only: the callback reads it with
-/// the getters of uapi16_signature_object, and neither changes nor frees
-/// it. Its strings are as the manifest has them, see the top of this file,
-/// so a callback that prints one escapes it.
+/// A uapi16_verify_fn_t checks the signature object `signature` against
+/// the signed part of the manifest, which the verifier has received in
+/// full, and stores its verdict in `*ret_verdict`. `*ret_verdict` holds
+/// UAPI16_VERDICT_BAD when the call starts. `userdata` is the pointer that
+/// was passed with the verifier.
+///
+/// `signature` is valid only during the call. The callback may read it with
+/// the getters of uapi16_signature_object(3), but must not change or free
+/// it. Its strings are as in the manifest and can contain control
+/// characters, so a callback that prints one must escape it.
+///
+/// Return value: The callback returns 0, or another nonnegative number, on
+/// success, or a negative errno value on failure. A failure ends the reader
+/// or the writer, and the function that ran the callback fails with that
+/// errno and the kind UAPI16_ERROR_CALLBACK.
+///
+/// Errors:
+///
+/// - EIO (UAPI16_ERROR_CALLBACK): The callback returned -EAGAIN,
+///   -EWOULDBLOCK or -EINTR, or a number below -4095. The message of the
+///   error states what the callback returned.
+/// - EOPNOTSUPP (UAPI16_ERROR_CALLBACK): The callback stored a verdict that
+///   this version of the library does not define.
 pub(super) type uapi16_verify_fn_t = Option<
     unsafe extern "C-unwind" fn(
         signature: *const uapi16_signature_object,
@@ -870,47 +891,65 @@ pub(super) type uapi16_verify_fn_t = Option<
     ) -> c_int,
 >;
 
-/// The callbacks of a verifier, see uapi16_reader_set_verifier(),
-/// uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier().
-/// They get the `userdata` of the call that set the verifier, which the
-/// struct doesn't hold: so one static const table of them serves every
-/// reader and writer, each with a verifier of its own, as one
-/// file_operations serves every open file. The call copies the struct.
+/// Summary: callbacks of a signature verifier
 ///
-/// The struct only grows, at its end, and each field it gets later is a
-/// callback that NULL leaves unused. A call takes its size, and reads it as
-/// copy_struct_from_user() does: a smaller struct, of an earlier header,
-/// has the fields it lacks NULL, and a larger one, of a later header, fails
-/// with -E2BIG where a field this library doesn't know is set, rather than
-/// have that callback go unused.
+/// A uapi16_verifier_ops_t holds the callbacks of a verifier, which
+/// uapi16_reader_set_verifier(), uapi16_writer_set_verifier() and
+/// uapi16_manifest_writer_set_verifier() set. `signed_part` receives the
+/// signed part of the manifest, and `verify` checks each signature object
+/// against it and returns its verdict. The library does not create or
+/// verify signatures itself. The verifier does, with keys that the caller
+/// trusts.
+///
+/// The callbacks receive the `userdata` that was passed to the function
+/// that set the verifier, which the struct does not hold. That function
+/// copies the struct, so one static uapi16_verifier_ops_t can serve every
+/// reader and writer.
+///
+/// A later version of the library can add callbacks at the end of the
+/// struct. A NULL callback is not called. The functions that take the
+/// struct also take its size, and the caller passes sizeof() of its struct.
+/// A function that takes a smaller struct from an earlier uapi16.h treats
+/// the missing callbacks as NULL, and fails with E2BIG for a larger struct
+/// from a later uapi16.h that sets a callback this version does not know.
+///
+/// Notes: A callback runs inside a function of the library, on the calling
+/// thread. It may use the library on other objects, such as
+/// uapi16_sha256_context_update() on a hash that it computes. It must not
+/// use the reader or the writer that runs it, including its free function,
+/// or anything that object owns, such as the root of a reader, or anything
+/// that the running function was given or stores into, such as
+/// `*ret_object`, except the signature object that `verify` is given. A
+/// callback must return normally, not through longjmp(3). A C++ exception
+/// that leaves a callback aborts the process.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct uapi16_verifier_ops_t {
-    /// Takes the signed part of the manifest, piece by piece, as
-    /// uapi16_signed_part_fn_t says, such as to hash it. A reader needs it.
-    /// A writer calls it only where the verifier was set before the writer
-    /// wrote its signed part.
+    /// Receives the signed part of the manifest piece by piece, see
+    /// uapi16_signed_part_fn_t. A reader needs it. A writer calls it only if
+    /// the verifier was set before the writer wrote the signed part.
     pub(super) signed_part: uapi16_signed_part_fn_t,
-    /// Judges a signature object, as uapi16_verify_fn_t says. A reader and
-    /// a writer need it.
+    /// Checks a signature object and stores its verdict, see
+    /// uapi16_verify_fn_t. A reader and a writer need it.
     pub(super) verify: uapi16_verify_fn_t,
 }
 
 // How many bytes a UUID has, and how many uint64_t that is. cbindgen writes
 // only the constants that are pub, and it takes a number or one name as
 // the length of an array, so the second one is a constant of its own.
-/// The size of a UUID in bytes: the length of uapi16_uuid_t's bytes.
+/// The size of a UUID in bytes, the length of the array `bytes` of
+/// uapi16_uuid_t.
 #[allow(unreachable_pub)]
 pub const UAPI16_UUID_SIZE: usize = 16;
-/// The number of 64-bit words of a UUID: the length of uapi16_uuid_t's
-/// qwords.
+/// The number of 64-bit words of a UUID, the length of the array `qwords`
+/// of uapi16_uuid_t.
 #[allow(unreachable_pub)]
 pub const UAPI16_UUID_QWORDS: usize = 2;
 
 const _: () = assert!(UAPI16_UUID_QWORDS * size_of::<u64>() == UAPI16_UUID_SIZE);
 
-/// A UUID, as the fields fsUUID, gptUuid, gptTypeUuid and gptDiskUuid carry
-/// one.
+/// uapi16_uuid_t holds a UUID, such as a file system UUID or a partition
+/// UUID. The bytes are in the order of the UUID's string form.
 #[repr(C)]
 pub(super) union uapi16_uuid_t {
     pub(super) bytes: [u8; UAPI16_UUID_SIZE],
@@ -918,18 +957,18 @@ pub(super) union uapi16_uuid_t {
 }
 
 // The same for a SHA-256 hash.
-/// The size of a SHA-256 hash in bytes: the length of
-/// uapi16_sha256_digest_t's bytes.
+/// The size of a SHA-256 hash in bytes, the length of the array `bytes` of
+/// uapi16_sha256_digest_t.
 #[allow(unreachable_pub)]
 pub const UAPI16_SHA256_SIZE: usize = 32;
-/// The number of 64-bit words of a SHA-256 hash: the length of
-/// uapi16_sha256_digest_t's qwords.
+/// The number of 64-bit words of a SHA-256 hash, the length of the array
+/// `qwords` of uapi16_sha256_digest_t.
 #[allow(unreachable_pub)]
 pub const UAPI16_SHA256_QWORDS: usize = 4;
 
 const _: () = assert!(UAPI16_SHA256_QWORDS * size_of::<u64>() == UAPI16_SHA256_SIZE);
 
-/// A SHA-256 hash.
+/// uapi16_sha256_digest_t holds a SHA-256 hash.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) union uapi16_sha256_digest_t {
@@ -937,216 +976,228 @@ pub(super) union uapi16_sha256_digest_t {
     qwords: [u64; UAPI16_SHA256_QWORDS],
 }
 
-/// Flags or attributes as bits: those that an object says something about,
-/// and those of them that are set. A bit of `set` that is not in `stated`
-/// means nothing.
+/// uapi16_flags_t holds flags or attributes as bits: those that an object
+/// states, and those of them that are set. Bits of `set` that are not in
+/// `stated` are ignored.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct uapi16_flags_t {
-    /// The bits the object says something about.
+    /// The bits that the object states.
     pub(super) stated: u64,
     /// Those of them that are set.
     pub(super) set: u64,
 }
 
-/// An extended attribute of the user namespace, as
-/// uapi16_file_object_user_xattr() hands it out and
+/// uapi16_xattr_t holds an extended attribute of the user namespace, as
+/// uapi16_file_object_user_xattr() returns it and
 /// uapi16_file_object_set_user_xattrs() takes it. The name and the value
-/// that a file object hands out belong to it.
+/// that a file object returns belong to it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct uapi16_xattr_t {
-    /// The name, without "user." in front.
+    /// The name, without the "user." prefix.
     pub(super) name: *const c_char,
-    /// The value, which no NUL ends.
+    /// The value, which is not null-terminated.
     pub(super) value: *const c_void,
-    /// How many bytes the value has.
+    /// The size of the value in bytes.
     pub(super) size: usize,
 }
 
-/// A header field of the HTTP requests for the data at the URL of a
-/// contents object, as uapi16_contents_object_http_header() hands it out
-/// and uapi16_contents_object_set_http_headers() takes it. The strings that
-/// a contents object hands out belong to it. A value can carry a
-/// credential, so the library overwrites the copies an object keeps with
-/// zeroes before it frees them. Copies elsewhere are not overwritten:
-/// those of the caller, those in the buffers a reader reads a manifest
-/// into and in those of its JSON parser, what a writer writes, and the
-/// records a manifest writer sorts.
+/// uapi16_http_header_t holds a header field of the HTTP requests for the
+/// data at the URL of a contents object, as
+/// uapi16_contents_object_http_header() returns it and
+/// uapi16_contents_object_set_http_headers() takes it. The strings that a
+/// contents object returns belong to it.
+///
+/// Notes: A header value can carry a credential, so a contents object
+/// overwrites its copies of the values with zeros before it frees them. The
+/// library does not overwrite other copies: the caller's, those in the
+/// buffers of a reader and of its JSON parser, the output of a writer, and
+/// the records that a manifest writer sorts.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct uapi16_http_header_t {
     /// The name of the field.
     pub(super) name: *const c_char,
-    /// Its value.
+    /// The value of the field.
     pub(super) value: *const c_char,
 }
 
-/// An extension field of an object: a name of the form x<Vendor>Foobar,
-/// such as "xAmutableQuarry", and its value, one JSON value as text, as
-/// uapi16_file_object_extension() hands it out and
-/// uapi16_file_object_set_extensions() takes it. The strings that an object
-/// hands out belong to it.
+/// uapi16_extension_t holds an extension field of an object, as
+/// uapi16_file_object_extension() returns it and
+/// uapi16_file_object_set_extensions() takes it: a name of the form
+/// x<Vendor>Foobar, such as "xAmutableQuarry", and its value, one JSON value
+/// as text. The strings that an object returns belong to it.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct uapi16_extension_t {
     /// The name.
     pub(super) name: *const c_char,
-    /// The value, JSON text, which a NUL ends.
+    /// The value, as null-terminated JSON text.
     pub(super) value: *const c_char,
 }
 
-/// One place the data of a file object can be taken from, as
-/// uapi16_file_object_next_source() hands it out: a contents object, or
-/// for a regular file without any, the file of its own name, which the
-/// specification implies. It says where the data is, how it is stored, and
-/// the plan to take it: read [stored_offset, stored_offset + stored_size)
-/// and check it against stored_sha256, decode it where the source has an
-/// encoding and check all of that against decoded_size and decoded_sha256,
-/// take [cut_offset, cut_offset + data_size) of it and check that against
-/// data_sha256. A size the mask doesn't have reaches to the end, and a hash
-/// it doesn't have checks nothing. Each hash is in the plan once, so a
-/// caller that checks each one it has checks nothing twice.
+/// uapi16_source_t describes one place where the data of a file object is
+/// stored, as uapi16_file_object_next_source() returns it: a contents
+/// object, or, for a regular file without any, the file of its own name. It
+/// describes where the data is, how it is stored, and how to get it. The
+/// caller reads [`stored_offset`, `stored_offset` + `stored_size`) of the
+/// stored bytes and checks it against `stored_sha256`. If the source has an
+/// encoding, the caller decodes what it read, and checks all of it against
+/// `decoded_size` and `decoded_sha256`. Then it takes
+/// [`cut_offset`, `cut_offset` + `data_size`) of the result, and checks
+/// that against `data_sha256`. A size whose bit is not in `mask` extends to
+/// the end, and a hash whose bit is not in `mask` is not checked.
 ///
-/// | Source | Read | stored_sha256 | Decode | Cut | data_sha256 | Flag |
-/// |---|---|---|---|---|---|---|
-/// | encoded | all of it | encodedSha256 | yes | the data | the object's | CUT |
-/// | unencoded, with a hash of the object, or a literal | the data | the hash of all of it where the data is all of it, else the object's | no | none | the object's, unless stored_sha256 is it | RANGE |
-/// | unencoded, without, with a hash of all of it | all of it | originalSha256 | no | the data | none | CUT |
-/// | unencoded, without any hash | the data | none | no | none | none | RANGE |
+/// The plan depends on the source:
 ///
-/// decoded_size and decoded_sha256 are originalSize and originalSha256 of
-/// an encoded source, the hash where it is not that of the data. The data
-/// starts at `offset` in the decoded source, which is stored_offset +
-/// cut_offset, and is data_size long. A consumer that hands the work to
-/// systemd-pull passes those as --source-offset and --source-size.
+/// - An encoded source: the caller reads all of it, checks it against its
+///   `encoded_sha256`, decodes it, cuts the data out, and checks the data
+///   against the hash of the object.
+/// - An unencoded source that has a hash of the object, or is a literal:
+///   the caller reads the data, checks it against the hash of all of the
+///   source if the data is all of it, and against the hash of the object
+///   otherwise, and cuts nothing. `data_sha256` is the hash of the object,
+///   unless `stored_sha256` is already that hash.
+/// - An unencoded source without a hash of the object, but with a hash of
+///   all of it: the caller reads all of it, checks it against its
+///   `original_sha256`, and cuts the data out. The plan has no
+///   `data_sha256`.
+/// - An unencoded source without any hash: the caller reads the data, and
+///   checks nothing.
 ///
-/// UAPI16_SOURCE_FLAG_RANGE is set where the data is known to be a part of the
-/// stored bytes: it starts past 0, or the size of all of them is known and
-/// larger. A plan without it reads the stored bytes from their start, as
-/// many as stored_size says, and stored_sha256 finds more where the mask
-/// has it. UAPI16_SOURCE_FLAG_CUT is set where the plan reads all of the
-/// source and the data is not known to be all of what that gives: it starts
-/// past 0, or it has a size and all of it has none or another one. Where
-/// data_sha256 checks the data, UAPI16_SOURCE_FLAG_CUT is set only where the
-/// data is known to be a part, as UAPI16_SOURCE_FLAG_RANGE is: a caller that
-/// does not cut keeps all of what it read and decoded, and data_sha256
-/// finds more. Without it, a caller that does not cut would keep more than
-/// the data and nothing would find it, so the source is refused to it with
-/// UAPI16_REFUSED_PART.
+/// For an encoded source, `decoded_size` is its `original_size`, and
+/// `decoded_sha256` its `original_sha256`, unless that is the same hash as
+/// `stored_sha256` or `data_sha256`. The data starts at `offset` in the
+/// decoded source, which is `stored_offset` + `cut_offset`, and is
+/// `data_size` long.
 ///
-/// The reader checks a literal as far as it can without decoding it: the
-/// stored bytes against encodedSize and encodedSha256, and those of one
-/// without an encoding against originalSize and originalSha256 as well,
-/// and against the hash of the object the data in it, from the offset on,
-/// as long as the object is. So a caller does not hash a literal without an
-/// encoding again. One that decodes a literal checks what that gives
-/// against decoded_size, decoded_sha256 and data_sha256 itself, as it does
-/// for every source with an encoding.
+/// UAPI16_SOURCE_FLAG_RANGE is set when the data is only a part of the
+/// stored bytes, so the caller reads only
+/// [`stored_offset`, `stored_offset` + `stored_size`).
+/// UAPI16_SOURCE_FLAG_CUT is set when the caller must read and check all of
+/// the source, and then cut the data out of what it read and, for an encoded
+/// source, decoded. A source with one of these flags is refused with
+/// UAPI16_REFUSED_PART unless `accept` has UAPI16_ACCEPT_RANGE or
+/// UAPI16_ACCEPT_CUT, respectively. A literal never needs
+/// UAPI16_ACCEPT_RANGE.
 ///
-/// Every plan keeps to these rules, so a caller need not check them:
+/// The reader checks a literal as far as it can without decoding it: the stored
+/// bytes against `encoded_size` and `encoded_sha256`, the stored bytes of a
+/// literal without an encoding also against `original_size` and
+/// `original_sha256`, and the data in it, starting at the offset and for the
+/// size of the object, against the hash of the object. So a caller does not
+/// hash a literal without an encoding again. A caller that decodes a literal
+/// checks the result against `decoded_size`, `decoded_sha256` and `data_sha256`
+/// itself, as for every source with an encoding.
 ///
-/// - UAPI16_SOURCE_FLAG_RANGE comes neither with an encoding nor with
+/// Every plan follows these rules, so a caller need not check them:
+///
+/// - A plan with UAPI16_SOURCE_FLAG_RANGE has neither an encoding nor
 ///   UAPI16_SOURCE_FLAG_CUT.
-/// - A plan with UAPI16_SOURCE_FLAG_CUT has stored_offset 0, and one without
-///   it cut_offset 0. So at most one of the two is not 0, and with neither
-///   flag both are 0: the data starts at the start of the source, as it
-///   does for the implied one.
-/// - Only a source with an encoding has decoded_size and decoded_sha256.
-/// - A literal without an encoding has stored_size and data_size, and
-///   cut_offset 0: its data is [stored_offset, stored_offset + stored_size)
-///   of the literal. An encoded one has stored_offset 0 and stored_size.
-///   The bytes to read lie inside the literal, or the source is refused
-///   with UAPI16_REFUSED_SHORT_LITERAL, whatever the caller takes.
-///
-/// The caller opens a file source below the directory of the manifest
-/// itself, and nowhere else: with openat2() and RESOLVE_BENEATH,
-/// RESOLVE_NO_SYMLINKS and RESOLVE_NO_MAGICLINKS, and with O_RDONLY,
-/// O_NONBLOCK, O_NOCTTY and O_CLOEXEC, so that a FIFO there can't block the
-/// open. A symbolic link planted in the directory could otherwise make a
-/// privileged copy read what the planter can't. Then fstat() says whether
-/// it is a regular file of a size that fits: for an unencoded source at
-/// least offset + data_size long, and original_size long where the mask
-/// has that, and for an encoded one encoded_size long where the mask has
-/// that. A caller that looks at the file with O_PATH first passes O_PATH
-/// with O_CLOEXEC alone: openat2() fails with EINVAL where O_PATH comes
-/// with another flag than O_CLOEXEC, O_DIRECTORY, O_NOFOLLOW and, since
-/// Linux 7.2, O_EMPTYPATH.
+/// - A plan with UAPI16_SOURCE_FLAG_CUT has a `stored_offset` of 0, and a
+///   plan without it a `cut_offset` of 0. So at most one of the two is not 0,
+///   and with neither flag both are 0: the data starts at the start of the
+///   source, as it does for the implied one.
+/// - Only a source with an encoding has `decoded_size` and `decoded_sha256`.
+/// - A literal without an encoding has `stored_size` and `data_size`, and a
+///   `cut_offset` of 0: its data is [`stored_offset`, `stored_offset` +
+///   `stored_size`) of the literal. An encoded literal has a `stored_offset`
+///   of 0 and `stored_size`. The bytes to read lie inside the literal, or the
+///   source is refused with UAPI16_REFUSED_SHORT_LITERAL, whatever the caller
+///   accepts.
 ///
 /// The strings, the literal and the header fields belong to the object.
-/// They live until its contents objects or its name are set again, a
-/// reader fills it again, or it is freed. The hashes are values. The copy
-/// of the value of a header field that the object keeps is overwritten
-/// with zeroes when it goes, as it can carry a credential, see
+/// They stay valid until its contents objects or its name are set again, a
+/// reader fills it again, or it is freed. The hashes are copied into the
+/// struct. The object overwrites its copy of the value of a header field
+/// with zeros when it frees it, since the value can carry a credential, see
 /// uapi16_http_header_t.
 ///
-/// New fields go at the end, each with a new UAPI16_SOURCE_HAS_* bit. The
-/// caller passes the size of its struct to the call that fills it, and
-/// tests the bit of a field, never its value.
+/// A later version of the library can add fields at the end of the struct,
+/// each with a new UAPI16_SOURCE_HAS_* bit. The caller passes the size of
+/// its struct to the function that fills it, and tests the bit of a field,
+/// never its value.
+///
+/// Notes: A caller should open a file source only below the directory of
+/// the manifest: with openat2(2) and RESOLVE_BENEATH, RESOLVE_NO_SYMLINKS
+/// and RESOLVE_NO_MAGICLINKS, and with O_RDONLY, O_NONBLOCK, O_NOCTTY and
+/// O_CLOEXEC, so that a FIFO there cannot block the open. Otherwise, a
+/// privileged copy could follow a symbolic link that someone planted in the
+/// directory, and read a file that they cannot read. The caller then uses
+/// fstat(2) to check that the source is a regular file of a size that
+/// fits: for an unencoded source, at least `offset` + `data_size` long, and
+/// `original_size` long if `mask` has its bit, and for an encoded one,
+/// `encoded_size` long if `mask` has its bit.
 #[repr(C)]
 pub(super) struct uapi16_source_t {
-    /// UAPI16_SOURCE_HAS_* of the fields the library filled in.
+    /// The UAPI16_SOURCE_HAS_* bits of the fields that the library filled in.
     pub(super) mask: u64,
-    /// Always: the number of its contents object, counting from 0, and 0
-    /// for the implied source.
+    /// The index of its contents object, counting from 0, and 0 for the implied
+    /// source.
     pub(super) index: usize,
-    /// Always: a uapi16_source_kind_t.
+    /// A uapi16_source_kind_t.
     pub(super) kind: SourceKindNumber,
-    /// Always: UAPI16_SOURCE_FLAG_IMPLIED, UAPI16_SOURCE_FLAG_RANGE and
+    /// UAPI16_SOURCE_FLAG_IMPLIED, UAPI16_SOURCE_FLAG_RANGE and
     /// UAPI16_SOURCE_FLAG_CUT.
     pub(super) flags: u64,
-    /// Always: why the caller can't take it, or UAPI16_REFUSED_NONE.
+    /// Why the caller cannot use the source, or UAPI16_REFUSED_NONE.
     pub(super) refused: RefusedNumber,
-    /// UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
+    /// With UAPI16_SOURCE_HAS_FILE: the path of the file of a source of
     /// UAPI16_SOURCE_KIND_FILE, relative to the directory of the manifest. It
-    /// is UTF-8 without a NUL or another control character, at most
-    /// UAPI16_NAME_MAX bytes long, and none of its components is "", "." or
+    /// is UTF-8 without a null byte or another control character, at most
+    /// UAPI16_NAME_MAX bytes long, and none of its components is empty, "." or
     /// "..".
     pub(super) file: *const c_char,
-    /// UAPI16_SOURCE_HAS_URL: the URL of a source of UAPI16_SOURCE_KIND_URL,
-    /// an absolute URI of any scheme.
+    /// With UAPI16_SOURCE_HAS_URL: the URL of a source of
+    /// UAPI16_SOURCE_KIND_URL, an absolute URI of any scheme.
     pub(super) url: *const c_char,
-    /// UAPI16_SOURCE_HAS_URL: how many header fields the HTTP requests for
-    /// the data have, see uapi16_file_object_source_http_header().
+    /// With UAPI16_SOURCE_HAS_URL: the number of header fields of the HTTP
+    /// requests for the data, see uapi16_file_object_source_http_header().
     pub(super) n_http_headers: usize,
-    /// UAPI16_SOURCE_HAS_LITERAL: the bytes of a source of
-    /// UAPI16_SOURCE_KIND_LITERAL, as they are stored.
+    /// With UAPI16_SOURCE_HAS_LITERAL: the stored bytes of a source of
+    /// UAPI16_SOURCE_KIND_LITERAL.
     pub(super) literal: *const c_void,
-    /// UAPI16_SOURCE_HAS_LITERAL: how many there are.
+    /// With UAPI16_SOURCE_HAS_LITERAL: the number of those bytes.
     pub(super) literal_size: usize,
-    /// UAPI16_SOURCE_HAS_ENCODING: the HTTP content coding the data is
-    /// stored in.
+    /// With UAPI16_SOURCE_HAS_ENCODING: the HTTP content coding in which the
+    /// data is stored.
     pub(super) encoding: *const c_char,
-    /// UAPI16_SOURCE_HAS_ENCODED_SIZE: the size of all of it as it is
-    /// stored.
+    /// With UAPI16_SOURCE_HAS_ENCODED_SIZE: the size of all of the stored
+    /// source.
     pub(super) encoded_size: u64,
-    /// UAPI16_SOURCE_HAS_ENCODED_SHA256: the hash of that.
+    /// With UAPI16_SOURCE_HAS_ENCODED_SHA256: the hash of all of the stored
+    /// source.
     pub(super) encoded_sha256: uapi16_sha256_digest_t,
-    /// UAPI16_SOURCE_HAS_ORIGINAL_SIZE: the size of all of the decoded
+    /// With UAPI16_SOURCE_HAS_ORIGINAL_SIZE: the size of all of the decoded
     /// data, of which the data of the file object can be a part.
     pub(super) original_size: u64,
-    /// UAPI16_SOURCE_HAS_ORIGINAL_SHA256: the hash of that.
+    /// With UAPI16_SOURCE_HAS_ORIGINAL_SHA256: the hash of all of the decoded
+    /// data.
     pub(super) original_sha256: uapi16_sha256_digest_t,
-    /// Always: where the data starts in the decoded source, and so in the
-    /// file of an unencoded one.
+    /// The offset of the data in the decoded source, and so in the file of
+    /// an unencoded source.
     pub(super) offset: u64,
-    /// Always: where the bytes to read start in the stored bytes.
+    /// The offset of the bytes to read in the stored bytes.
     pub(super) stored_offset: u64,
-    /// UAPI16_SOURCE_HAS_STORED_SIZE: how many there are.
+    /// With UAPI16_SOURCE_HAS_STORED_SIZE: the number of bytes to read. Without
+    /// it, the bytes to read extend to the end.
     pub(super) stored_size: u64,
-    /// UAPI16_SOURCE_HAS_STORED_SHA256: the hash of exactly those bytes.
+    /// With UAPI16_SOURCE_HAS_STORED_SHA256: the hash of exactly the bytes to
+    /// read.
     pub(super) stored_sha256: uapi16_sha256_digest_t,
-    /// UAPI16_SOURCE_HAS_DECODED_SIZE: the size of all of the decoded
+    /// With UAPI16_SOURCE_HAS_DECODED_SIZE: the size of all of the decoded
     /// bytes, of an encoded source only.
     pub(super) decoded_size: u64,
-    /// UAPI16_SOURCE_HAS_DECODED_SHA256: their hash, of an encoded source
-    /// only.
+    /// With UAPI16_SOURCE_HAS_DECODED_SHA256: the hash of all of the decoded
+    /// bytes, of an encoded source only.
     pub(super) decoded_sha256: uapi16_sha256_digest_t,
-    /// Always: where the data starts in what was read and decoded.
+    /// The offset of the data in what was read and decoded.
     pub(super) cut_offset: u64,
-    /// UAPI16_SOURCE_HAS_DATA_SIZE: how long the data is.
+    /// With UAPI16_SOURCE_HAS_DATA_SIZE: the length of the data. Without it,
+    /// the data extends to the end.
     pub(super) data_size: u64,
-    /// UAPI16_SOURCE_HAS_DATA_SHA256: the hash of the data.
+    /// With UAPI16_SOURCE_HAS_DATA_SHA256: the hash of the data.
     pub(super) data_sha256: uapi16_sha256_digest_t,
 }
 
@@ -1208,19 +1259,20 @@ const _: () = {
 
 // This is for C, and Rust has it in GptPartition, which the assertion
 // below holds it to. rustc 1.85 doesn't count that as a use.
-/// The longest label of a partition, in UTF-16 units.
+/// The maximum length of a partition label, in UTF-16 code units.
 #[allow(unreachable_pub, dead_code)]
 pub const UAPI16_GPT_LABEL_MAX: usize = 36;
 
 const _: () = assert!(UAPI16_GPT_LABEL_MAX == GptPartition::MAX_LABEL_LEN);
 
-/// Whether a file may be used: the field validity of a file object.
+/// Whether a file may be used: the validity field of a file object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_validity_t {
-    /// good, and any value the specification adds later.
+    /// The file is not revoked. A reader also reads a value that this
+    /// version of the library does not know as UAPI16_VALIDITY_GOOD.
     UAPI16_VALIDITY_GOOD = 0,
-    /// revoked: the file is not to be used anymore.
+    /// The file is revoked and must no longer be used.
     UAPI16_VALIDITY_REVOKED = 1,
 }
 
@@ -1846,15 +1898,20 @@ impl InodeType {
     }
 }
 
-/// Compares two names the way a manifest in code point order lists its file
-/// objects: component by component, each by its bytes, so that the name of
-/// a directory comes right before the names below it. Returns one of
-/// uapi16_name_order_t as an int: UAPI16_NAME_BEFORE where `name` comes before
-/// `other`, UAPI16_NAME_SAME where they are the same, and UAPI16_NAME_AFTER
-/// where `name` comes after `other`. A comparison function of qsort() returns
-/// that as it is. This is not the order of strcmp(): "a/x" comes before "a-b".
-/// NULL is the empty name, which comes first. Strings that are not UTF-8 are
-/// no names, and they compare after the replacement.
+/// Summary: compare names in code point order
+///
+/// uapi16_name_compare() compares the names `name` and `other` in the order
+/// in which a manifest in code point order lists its file objects:
+/// component by component, each by its bytes, so that the name of a
+/// directory comes right before the names below it. This is not the order
+/// of strcmp(3): "a/x" comes before "a-b". NULL is the empty name, which
+/// comes first. A string that is not UTF-8 is not a name, and compares as
+/// if each invalid sequence were the replacement character U+FFFD.
+///
+/// Return value: UAPI16_NAME_BEFORE if `name` comes before `other`,
+/// UAPI16_NAME_SAME if they are the same, and UAPI16_NAME_AFTER if `name`
+/// comes after `other`, as an int. A comparison function of qsort(3) can
+/// return it unchanged.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_name_compare(name: *const c_char, other: *const c_char) -> c_int {
@@ -1872,20 +1929,31 @@ pub(super) unsafe extern "C" fn uapi16_name_compare(name: *const c_char, other: 
     uapi16_name_order_t::from(NamePair::new(&name, &other).ordering()) as c_int
 }
 
-/// The name the specification has for the feature `feature`, such as
-/// "user-xattr" for UAPI16_FEATURE_USER_XATTR. NULL for a number that is not
-/// one feature of this library. The string is a constant of the library.
+/// Summary: convert features to and from their names
+///
+/// Page: These functions convert features to and from their names, and list
+/// the features that the loaded library knows.
+///
+/// uapi16_feature_name() returns the name that the specification gives the
+/// feature `feature`, such as "user-xattr" for
+/// UAPI16_FEATURE_USER_XATTR. The string is a constant of the library.
+///
+/// Return value: the name, or NULL for a number that is not a feature of
+/// this version of the library.
 #[no_mangle]
 pub(super) extern "C" fn uapi16_feature_name(feature: FeatureNumber) -> *const c_char {
     uapi16_feature_t::name_of(feature).map_or(ptr::null(), CStr::as_ptr)
 }
 
-/// The feature with the name `name`, as the specification spells it.
-/// UAPI16_FEATURE_NONE for a name that no feature of this library has, also
-/// one that only a later library has, and for NULL. So the calls that take
-/// a feature fail with -EINVAL for such a name, and not with -EOPNOTSUPP:
-/// a caller that goes by names checks for UAPI16_FEATURE_NONE itself to
-/// tell that the library is too old.
+/// uapi16_feature_from_name() returns the feature with the name `name`, as
+/// the specification spells it. For a name that only a later version of
+/// the library knows, it returns UAPI16_FEATURE_NONE. A function given
+/// UAPI16_FEATURE_NONE fails with EINVAL. A caller that looks features up
+/// by name should check for UAPI16_FEATURE_NONE, which means that the
+/// loaded library does not know the name.
+///
+/// Return value: the feature, or UAPI16_FEATURE_NONE for a name that no
+/// feature of this version of the library has, or for NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_feature_from_name(name: *const c_char) -> FeatureNumber {
     // SAFETY: by the rules of the caller `name` is NULL or a string that
@@ -1897,12 +1965,17 @@ pub(super) unsafe extern "C" fn uapi16_feature_from_name(name: *const c_char) ->
     feature.unwrap_or(uapi16_feature_t::UAPI16_FEATURE_NONE) as FeatureNumber
 }
 
-/// The feature that comes after `after` among those of the library that is
-/// loaded, in the order of their numbers. UAPI16_FEATURE_NONE as `after`
-/// gives the first one, and UAPI16_FEATURE_NONE comes back after the last
-/// one, and after a number that is no feature of this library. So a walk
-/// from UAPI16_FEATURE_NONE gives each feature of the library once, which
-/// can be fewer than a later header names.
+/// uapi16_feature_next() returns the feature after `after` among those of
+/// the library that is loaded, in the order of their numbers.
+/// With UAPI16_FEATURE_NONE as `after`, it returns the first one. So a loop
+/// that starts with UAPI16_FEATURE_NONE and ends when uapi16_feature_next()
+/// returns UAPI16_FEATURE_NONE again visits each feature of the library
+/// once. A later uapi16.h can name more features than the loaded library
+/// knows.
+///
+/// Return value: the next feature, or UAPI16_FEATURE_NONE after the last
+/// one or after a number that is not a feature of this version of the
+/// library.
 #[no_mangle]
 pub(super) extern "C" fn uapi16_feature_next(after: FeatureNumber) -> FeatureNumber {
     let next = after
@@ -1911,29 +1984,27 @@ pub(super) extern "C" fn uapi16_feature_next(after: FeatureNumber) -> FeatureNum
     next.unwrap_or(uapi16_feature_t::UAPI16_FEATURE_NONE as FeatureNumber)
 }
 
-/// Whether the feature `feature` is one of the default features: those a
-/// manifest that lists none records, and those of new options and of a new
-/// root, see uapi16_manifest_options_new(). false for a feature this library
-/// doesn't have and for UAPI16_FEATURE_NONE.
+/// uapi16_feature_is_default() returns whether the feature `feature` is one
+/// of the default features: those that a manifest records if its root lists
+/// none, and those of new options and of a new root, see
+/// uapi16_manifest_options_new() and uapi16_file_object_new().
+///
+/// Return value: true for a default feature, and false otherwise, including
+/// for UAPI16_FEATURE_NONE and for a number that is not a feature of this
+/// version of the library.
 #[no_mangle]
 pub(super) extern "C" fn uapi16_feature_is_default(feature: FeatureNumber) -> bool {
     uapi16_feature_t::rust_of(feature).is_some_and(|feature| Features::DEFAULT.contains(feature))
 }
 
-/// The name of the rule `problem` of the specification, which never
-/// changes, such as "noTrailer" for UAPI16_MANIFEST_PROBLEM_NO_TRAILER, for a
-/// caller that passes it on. NULL for a number that is no rule of this
-/// library, 0 among them, which uapi16_error_manifest_problem() returns for
-/// an error about none. The string is a constant of the library.
+/// uapi16_manifest_problem_name() returns the name of the rule `problem` of
+/// the specification, such as "noTrailer" for
+/// UAPI16_MANIFEST_PROBLEM_NO_TRAILER. The names never change, see
+/// uapi16_manifest_problem_t. The string is a constant of the library.
 ///
-/// The names are "notJson", "duplicateKey", "invalidString", "notObject",
-/// "notUtf8", "nulByte", "recordSeparator", "recordTooLarge", "empty",
-/// "noTrailer", "dataAfterTrailer", "fileAfterSignature", "mediaType",
-/// "firstHasName", "firstNotDirectory", "noName", "invalidName",
-/// "duplicateName", "misplaced", "outOfOrder", "unlistedFeature",
-/// "noTarget", "unknownType", "fieldType", "fieldRange",
-/// "fieldNotPermitted", "contradiction", "contents", "signature" and
-/// "extendedAttributes".
+/// Return value: the name, or NULL for a number that is not a rule of this
+/// version of the library, such as 0, which uapi16_error_manifest_problem()
+/// returns for an error that is not about a rule.
 #[no_mangle]
 pub(super) extern "C" fn uapi16_manifest_problem_name(problem: ManifestProblemNumber) -> *const c_char {
     let problem = uapi16_manifest_problem_t::rust_of(problem);

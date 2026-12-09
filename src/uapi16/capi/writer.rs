@@ -4,25 +4,59 @@
 
 use super::*;
 
-/// Writes a manifest record by record, for a caller that has its file
-/// objects in the order of the manifest already: every directory before
-/// what is in it, and the names of a directory in the order of their bytes.
-/// Made by uapi16_writer_open(), which writes nothing, begun by
-/// uapi16_writer_begin(), or by uapi16_writer_begin_signatures() behind a
-/// signed part that the caller wrote, and freed by uapi16_writer_free(). In
-/// between, the writer takes its configuration, such as
-/// uapi16_writer_set_max_signatures(), and every call that writes fails with
-/// UAPI16_ERROR_INVALID_ARGUMENT and EINVAL.
+/// Summary: write a manifest record by record
 ///
-/// With a root whose order is UAPI16_ORDER_NONE the manifest declares no
-/// order, and the file objects are written in the order of the caller. Each
-/// still comes right after the object of its directory.
+/// A uapi16_writer writes a manifest record by record, for a caller that
+/// already has its file objects in manifest order: each directory directly
+/// followed by everything below it, and the entries of a directory sorted
+/// by the bytes of their names.
 ///
-/// Every call writes its record before it returns, and nothing is kept on
-/// disk. A manifest without its trailer is one a reader takes as
-/// incomplete, so a writer that is freed before it finished leaves nothing
-/// that passes for a manifest. A write that fails ends the writer, and so
-/// does a callback that fails to take what the writer wrote.
+/// uapi16_writer_open() creates a writer, and uapi16_writer_free() frees it.
+/// uapi16_writer_set_signed_part_fn(), uapi16_writer_set_verifier() and
+/// uapi16_writer_set_max_signatures() configure it. uapi16_writer_begin()
+/// then writes the root, or uapi16_writer_begin_signatures() lets the
+/// writer continue after a signed part that the caller wrote itself.
+/// uapi16_writer_write_file() writes the file objects,
+/// uapi16_writer_write_signature() the signature objects, and
+/// uapi16_writer_finish() the trailer.
+///
+/// With a root whose order is UAPI16_ORDER_NONE, the manifest declares no
+/// order, and the file objects are written in the caller's order.
+/// Everything below a directory must still follow it directly.
+///
+/// Each function writes its record before it returns. The writer uses no
+/// temporary file. A writer that is freed before it is finished leaves a
+/// manifest without a trailer, which a reader rejects. A write that fails
+/// ends the writer, and so does a callback that fails. Every later call
+/// except uapi16_writer_free() then fails with ESTALE.
+///
+/// Return value: On failure, the functions that take `reterr_error` also
+/// store an error in `*reterr_error`, unless `reterr_error` is NULL. Its
+/// kind is the one given in parentheses after the errno below. The caller
+/// frees it with uapi16_error_free().
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `writer` is NULL, or one of
+///   the `ret_` arguments is NULL.
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `reterr_error` points to a
+///   pointer that is not NULL, such as an error that was not freed. In that
+///   case, the function stores no error.
+/// - ECHILD (UAPI16_ERROR_INVALID_ARGUMENT): The function was called in the
+///   child of a fork(2) with an object that the parent created.
+/// - ESTALE (UAPI16_ERROR_ENDED): The writer is finished, or an earlier
+///   write or callback failed and ended it. A later call to a finish
+///   function returns the result of the first instead. The error of a
+///   failed write describes that failure, with its record.
+/// - UAPI16_ERROR_IO: uapi16_writer_begin(), uapi16_writer_write_file(),
+///   uapi16_writer_write_signature(), uapi16_writer_finish() and
+///   uapi16_writer_finish_unsigned() can also fail with any error of
+///   write(2). The kind of such an error is UAPI16_ERROR_IO.
+/// - UAPI16_ERROR_CALLBACK: If a callback of the writer or of its verifier
+///   fails, the function that ran it fails with the errno that the callback
+///   returned, and the writer is ended. The kind of such an error is
+///   UAPI16_ERROR_CALLBACK. See uapi16_signed_part_fn_t(3) and
+///   uapi16_verify_fn_t(3).
 #[derive(Debug)]
 pub(super) struct uapi16_writer {
     /// The writer, of the descriptor the caller lent to
@@ -212,17 +246,20 @@ impl uapi16_writer {
     }
 }
 
-/// Makes a writer of records that writes a manifest to the descriptor `fd`,
-/// and stores it in `ret_writer`. It writes nothing yet:
-/// uapi16_writer_begin() starts the manifest with its root, and
-/// uapi16_writer_begin_signatures() behind a signed part that the caller
-/// wrote to `fd`. Until then the writer is configured, such as with
-/// uapi16_writer_set_max_signatures(), and every call that writes fails with
-/// UAPI16_ERROR_INVALID_ARGUMENT and EINVAL. The writer borrows `fd` until it
-/// is freed: the caller keeps it open until then, and closes it itself.
+/// uapi16_writer_open() creates a writer that writes a manifest to the file
+/// descriptor `fd`, and stores it in `*ret_writer`. It does not write to
+/// `fd`. Until uapi16_writer_begin() or uapi16_writer_begin_signatures() is
+/// called, the writer can be configured, and the functions that write fail
+/// with EINVAL.
 ///
-/// A writer hands what it writes of the signed part to a callback of the
-/// caller, see uapi16_writer_set_signed_part_fn(), and to its verifier.
+/// The writer uses `fd` until uapi16_writer_free() returns, and never
+/// closes it. The caller must keep `fd` open until then.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EBADF (UAPI16_ERROR_INVALID_ARGUMENT): `fd` is negative.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_open(
@@ -248,35 +285,36 @@ pub(super) unsafe extern "C" fn uapi16_writer_open(
     unsafe { uapi16_writer::returned(made, ret_writer, reterr_error) }
 }
 
-/// Has the writer hand what it writes of the signed part to `fn` with
-/// `userdata`: the record of the root, which uapi16_writer_begin() writes,
-/// and the record of each file object, which uapi16_writer_write_file()
-/// writes. `fn` gets each record once it went out, whole, and no signature
-/// object and no trailer, which are no part of the signed part. So `fn`
-/// has all of the signed part before the first
-/// uapi16_writer_write_signature(): a signer makes its signature over it
-/// then, and passes the signature object to that call. `fn` returns and
-/// has `userdata` live as uapi16_reader_set_signed_part_fn() says, here
-/// until the writer is freed or ended. It may use the library on other
-/// objects, but not on the writer, its free function included, and it does
-/// not change the root or the file object of the call that runs it, as the
-/// rules at the top say. A negative errno fails the call that handed the
-/// record over with UAPI16_ERROR_CALLBACK, and ends the writer as a write
-/// that fails does: the record is on the descriptor all the same, and
-/// every later call fails with UAPI16_ERROR_ENDED, uapi16_writer_finish()
-/// included. A callback that fails in uapi16_writer_begin() fails that
-/// call, and the root stays on the descriptor.
+/// uapi16_writer_set_signed_part_fn() sets `fn` as the callback that
+/// receives the signed part of the manifest as the writer writes it, with
+/// `userdata` as its last argument. The signed part is the record of the
+/// root, which uapi16_writer_begin() writes, and the record of each file
+/// object, which uapi16_writer_write_file() writes. `fn` receives each
+/// record whole, once the writer has written it. Signature objects and the
+/// trailer are not part of the signed part. So `fn` has received the whole
+/// signed part before the first call to uapi16_writer_write_signature(). A
+/// signer signs it then, and passes the signature object to that function.
 ///
-/// A writer with an `fn` writes for a signer: uapi16_writer_finish() fails
-/// with UAPI16_ERROR_UNSIGNED where no signature object was written, see
-/// uapi16_writer_finish_unsigned(), and uapi16_writer_begin_signatures(),
-/// which writes no signed part, refuses it.
+/// `fn` returns and fails as uapi16_signed_part_fn_t(3) describes, and must
+/// not use the writer or change the root or the file object that is being
+/// written. If `fn` fails, the writer ends. The record is written anyway,
+/// and the function that wrote it fails with an error of the kind
+/// UAPI16_ERROR_CALLBACK. `userdata` must stay valid until the writer is
+/// freed or ended.
 ///
-/// A writer takes one, before uapi16_writer_begin() and
-/// uapi16_writer_begin_signatures(): a signer needs all of the signed part.
-/// Fails with -EINVAL for a `writer` or an `fn` that is NULL, with -ECHILD
-/// in a child after fork(), with -ESTALE for a writer that takes nothing
-/// more, and with -EINVAL for one that has one, and once it began.
+/// A writer with such a callback expects a signature. uapi16_writer_finish()
+/// then fails with ENOKEY if no signature object was written, and
+/// uapi16_writer_finish_unsigned() finishes the manifest without one.
+/// uapi16_writer_begin_signatures() fails with EINVAL on such a writer,
+/// since it writes no signed part.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `fn` is NULL.
+/// - EINVAL: The writer already has a callback.
+/// - EINVAL: The writer has already begun, see uapi16_writer_begin().
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_set_signed_part_fn(
@@ -293,20 +331,29 @@ pub(super) unsafe extern "C" fn uapi16_writer_set_signed_part_fn(
     unsafe { uapi16_writer::change(writer, |writer| writer.set_signed_part_fn(callback)) }
 }
 
-/// Starts the manifest of `writer` with the root `root`, and writes its
-/// record. `root` is an object with the empty name, and says what the
-/// manifest records and the order it lists its file objects in, see
-/// uapi16_file_object_has_feature() and uapi16_file_object_order(). A root
-/// whose order is UAPI16_ORDER_NONE makes a manifest that declares no order.
-/// NULL is a new root, see uapi16_file_object_new(), which says nothing
-/// else: the manifest records the default features and declares the code
-/// point order. So the root of a reader starts a manifest that records and
-/// declares what the one it read does. A root that the writer refuses is
-/// not written, and the writer stays as it was: it begins with another one.
-/// A write or a callback that fails ends the writer.
+/// uapi16_writer_begin() starts the manifest with the root `root`, and
+/// writes its record. `root` is a file object with the empty name. It
+/// states what the manifest records and the order in which it lists its
+/// file objects, see uapi16_file_object_has_feature() and
+/// uapi16_file_object_order(). If `root` is NULL, the writer writes the
+/// root that uapi16_file_object_new() creates for the empty name, which
+/// records the default features and declares the code point order. With the
+/// root of a reader, the new manifest records the same features and
+/// declares the same order as the one that was read. A root that the writer
+/// refuses is not written, and the writer is not changed.
 ///
-/// A writer begins once: fails with UAPI16_ERROR_INVALID_ARGUMENT and EINVAL
-/// for one that began, with uapi16_writer_begin_signatures() as well.
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `root` is not a root: its name
+///   is not empty.
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has already begun.
+/// - EBADMSG (UAPI16_ERROR_MANIFEST): The root breaks a rule of the
+///   specification. uapi16_error_manifest_problem() and uapi16_error_field()
+///   return the rule and the field.
+/// - E2BIG (UAPI16_ERROR_TOO_LARGE): The record would be larger than
+///   UAPI16_RECORD_SIZE_MAX.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_begin(
@@ -328,24 +375,30 @@ pub(super) unsafe extern "C" fn uapi16_writer_begin(
     reterr_error.returned(begun)
 }
 
-/// Starts `writer` behind a signed part that the caller wrote to its
-/// descriptor itself, byte for byte as the callback of a reader got it. It
-/// is for a signer that adds a signature to a manifest that another program
-/// wrote, or that was signed before: the callback of its reader writes the
-/// signed part to the descriptor, and once the reader read the trailer,
-/// which says that the manifest is whole, the writer writes the signature
-/// objects that the reader read and the one of the signer, then the
-/// trailer. It writes signature objects and the trailer only:
-/// uapi16_writer_write_file() fails on it as after a signature object. This
-/// call writes nothing. The writer does not know how many records the
-/// signed part has, so its errors name no record. Its uapi16_writer_finish()
-/// needs a signature object as well, as for a writer with an `fn`.
+/// uapi16_writer_begin_signatures() tells the writer that the caller has
+/// already written the signed part to the file descriptor, byte for byte
+/// as a reader passed it to its callback. The writer continues after it.
+/// This is for a signer that adds a signature to a manifest that another
+/// program wrote, or that was signed before. The caller's
+/// uapi16_reader_set_signed_part_fn() callback writes the signed part to the
+/// file descriptor, and once the reader has read the trailer, the writer
+/// writes the signature objects that the reader read, the signature object
+/// of the signer, and then the trailer.
 ///
-/// A writer begins once: fails with UAPI16_ERROR_INVALID_ARGUMENT and EINVAL
-/// for one that began, and for one with a callback, see
-/// uapi16_writer_set_signed_part_fn(), or a verifier with an
-/// ops->signed_part, see uapi16_writer_set_verifier(), which would get
-/// nothing.
+/// Such a writer writes only signature objects and the trailer, and
+/// uapi16_writer_write_file() fails on it with EBADMSG, as after a
+/// signature object. uapi16_writer_begin_signatures() itself writes
+/// nothing. uapi16_writer_finish() then needs a signature object.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has already begun.
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has a callback, see
+///   uapi16_writer_set_signed_part_fn(), or a verifier with an
+///   `ops->signed_part` callback, see uapi16_writer_set_verifier(). Neither
+///   would receive the signed part.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_begin_signatures(
@@ -365,15 +418,29 @@ pub(super) unsafe extern "C" fn uapi16_writer_begin_signatures(
     reterr_error.returned(begun)
 }
 
-/// Writes the file object `object`. The writer checks it as a reader does: it
-/// has no field of a feature the manifest does not record, it comes right
-/// after the object of its directory, and it keeps to the order. An object
-/// that is refused is not written, and the writer goes on as if it had not
-/// been given it.
+/// uapi16_writer_write_file() writes the file object `object`. The writer
+/// checks it as a reader does: it has no field of a feature that the
+/// manifest does not record, it follows its directory with nothing from
+/// outside that directory in between, and it is in the order that the
+/// manifest declares. A refused object is not written, and the writer is
+/// not changed.
 ///
-/// In a manifest that declares no order, the order of the names is not
-/// checked. A name that comes again right after the entries of the directory
-/// it names is still refused. One that comes again later is not found.
+/// In a manifest that declares no order, the writer does not check the
+/// order of the names. It still refuses a name that repeats the name
+/// directly before it, or the name of the directory whose entries it
+/// follows, but no other duplicate.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has not begun.
+/// - EBADMSG (UAPI16_ERROR_MANIFEST): `object` breaks a rule of the
+///   specification, or is out of place in the manifest, such as after a
+///   signature object. uapi16_error_manifest_problem() and
+///   uapi16_error_field() return the rule and the field.
+/// - E2BIG (UAPI16_ERROR_TOO_LARGE): The record would be larger than
+///   UAPI16_RECORD_SIZE_MAX.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_write_file(
@@ -395,21 +462,32 @@ pub(super) unsafe extern "C" fn uapi16_writer_write_file(
     reterr_error.returned(written)
 }
 
-/// Writes the signature object `signature`. No file object can follow it: it
-/// would be one the signature does not cover. The signature objects of a
-/// manifest sign the manifest up to the first of them, which is all that the
-/// writer wrote to its descriptor before the first call of this.
+/// uapi16_writer_write_signature() writes the signature object `signature`.
+/// No file object can follow it, since the signature would not cover it.
 ///
-/// Where the writer has a verifier, see uapi16_writer_set_verifier(), the
-/// verifier judges it first: one that it doesn't judge
-/// UAPI16_VERDICT_VERIFIED is refused with UAPI16_ERROR_NOT_VERIFIED, and so
-/// is one of a mechanism that is none of the verifier's. The writer writes
-/// UAPI16_SIGNATURES_MAX_DEFAULT of them at most, see
-/// uapi16_writer_set_max_signatures(), and refuses one more with
-/// UAPI16_ERROR_TOO_MANY_SIGNATURES. A refused object is not written and
-/// doesn't count, and the writer goes on as if it had not been given it: a
-/// file object can still follow, and the next record has the number this
-/// one would have had.
+/// If the writer has a verifier, see uapi16_writer_set_verifier(), the
+/// writer first passes `signature` to the verifier, and refuses it unless
+/// the verifier returns UAPI16_VERDICT_VERIFIED. It also refuses a
+/// signature object of a mechanism that is not one of the verifier's. A
+/// refused object is not written and does not count, and the writer is not
+/// changed. A file object can still follow.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has not begun.
+/// - EBADMSG (UAPI16_ERROR_MANIFEST): `signature` breaks a rule of the
+///   specification. uapi16_error_manifest_problem() and uapi16_error_field()
+///   return the rule and the field.
+/// - EKEYREJECTED (UAPI16_ERROR_NOT_VERIFIED): The writer has a verifier,
+///   and the verifier did not return UAPI16_VERDICT_VERIFIED for `signature`,
+///   or `signature` has a mechanism that is not one of the verifier's.
+/// - E2BIG (UAPI16_ERROR_TOO_MANY_SIGNATURES): The writer has already
+///   written the maximum number of signature objects, see
+///   uapi16_writer_set_max_signatures().
+/// - E2BIG (UAPI16_ERROR_TOO_LARGE): The record would be larger than
+///   UAPI16_RECORD_SIZE_MAX.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_write_signature(
@@ -431,40 +509,46 @@ pub(super) unsafe extern "C" fn uapi16_writer_write_signature(
     reterr_error.returned(written)
 }
 
-/// Has a verifier judge every signature object that
-/// uapi16_writer_write_signature() is given from now on, before it is
-/// written: the callbacks of `ops`, with `userdata`, for the `n_mechanisms`
-/// mechanisms at `mechanisms`. One of them that ops->verify doesn't judge
-/// UAPI16_VERDICT_VERIFIED is refused with UAPI16_ERROR_NOT_VERIFIED, and so
-/// is one of another mechanism: it is not written and doesn't count, and the
-/// writer goes on as if it had not been given it. A writer judges each
-/// signature object on its own: its verifier says UAPI16_VERDICT_VERIFIED
-/// for every one that holds with a key it trusts, unlike a verifier of a
-/// reader that needs several. A callback that fails ends the writer, as the
-/// callback of uapi16_writer_set_signed_part_fn() does.
+/// uapi16_writer_set_verifier() sets a verifier, the callbacks in `ops`,
+/// for every signature object that uapi16_writer_write_signature() is given
+/// from then on. The callbacks receive `userdata` as their last argument.
+/// The writer writes only the signature objects of the `n_mechanisms`
+/// mechanisms in `mechanisms` for which the verifier returns
+/// UAPI16_VERDICT_VERIFIED, see uapi16_writer_write_signature(). Unlike the
+/// verifier of a reader, the verifier of a writer should check each
+/// signature object on its own, and return UAPI16_VERDICT_VERIFIED for each
+/// one that is valid with a key that it trusts.
 ///
-/// A verifier that comes before uapi16_writer_begin() gets the signed part
-/// from its first byte through ops->signed_part, after the callback of
-/// uapi16_writer_set_signed_part_fn(), or, with an ops->signed_part that is
-/// NULL, judges against what that callback took. One that comes after it,
-/// or that comes before uapi16_writer_begin_signatures(), which writes no
-/// signed part, gets none of it, and its ops->signed_part is NULL.
-/// ops->verify is needed: it reads the signature object of the call, which
-/// the call holds, with the getters of uapi16_signature_object, and neither
-/// changes nor frees it. The callbacks return and fail as
-/// uapi16_signed_part_fn_t and uapi16_verify_fn_t say, and get `userdata`,
-/// which lives until the writer is freed or ended. The call copies `*ops`
-/// and the mechanisms, as uapi16_reader_set_verifier() does.
+/// A verifier that is set before uapi16_writer_begin() receives the signed
+/// part from its first byte through `ops->signed_part`, after the callback
+/// of uapi16_writer_set_signed_part_fn(). If `ops->signed_part` is NULL,
+/// the verifier must check signatures against the data that the callback
+/// of uapi16_writer_set_signed_part_fn() received. A verifier that is set
+/// later, or before uapi16_writer_begin_signatures(), which writes no
+/// signed part, receives none of it, and its `ops->signed_part` must be
+/// NULL.
 ///
-/// A writer takes one verifier, at any time before it takes nothing more.
-/// Fails with -EINVAL for a `writer`, a list, a mechanism or `ops` that is
-/// NULL, for no mechanism, a mechanism that is not UTF-8 or that no
-/// signature object can have, an ops->verify that is NULL, and a `size`
-/// below that of the first uapi16_verifier_ops_t; with -E2BIG for a larger
-/// uapi16_verifier_ops_t that sets a field this library doesn't know; with
-/// -ECHILD in a child after fork(); with -ESTALE for a writer that takes
-/// nothing more; and with -EINVAL for a writer that has a verifier, and for
-/// an ops->signed_part that is not NULL on a writer that began.
+/// The callbacks return and fail as uapi16_signed_part_fn_t(3) and
+/// uapi16_verify_fn_t(3) describe, and a callback that fails ends the
+/// writer. `userdata` must stay valid until the writer is freed or ended.
+/// The function copies `*ops` and the mechanisms. `size` is sizeof(*ops) as
+/// compiled by the caller, as for uapi16_reader_set_verifier().
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `mechanisms` or `ops` is NULL, or `n_mechanisms` is 0.
+/// - EINVAL: A mechanism is NULL, is not UTF-8, or contains a Unicode
+///   noncharacter.
+/// - EINVAL: `ops->verify` is NULL.
+/// - EINVAL: `size` is smaller than the first version of
+///   uapi16_verifier_ops_t, or larger than PTRDIFF_MAX.
+/// - E2BIG: `size` is larger than the uapi16_verifier_ops_t of this library,
+///   and `*ops` sets a field that this library does not know.
+/// - EINVAL: The writer already has a verifier.
+/// - EINVAL: `ops->signed_part` is not NULL, and the writer has already
+///   begun.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_set_verifier(
@@ -508,11 +592,16 @@ pub(super) unsafe extern "C" fn uapi16_writer_set_verifier(
     }
 }
 
-/// Sets how many signature objects the writer writes at most to `max`,
-/// UAPI16_SIGNATURES_MAX_DEFAULT unless set, as a reader takes that many, see
-/// uapi16_reader_set_max_signatures(). Fails with -EINVAL for NULL, with
-/// -ECHILD in a child after fork(), with -ESTALE for a writer that takes
-/// nothing more, and with -EINVAL once a signature object was written.
+/// uapi16_writer_set_max_signatures() limits to `max` the number of
+/// signature objects that the writer writes. The default is
+/// UAPI16_SIGNATURES_MAX_DEFAULT, which is also the default of a reader,
+/// see uapi16_reader_set_max_signatures().
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: The writer has already written a signature object.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_set_max_signatures(writer: *mut uapi16_writer, max: u64) -> c_int {
@@ -521,18 +610,28 @@ pub(super) unsafe extern "C" fn uapi16_writer_set_max_signatures(writer: *mut ua
     unsafe { uapi16_writer::change(writer, |writer| writer.set_max_signatures(max)) }
 }
 
-/// Ends the manifest with its trailer. The writer is finished after this,
-/// whether it succeeded or failed: a later finish writes nothing and
-/// returns what this one returned, every other later call fails with
-/// UAPI16_ERROR_ENDED, and uapi16_writer_free() frees it. A writer that a
-/// write ended takes no finish either: it fails with UAPI16_ERROR_ENDED as
-/// every other call does.
+/// uapi16_writer_finish() ends the manifest with its trailer. The writer is
+/// finished afterwards, whether the function succeeded or failed. A later
+/// call to uapi16_writer_finish() or uapi16_writer_finish_unsigned() writes
+/// nothing and returns the same result, and every other later call except
+/// uapi16_writer_free() fails with ESTALE. A writer that was ended by a
+/// failed write cannot be finished, and uapi16_writer_finish() fails on it
+/// with ESTALE like every other function.
 ///
-/// A writer for a signer, see uapi16_writer_set_signed_part_fn(), that wrote
-/// no signature object fails with UAPI16_ERROR_UNSIGNED, and writes no
-/// trailer: no reader takes what it wrote. uapi16_writer_finish_unsigned()
-/// ends such a manifest without one. A writer that did not begin fails with
-/// UAPI16_ERROR_INVALID_ARGUMENT and EINVAL, and is finished all the same.
+/// If the writer expects a signature, see uapi16_writer_set_signed_part_fn()
+/// and uapi16_writer_begin_signatures(), and no signature object was
+/// written, uapi16_writer_finish() fails with ENOKEY and writes no trailer.
+/// To end such a manifest without a signature object, call
+/// uapi16_writer_finish_unsigned() instead.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has not begun. It is
+///   finished anyway.
+/// - ENOKEY (UAPI16_ERROR_UNSIGNED): The writer expects a signature, and no
+///   signature object was written.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_finish(
@@ -552,11 +651,20 @@ pub(super) unsafe extern "C" fn uapi16_writer_finish(
     reterr_error.returned(finished)
 }
 
-/// Ends the manifest with its trailer and without a signature object, as
-/// uapi16_writer_finish() does, also for a writer for a signer, which says
-/// so this way that it signs nothing. Fails with -EINVAL where a signature
-/// object was written, and changes nothing then. Otherwise the writer is
-/// finished after this, as after uapi16_writer_finish().
+/// uapi16_writer_finish_unsigned() ends the manifest with its trailer and
+/// without a signature object. Unlike uapi16_writer_finish(), it also
+/// succeeds on a writer that expects a signature, for a caller that decides
+/// not to sign. The writer is finished afterwards, as after
+/// uapi16_writer_finish().
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has written a
+///   signature object. In that case, the writer is not changed.
+/// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has not begun. It is
+///   finished anyway.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_writer_finish_unsigned(
@@ -576,8 +684,10 @@ pub(super) unsafe extern "C" fn uapi16_writer_finish_unsigned(
     reterr_error.returned(finished)
 }
 
-/// Frees a writer of records. NULL is fine. Returns NULL. The descriptor of
-/// the caller stays open.
+/// uapi16_writer_free() frees `writer`. `writer` may be NULL. It does not
+/// close the file descriptor of uapi16_writer_open().
+///
+/// Return value: NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_writer_free(writer: *mut uapi16_writer) -> *mut uapi16_writer {
     // SAFETY: by the rules of the caller `writer` is NULL or an object that

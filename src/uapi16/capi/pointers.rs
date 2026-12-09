@@ -38,8 +38,8 @@ impl SignedPartFn {
     /// Unless `callback` is NULL, it takes a piece and `userdata` as
     /// uapi16_signed_part_fn_t says, returns as a function does, and while
     /// it runs uses neither the object this goes to nor anything that
-    /// object owns, nor what the call that runs it holds, as the rules at
-    /// the top of uapi16.h say. `userdata` is what it takes for as long as
+    /// object owns, nor what the call that runs it holds, as the notes of
+    /// uapi16_verifier_ops_t say. `userdata` is what it takes for as long as
     /// it is called, which a reader or a writer that ended no longer does.
     pub(super) unsafe fn new(callback: uapi16_signed_part_fn_t, userdata: *mut c_void) -> SignedPartFn {
         SignedPartFn { callback, userdata }
@@ -165,7 +165,7 @@ impl VerifyFn {
     /// as a function does, and while it runs uses neither the object this
     /// goes to nor anything that object owns, nor what the call that runs
     /// it holds, but for reading the signature object it is given, as the
-    /// rules at the top of uapi16.h say. `userdata` is what it takes for as
+    /// notes of uapi16_verifier_ops_t say. `userdata` is what it takes for as
     /// long as it is called, which a reader that ended no longer does.
     pub(super) unsafe fn new(callback: uapi16_verify_fn_t, userdata: *mut c_void) -> VerifyFn {
         VerifyFn { callback, userdata }

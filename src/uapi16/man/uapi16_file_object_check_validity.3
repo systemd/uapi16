@@ -1,0 +1,195 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_FILE_OBJECT_CHECK_VALIDITY 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_file_object_check_validity, uapi16_file_object_set_valid_since_usec, uapi16_file_object_valid_since_usec, uapi16_file_object_set_valid_until_usec, uapi16_file_object_valid_until_usec, uapi16_file_object_set_validity, uapi16_file_object_validity, uapi16_validity_t \- get, set and check the validity of a file object
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "enum uapi16_validity_t {"
+.B "        UAPI16_VALIDITY_GOOD = 0,"
+.B "        UAPI16_VALIDITY_REVOKED = 1,"
+.B };
+.B "typedef uint64_t uapi16_validity_t;  /* enum in C23 and C++ */"
+.P
+.B "int uapi16_file_object_set_valid_since_usec("
+.BI "        uapi16_file_object *" object ", uint64_t " usec );
+.P
+.B "int uapi16_file_object_valid_since_usec("
+.BI "        const uapi16_file_object *" object ,
+.BI "        uint64_t *" ret_valid_since_usec );
+.P
+.B "int uapi16_file_object_set_valid_until_usec("
+.BI "        uapi16_file_object *" object ", uint64_t " usec );
+.P
+.B "int uapi16_file_object_valid_until_usec("
+.BI "        const uapi16_file_object *" object ,
+.BI "        uint64_t *" ret_valid_until_usec );
+.P
+.BI "int uapi16_file_object_set_validity(uapi16_file_object *" object ,
+.BI "                                    uapi16_validity_t " validity );
+.P
+.BI "int uapi16_file_object_validity(const uapi16_file_object *" object ,
+.BI "                                uapi16_validity_t *" ret_validity );
+.P
+.B "int uapi16_file_object_check_validity("
+.BI "        const uapi16_file_object *" object ", uint64_t " now_usec ,
+.BI "        uapi16_error **" reterr_error );
+.fi
+.SH DESCRIPTION
+These functions get, set and check the validity of a
+.BR uapi16_file_object (3):
+the window of time in which the file may be used, and whether it is
+revoked.
+.SS uapi16_file_object_set_valid_since_usec()
+.BR uapi16_file_object_set_valid_since_usec ()
+sets the start of the window of validity to
+.I usec
+microseconds since the Epoch: the time from which the file may be used.
+0 removes it.
+Any object can have a start, an end and a validity, the root as well, whose
+window of validity applies to the whole manifest.
+What an object inherits from the directories that it is in and from the
+root counts only in
+.BR uapi16_file_object_check_validity ().
+.SS uapi16_file_object_valid_since_usec()
+.BR uapi16_file_object_valid_since_usec ()
+stores the start of the window of validity in
+.IR *ret_valid_since_usec ,
+from the object's own field.
+For an object without the field, the function stores 0.
+To find out whether the object may be used, call
+.BR uapi16_file_object_check_validity ():
+the windows of the directories that the object is in and of the root, and
+their revocations, are in none of the object's own fields.
+.SS uapi16_file_object_set_valid_until_usec()
+.BR uapi16_file_object_set_valid_until_usec ()
+sets the end of the window of validity to
+.I usec
+microseconds since the Epoch: the time from which the file must no longer
+be used.
+.B UAPI16_TIME_NONE
+removes it.
+Unlike for the start, 0 is a valid end.
+.SS uapi16_file_object_valid_until_usec()
+.BR uapi16_file_object_valid_until_usec ()
+stores the end of the window of validity in
+.IR *ret_valid_until_usec ,
+from the object's own field.
+.SS uapi16_file_object_set_validity()
+.BR uapi16_file_object_set_validity ()
+sets the validity of the file to
+.BR UAPI16_VALIDITY_REVOKED ,
+or removes it with
+.BR UAPI16_VALIDITY_GOOD .
+.SS uapi16_file_object_validity()
+.BR uapi16_file_object_validity ()
+stores the validity of the file in
+.IR *ret_validity ,
+from the object's own field.
+For an object without the field, the function stores
+.BR UAPI16_VALIDITY_GOOD .
+.SS uapi16_file_object_check_validity()
+.BR uapi16_file_object_check_validity ()
+checks that the object may be used at the time
+.IR now_usec ,
+in microseconds since the Epoch: the object is not revoked, the time is
+inside its window of validity, and it is inside the windows of the
+directories that the object is in and of the root, none of which is
+revoked.
+The specification says: "If a directory file object is invalidated via
+these two settings, then all file objects within it are invalidated
+implicitly too."
+and "If a directory file object is revoked, then all file objects within it
+are revoked implicitly too."
+A revocation takes precedence over the windows.
+A reader records the inherited windows and revocations in each object that
+it returns.
+An object created with
+.BR uapi16_file_object_new (3)
+inherits none, and neither does one that
+.BR uapi16_file_object_set_name (3)
+moves to another directory.
+.SS uapi16_validity_t
+Whether a file may be used: the validity field of a file object.
+.TP
+.B UAPI16_VALIDITY_GOOD
+The file is not revoked.
+A reader also reads a value that this version of the library does not know
+as
+.BR UAPI16_VALIDITY_GOOD .
+.TP
+.B UAPI16_VALIDITY_REVOKED
+The file is revoked and must no longer be used.
+.SH "RETURN VALUE"
+These functions return 0 on success, or a negative errno value on failure.
+.P
+On failure, the functions that take
+.I reterr_error
+also store an error in
+.IR *reterr_error ,
+unless
+.I reterr_error
+is NULL.
+Its kind is the one given in parentheses after the errno below.
+The caller frees it with
+.BR uapi16_error_free (3).
+.SH ERRORS
+.TP
+.BR ECHILD " (" UAPI16_ERROR_INVALID_ARGUMENT )
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I object
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I reterr_error
+points to a pointer that is not NULL, such as an error that was not freed.
+In that case, the function stores no error.
+.TP
+.BR EKEYEXPIRED " (" UAPI16_ERROR_NOT_YET_VALID )
+.RB ( uapi16_file_object_check_validity ())
+.I now_usec
+is before the start of the window of the object, of a directory that it is
+in, or of the root.
+The message names that directory, or the manifest if it is the root's
+window.
+.TP
+.BR EKEYEXPIRED " (" UAPI16_ERROR_EXPIRED )
+.RB ( uapi16_file_object_check_validity ())
+.I now_usec
+is at or after the end of the window of the object, of a directory that it
+is in, or of the root.
+The message names that directory, or the manifest if it is the root's
+window.
+.TP
+.BR EKEYREVOKED " (" UAPI16_ERROR_REVOKED )
+.RB ( uapi16_file_object_check_validity ())
+The object, a directory that it is in, or the root is revoked.
+The message names that directory, or the manifest if it is the root.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_valid_until_usec ())
+The object has no end of validity.
+.TP
+.B EOPNOTSUPP
+.RB ( uapi16_file_object_set_validity ())
+.I validity
+is a state that this version of the library does not define.
+.SH "SEE ALSO"
+.BR fork (2),
+.BR libuapi16 (3),
+.BR uapi16_error (3),
+.BR uapi16_file_object (3)

@@ -3,11 +3,21 @@
 
 use super::*;
 
-/// Why a call failed. A call that fails stores one where its `reterr_error`
-/// points to, unless `reterr_error` is NULL, and uapi16_error_free() frees it.
-/// `reterr_error` has to point to NULL: a call that finds anything else there,
-/// such as an error that was not freed, fails with -EINVAL before it does
-/// anything, and leaves what is there as it is.
+/// Summary: get the details of a failed call
+///
+/// A uapi16_error describes why a call failed. A function that takes
+/// `reterr_error` stores one in `*reterr_error` when it fails, unless
+/// `reterr_error` is NULL, and uapi16_error_free() frees it.
+/// `*reterr_error` must be NULL. A function that finds anything else there,
+/// such as an error that was not freed, fails with EINVAL before it does
+/// anything else, and leaves `*reterr_error` unchanged.
+///
+/// An error has a kind, see uapi16_error_kind_t, an errno, which the
+/// function returned as a negative value, and a human-readable message.
+/// Depending on the error, it also names a file, a feature, a rule, a field
+/// or a record. The strings and bytes that the functions on this page
+/// return belong to the error and stay valid until it is freed, or are
+/// constants of the library.
 #[derive(Clone, Debug)]
 pub(super) struct uapi16_error {
     pub(super) kind: uapi16_error_kind_t,
@@ -261,7 +271,10 @@ impl From<Error> for uapi16_error {
     }
 }
 
-/// What kind of error this is. 0 for NULL.
+/// uapi16_error_kind() returns the kind of the error, see
+/// uapi16_error_kind_t.
+///
+/// Return value: the kind, or 0 if `error` is NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_error_kind(error: *const uapi16_error) -> ErrorKindNumber {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
@@ -270,8 +283,10 @@ pub(super) unsafe extern "C" fn uapi16_error_kind(error: *const uapi16_error) ->
     error.map_or(0, |error| error.kind as u64)
 }
 
-/// The errno of the error, a positive number as errno has it. The call
-/// that failed returned it negated. 0 for NULL.
+/// uapi16_error_errno() returns the errno of `error`, as a positive number.
+/// The function that failed returned it negated.
+///
+/// Return value: the errno, or 0 if `error` is NULL.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_error_errno(error: *const uapi16_error) -> c_int {
@@ -281,10 +296,13 @@ pub(super) unsafe extern "C" fn uapi16_error_errno(error: *const uapi16_error) -
     error.map_or(0, |error| error.errno)
 }
 
-/// The name of the file the error is about, as the manifest has it, or
-/// NULL if the error is about no file. The root of the tree is the empty
-/// string. For a name a manifest can't hold, it is the name of the
-/// directory the file is in. The string belongs to the error.
+/// uapi16_error_path() returns the name of the file that `error` is about,
+/// as in the manifest. The name of the root is the empty string. For a name
+/// that a manifest cannot hold, it is the name of the directory that the
+/// file is in, see uapi16_error_raw_name().
+///
+/// Return value: the name, or NULL if the error is not about a file, or if
+/// `error` is NULL.
 #[no_mangle]
 unsafe extern "C" fn uapi16_error_path(error: *const uapi16_error) -> *const c_char {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
@@ -294,9 +312,12 @@ unsafe extern "C" fn uapi16_error_path(error: *const uapi16_error) -> *const c_c
     path.map_or(ptr::null(), CStr::as_ptr)
 }
 
-/// For UAPI16_ERROR_HARDLINK_MISMATCH, the other name of the inode, which
-/// the file of uapi16_error_path() was compared with. NULL for any other
-/// error. The string belongs to the error.
+/// uapi16_error_hardlink_path() returns, for an error of the kind
+/// UAPI16_ERROR_HARDLINK_MISMATCH, the other name of the inode, with which
+/// the file of uapi16_error_path() was compared.
+///
+/// Return value: the name, or NULL for an error of another kind, or if
+/// `error` is NULL.
 #[no_mangle]
 unsafe extern "C" fn uapi16_error_hardlink_path(error: *const uapi16_error) -> *const c_char {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
@@ -306,9 +327,12 @@ unsafe extern "C" fn uapi16_error_hardlink_path(error: *const uapi16_error) -> *
     path.map_or(ptr::null(), CStr::as_ptr)
 }
 
-/// The feature the error is about: for UAPI16_ERROR_FEATURE_UNAVAILABLE the
-/// one that can't be read, and for a feature of partitions that feature.
-/// UAPI16_FEATURE_NONE if the error is about no feature.
+/// uapi16_error_feature() returns the feature that `error` is about: for
+/// UAPI16_ERROR_FEATURE_UNAVAILABLE the feature that cannot be read, and
+/// for options that record a partition feature, that feature.
+///
+/// Return value: the feature, or UAPI16_FEATURE_NONE if the error is not
+/// about a feature, or if `error` is NULL.
 #[no_mangle]
 unsafe extern "C" fn uapi16_error_feature(error: *const uapi16_error) -> FeatureNumber {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
@@ -318,11 +342,14 @@ unsafe extern "C" fn uapi16_error_feature(error: *const uapi16_error) -> Feature
     feature.unwrap_or(uapi16_feature_t::UAPI16_FEATURE_NONE) as FeatureNumber
 }
 
-/// For UAPI16_ERROR_UNWRITABLE_NAME, the name of the file as its directory
-/// has it: one component. Its bytes need not be UTF-8, and no NUL ends
-/// them. How many there are is stored in `ret_size`, unless that is NULL.
-/// For any other error this returns NULL and stores 0. The bytes belong to
-/// the error.
+/// uapi16_error_raw_name() returns, for an error of the kind
+/// UAPI16_ERROR_UNWRITABLE_NAME, the name of the file as its directory lists
+/// it: one component. The bytes need not be UTF-8, and are not
+/// null-terminated. The function stores their number in `*ret_size`, unless
+/// `ret_size` is NULL.
+///
+/// Return value: a pointer to the bytes, or NULL for an error of another
+/// kind, or if `error` is NULL. `*ret_size` is 0 in that case.
 #[no_mangle]
 unsafe extern "C" fn uapi16_error_raw_name(error: *const uapi16_error, ret_size: *mut usize) -> *const c_void {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
@@ -337,15 +364,20 @@ unsafe extern "C" fn uapi16_error_raw_name(error: *const uapi16_error, ret_size:
     name.map_or(ptr::null(), |name| name.as_ptr().cast())
 }
 
-/// Which rule of a name the name breaks: for UAPI16_ERROR_UNWRITABLE_NAME
-/// the name of uapi16_error_raw_name(), for UAPI16_ERROR_MANIFEST with
-/// UAPI16_MANIFEST_PROBLEM_INVALID_NAME the name of the record, and with
-/// UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS about the field "file" the file
-/// that a contents object names, and for a name or the path of a file that
-/// a call is given and that is none, that one. UAPI16_NAME_PROBLEM_NOT_UTF8
-/// or UAPI16_NAME_PROBLEM_NONCHARACTER for the name of an extension field
-/// that a setter is given and that is not UTF-8 or holds a noncharacter. 0
-/// for any other error.
+/// uapi16_error_name_problem() returns the naming rule that a name breaks,
+/// for these errors:
+///
+/// - UAPI16_ERROR_UNWRITABLE_NAME, for the name of uapi16_error_raw_name().
+/// - UAPI16_ERROR_MANIFEST with UAPI16_MANIFEST_PROBLEM_INVALID_NAME, for
+///   the name of the record.
+/// - UAPI16_ERROR_MANIFEST with UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS
+///   about the field "file", for the file that a contents object names.
+/// - UAPI16_ERROR_INVALID_ARGUMENT, for a name or a path that a function
+///   was given and refused. For the name of an extension field, the rule is
+///   UAPI16_NAME_PROBLEM_NOT_UTF8 or UAPI16_NAME_PROBLEM_NONCHARACTER.
+///
+/// Return value: the rule, or 0 for any other error, or if `error` is
+/// NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_error_name_problem(error: *const uapi16_error) -> NameProblemNumber {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
@@ -355,12 +387,16 @@ pub(super) unsafe extern "C" fn uapi16_error_name_problem(error: *const uapi16_e
     problem.map_or(0, |problem| problem as u64)
 }
 
-/// For UAPI16_ERROR_MANIFEST and UAPI16_ERROR_TOO_LARGE, the rule of the
-/// specification that a manifest or a file object breaks, and for
-/// UAPI16_ERROR_INVALID_ARGUMENT the rule that the value of an extension
-/// field breaks, which a setter refused, see
-/// uapi16_file_object_add_extension(). uapi16_manifest_problem_name() names
-/// it. 0 for any other error and for NULL.
+/// uapi16_error_manifest_problem() returns the rule of the specification
+/// that a manifest or a file object breaks, for an error of the kind
+/// UAPI16_ERROR_MANIFEST or UAPI16_ERROR_TOO_LARGE. For
+/// UAPI16_ERROR_INVALID_ARGUMENT, it returns the rule that the value of an
+/// extension field breaks, which a setter refused, see
+/// uapi16_file_object_add_extension(). uapi16_manifest_problem_name()
+/// returns the name of the rule.
+///
+/// Return value: the rule, or 0 for any other error, or if `error` is
+/// NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_error_manifest_problem(error: *const uapi16_error) -> ManifestProblemNumber {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
@@ -372,9 +408,11 @@ pub(super) unsafe extern "C" fn uapi16_error_manifest_problem(error: *const uapi
     })
 }
 
-/// The field the error is about, as the specification spells it, such as
-/// "mode" or "inodeToken". NULL if the error is about no field. The string
-/// is a constant of the library.
+/// uapi16_error_field() returns the name of the field that `error` is
+/// about, as the specification spells it, such as "mode" or "inodeToken".
+///
+/// Return value: the name, or NULL if the error is not about a field, or if
+/// `error` is NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_error_field(error: *const uapi16_error) -> *const c_char {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
@@ -384,15 +422,23 @@ pub(super) unsafe extern "C" fn uapi16_error_field(error: *const uapi16_error) -
     field.map_or(ptr::null(), CStr::as_ptr)
 }
 
-/// Stores in `ret_record_number` the number of the record the error is about,
-/// counting from 0, which is the record of the root. For a reader that is the
-/// record that failed. For a writer of records it is the number the record it
-/// refused would have had, and so it is for a manifest writer, which writes
-/// its records when it finishes: for a signature object that
-/// uapi16_manifest_writer_add_signature() refuses, and for an object that a
-/// finish refuses where it writes it. -ENODATA if the error is about no
-/// record, as those of uapi16_manifest_writer_add_object() and of the walk
-/// are.
+/// uapi16_error_record_number() stores in `*ret_record_number` the number
+/// of the record that `error` is about, counting from 0 for the record of
+/// the root. For a reader, it is the record that failed. For a
+/// uapi16_writer, it is the number that the refused record would have had.
+/// The same holds for a manifest writer, which writes its records when it
+/// finishes: for a signature object that
+/// uapi16_manifest_writer_add_signature() refuses, and for a file object
+/// that one of the finish functions refuses when it writes it.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `error` or `ret_record_number` is NULL.
+/// - ENODATA: The error is not about a record, such as an error of
+///   uapi16_manifest_writer_add_object() or of
+///   uapi16_manifest_writer_add_tree().
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_error_record_number(
@@ -409,16 +455,17 @@ pub(super) unsafe extern "C" fn uapi16_error_record_number(
     }
 }
 
-/// What the error says, for a person to read. An error of the builder says
-/// what Display says of it in Rust. One about a record of a manifest names
-/// it first, as uapi16_error_record_number() has it, with the name of the
-/// file where it has one, escaped as a Rust string is, as "manifest record
-/// 5 (EFI/BOOT): ...", and the root as "manifest record 0: ...". An error
-/// that the C API makes itself says what is wrong with the call: an
-/// argument it does not take, a name that is none and why, a negative
-/// descriptor, an object of the parent process, or an object that takes
-/// nothing more. Every error says something, so this is never NULL but for
-/// NULL. The string belongs to the error.
+/// uapi16_error_message() returns the human-readable message of `error`. An
+/// error about a record of a manifest names the record first, as
+/// uapi16_error_record_number() returns it, and the name of the file if it
+/// has one, with control characters escaped, such as \n and \u{1b}:
+/// "manifest record 5 (EFI/BOOT): ...", and "manifest record 0: ..." for
+/// the root. An error that the C API itself creates states what is wrong
+/// with the call: an argument that it does not accept, a name that it
+/// refuses and why, a negative file descriptor, an object of the parent
+/// process, or an object that accepts no further calls.
+///
+/// Return value: the message, which is NULL only if `error` is NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_error_message(error: *const uapi16_error) -> *const c_char {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was
@@ -427,7 +474,9 @@ pub(super) unsafe extern "C" fn uapi16_error_message(error: *const uapi16_error)
     error.map_or(ptr::null(), |error| error.message.as_ptr())
 }
 
-/// Frees an error. NULL is fine. Returns NULL.
+/// uapi16_error_free() frees `error`. `error` may be NULL.
+///
+/// Return value: NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_error_free(error: *mut uapi16_error) -> *mut uapi16_error {
     // SAFETY: by the rules of the caller `error` is NULL or an error that was

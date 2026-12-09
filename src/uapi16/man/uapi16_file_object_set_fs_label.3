@@ -1,0 +1,153 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_FILE_OBJECT_SET_FS_LABEL 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_file_object_set_fs_label, uapi16_file_object_fs_label, uapi16_file_object_set_fs_uuid, uapi16_file_object_fs_uuid, uapi16_file_object_set_fat_serial, uapi16_file_object_fat_serial, uapi16_fat_serial_from_uuid, uapi16_uuid_t \- get and set the label, UUID and volume serial number of the root's file system
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef union {"
+.BI "        uint8_t " bytes [UAPI16_UUID_SIZE];
+.BI "        uint64_t " qwords [UAPI16_UUID_QWORDS];
+.B "} uapi16_uuid_t;"
+.P
+.B "#define UAPI16_UUID_SIZE 16"
+.B "#define UAPI16_UUID_QWORDS 2"
+.P
+.BI "int uapi16_file_object_set_fs_label(uapi16_file_object *" object ,
+.BI "                                    const char *" label );
+.P
+.BI "int uapi16_file_object_fs_label(const uapi16_file_object *" object ,
+.BI "                                const char **" ret_fs_label );
+.P
+.BI "int uapi16_file_object_set_fs_uuid(uapi16_file_object *" object ,
+.BI "                                   const uapi16_uuid_t *" uuid );
+.P
+.BI "int uapi16_file_object_fs_uuid(const uapi16_file_object *" object ,
+.BI "                               uapi16_uuid_t *" ret_fs_uuid );
+.P
+.BI "int uapi16_file_object_set_fat_serial(uapi16_file_object *" object ,
+.BI "                                      const uint32_t *" serial );
+.P
+.BI "int uapi16_file_object_fat_serial(const uapi16_file_object *" object ,
+.BI "                                  uint32_t *" ret_fat_serial );
+.P
+.BI "int uapi16_fat_serial_from_uuid(const uapi16_uuid_t *" uuid ,
+.BI "                                uint32_t *" ret_fat_serial );
+.fi
+.SH DESCRIPTION
+These functions get and set the label, the UUID and the volume serial
+number of the file system of the root, the
+.BR uapi16_file_object (3)
+with the empty name.
+.SS uapi16_file_object_set_fs_label()
+.BR uapi16_file_object_set_fs_label ()
+sets the label of the file system to
+.IR label .
+If
+.I label
+is NULL, it removes the label.
+Only the root has a label.
+.SS uapi16_file_object_fs_label()
+.BR uapi16_file_object_fs_label ()
+stores the label of the file system in
+.IR *ret_fs_label .
+.SS uapi16_file_object_set_fs_uuid()
+.BR uapi16_file_object_set_fs_uuid ()
+sets the UUID of the file system to the UUID at
+.IR uuid .
+If
+.I uuid
+is NULL, it removes the UUID.
+Only the root has one.
+.SS uapi16_file_object_fs_uuid()
+.BR uapi16_file_object_fs_uuid ()
+stores the UUID of the file system in
+.IR *ret_fs_uuid .
+.SS uapi16_file_object_set_fat_serial()
+.BR uapi16_file_object_set_fat_serial ()
+sets the volume serial number of a FAT or exFAT file system to the number
+at
+.IR serial .
+If
+.I serial
+is NULL, it removes the number.
+Only the root has one.
+.SS uapi16_file_object_fat_serial()
+.BR uapi16_file_object_fat_serial ()
+stores the volume serial number of a FAT or exFAT file system in
+.IR *ret_fat_serial .
+.SS uapi16_fat_serial_from_uuid()
+.BR uapi16_fat_serial_from_uuid ()
+stores in
+.I *ret_fat_serial
+the volume serial number that the specification derives from the file
+system UUID at
+.IR uuid :
+its first four bytes, read as a big-endian number.
+A consumer that creates a FAT or exFAT file system uses this number when
+the root has a UUID but no volume serial number.
+.SS uapi16_uuid_t
+.I uapi16_uuid_t
+holds a UUID, such as a file system UUID or a partition UUID.
+The bytes are in the order of the UUID's string form.
+.SS Constants
+.TP
+.B UAPI16_UUID_SIZE
+The size of a UUID in bytes, the length of the array
+.I bytes
+of
+.IR uapi16_uuid_t .
+.TP
+.B UAPI16_UUID_QWORDS
+The number of 64-bit words of a UUID, the length of the array
+.I qwords
+of
+.IR uapi16_uuid_t .
+.SH "RETURN VALUE"
+These functions return 0 on success, or a negative errno value on failure.
+.SH ERRORS
+.TP
+.B ECHILD
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.B EINVAL
+.I object
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_fs_label ())
+.I label
+is not UTF\-8.
+.TP
+.B EINVAL
+.RB ( uapi16_fat_serial_from_uuid ())
+.I uuid
+is NULL.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_fs_label ())
+The object has no label.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_fs_uuid ())
+The object has no file system UUID.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_fat_serial ())
+The object has no volume serial number.
+.SH "SEE ALSO"
+.BR fork (2),
+.BR libuapi16 (3),
+.BR uapi16_file_object (3)

@@ -1,0 +1,266 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_FILE_OBJECT_SET_GPT_LABEL 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_file_object_set_gpt_label, uapi16_file_object_gpt_label, uapi16_file_object_set_gpt_uuid, uapi16_file_object_gpt_uuid, uapi16_file_object_set_gpt_type_uuid, uapi16_file_object_gpt_type_uuid, uapi16_file_object_set_gpt_flags, uapi16_file_object_gpt_flags, uapi16_file_object_set_gpt_named_flags, uapi16_file_object_gpt_named_flags, uapi16_file_object_set_gpt_disk_uuid, uapi16_file_object_gpt_disk_uuid, uapi16_gpt_flag_t, uapi16_gpt_flags_t \- get and set the GPT partition fields of a file object
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "enum uapi16_gpt_flag_t {"
+.B "        UAPI16_GPT_FLAG_GROW_FILE_SYSTEM = (1ull << 59),"
+.B "        UAPI16_GPT_FLAG_READ_ONLY = (1ull << 60),"
+.B "        UAPI16_GPT_FLAG_NO_AUTO = (1ull << 63),"
+.B };
+.B "typedef uint64_t uapi16_gpt_flag_t;  /* enum in C23 and C++ */"
+.P
+.B "typedef uint64_t uapi16_gpt_flags_t;"
+.P
+.B "#define UAPI16_GPT_LABEL_MAX 36"
+.P
+.BI "int uapi16_file_object_set_gpt_label(uapi16_file_object *" object ,
+.BI "                                     const char *" label );
+.P
+.BI "int uapi16_file_object_gpt_label(const uapi16_file_object *" object ,
+.BI "                                 const char **" ret_gpt_label );
+.P
+.BI "int uapi16_file_object_set_gpt_uuid(uapi16_file_object *" object ,
+.BI "                                    const uapi16_uuid_t *" uuid );
+.P
+.BI "int uapi16_file_object_gpt_uuid(const uapi16_file_object *" object ,
+.BI "                                uapi16_uuid_t *" ret_gpt_uuid );
+.P
+.BI "int uapi16_file_object_set_gpt_type_uuid(uapi16_file_object *" object ,
+.BI "        const uapi16_uuid_t *" type_uuid );
+.P
+.BI "int uapi16_file_object_gpt_type_uuid(const uapi16_file_object *" object ,
+.BI "        uapi16_uuid_t *" ret_gpt_type_uuid );
+.P
+.BI "int uapi16_file_object_set_gpt_flags(uapi16_file_object *" object ,
+.BI "                                     const uapi16_gpt_flags_t *" flags );
+.P
+.BI "int uapi16_file_object_gpt_flags(const uapi16_file_object *" object ,
+.BI "                                 uapi16_gpt_flags_t *" ret_gpt_flags );
+.P
+.BI "int uapi16_file_object_set_gpt_named_flags(uapi16_file_object *" object ,
+.BI "                                           uapi16_flags_t " flags );
+.P
+.B "int uapi16_file_object_gpt_named_flags("
+.BI "        const uapi16_file_object *" object ,
+.BI "        uapi16_flags_t *" ret_gpt_named_flags );
+.P
+.BI "int uapi16_file_object_set_gpt_disk_uuid(uapi16_file_object *" object ,
+.BI "                                         const uapi16_uuid_t *" uuid );
+.P
+.BI "int uapi16_file_object_gpt_disk_uuid(const uapi16_file_object *" object ,
+.BI "        uapi16_uuid_t *" ret_gpt_disk_uuid );
+.fi
+.SH DESCRIPTION
+These functions get and set the fields of a
+.BR uapi16_file_object (3)
+that describe a GPT partition: its label, UUID, type UUID and attribute
+flags, and the disk UUID of the partition table.
+.SS uapi16_file_object_set_gpt_label()
+.BR uapi16_file_object_set_gpt_label ()
+sets the label of the partition to
+.IR label .
+If
+.I label
+is NULL, it removes the label.
+The empty string is a label, which a writer writes as "gptLabel":"", and
+differs from no label: a consumer that creates a partition without a label
+should label it with the name of the file object, as the specification
+says.
+Only a regular file has a label.
+A writer refuses a label of more than
+.B UAPI16_GPT_LABEL_MAX
+UTF\-16 code units, or with a control character.
+.SS uapi16_file_object_gpt_label()
+.BR uapi16_file_object_gpt_label ()
+stores the label of the partition in
+.IR *ret_gpt_label .
+.SS uapi16_file_object_set_gpt_uuid()
+.BR uapi16_file_object_set_gpt_uuid ()
+sets the UUID of the partition to the UUID at
+.IR uuid .
+If
+.I uuid
+is NULL, it removes the UUID.
+Only a regular file has one.
+.SS uapi16_file_object_gpt_uuid()
+.BR uapi16_file_object_gpt_uuid ()
+stores the UUID of the partition in
+.IR *ret_gpt_uuid .
+.SS uapi16_file_object_set_gpt_type_uuid()
+.BR uapi16_file_object_set_gpt_type_uuid ()
+sets the type UUID of the partition to the UUID at
+.IR type_uuid .
+If
+.I type_uuid
+is NULL, it removes the type UUID.
+Only a regular file has one.
+.SS uapi16_file_object_gpt_type_uuid()
+.BR uapi16_file_object_gpt_type_uuid ()
+stores the type UUID of the partition in
+.IR *ret_gpt_type_uuid .
+.SS uapi16_file_object_set_gpt_flags()
+.BR uapi16_file_object_set_gpt_flags ()
+sets the attribute flags of the partition to the flags at
+.IR flags :
+the whole 64-bit attribute field.
+If
+.I flags
+is NULL, it removes the flags.
+Only a regular file has them.
+A writer checks that they agree with the flags that
+.BR uapi16_file_object_set_gpt_named_flags ()
+and
+.BR uapi16_file_object_set_read_only (3)
+set, each of which counts as cleared if it is missing and the manifest
+records its feature.
+.SS uapi16_file_object_gpt_flags()
+.BR uapi16_file_object_gpt_flags ()
+stores the attribute flags of the partition in
+.IR *ret_gpt_flags .
+.SS uapi16_file_object_set_gpt_named_flags()
+.BR uapi16_file_object_set_gpt_named_flags ()
+sets the "no auto" and "grow file system" flags of the partition, as their
+bits
+.B UAPI16_GPT_FLAG_NO_AUTO
+and
+.BR UAPI16_GPT_FLAG_GROW_FILE_SYSTEM .
+The bits in
+.I flags.stated
+are the flags that the object states, and the bits in
+.I flags.set
+are those of them that are set.
+The function removes the flags that are not in
+.IR flags.stated ,
+and ignores the bits of
+.I flags.set
+that are not in
+.IR flags.stated ,
+so
+.I flags.set
+can be the whole attribute field.
+Every flag in
+.I flags.stated
+counts as stated, including one that a reader filled in and that the caller
+passes back.
+So the caller sets in
+.I flags.stated
+only the flags that it means to state.
+Only a regular file has these flags.
+.SS uapi16_file_object_gpt_named_flags()
+.BR uapi16_file_object_gpt_named_flags ()
+stores in
+.I *ret_gpt_named_flags
+which of the "no auto" and "grow file system" flags the object states, and
+those of them that are set, as their bits.
+For an object that states neither, the function stores 0 in both.
+.SS uapi16_file_object_set_gpt_disk_uuid()
+.BR uapi16_file_object_set_gpt_disk_uuid ()
+sets the disk UUID to the UUID at
+.IR uuid .
+This is the disk UUID of the GPT partition table whose partitions the file
+objects describe.
+If
+.I uuid
+is NULL, the function removes the disk UUID.
+Only the root has one.
+.SS uapi16_file_object_gpt_disk_uuid()
+.BR uapi16_file_object_gpt_disk_uuid ()
+stores the disk UUID of the GPT partition table in
+.IR *ret_gpt_disk_uuid .
+.SS uapi16_gpt_flag_t
+The flags of
+.I uapi16_gpt_flags_t
+that a file object also holds as separate fields, as the Discoverable
+Partitions Specification defines them for its partition types.
+.TP
+.B UAPI16_GPT_FLAG_GROW_FILE_SYSTEM
+The "grow file system" flag, see
+.BR uapi16_file_object_set_gpt_named_flags ().
+.TP
+.B UAPI16_GPT_FLAG_READ_ONLY
+The "read-only" flag, see
+.BR uapi16_file_object_set_read_only (3).
+.TP
+.B UAPI16_GPT_FLAG_NO_AUTO
+The "no auto" flag, see
+.BR uapi16_file_object_set_gpt_named_flags ().
+.SS uapi16_gpt_flags_t
+.I uapi16_gpt_flags_t
+holds the attribute field of a GPT partition entry.
+UEFI defines bits 0 to 2, bits 3 to 47 are reserved, and the partition type
+defines bits 48 to 63.
+.I uapi16_gpt_flag_t
+names the three of these that a file object also holds as separate fields.
+.SS Constants
+.TP
+.B UAPI16_GPT_LABEL_MAX
+The maximum length of a partition label, in UTF\-16 code units.
+.SH "RETURN VALUE"
+These functions return 0 on success, or a negative errno value on failure.
+.SH ERRORS
+.TP
+.B ECHILD
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.B EINVAL
+.I object
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_gpt_label ())
+.I label
+is not UTF\-8.
+.TP
+.B EINVAL
+.RB ( uapi16_file_object_set_gpt_named_flags ())
+.I flags.stated
+has
+.BR UAPI16_GPT_FLAG_READ_ONLY ,
+which
+.BR uapi16_file_object_set_read_only (3)
+sets.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_gpt_label ())
+The object has no partition label.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_gpt_uuid ())
+The object has no partition UUID.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_gpt_type_uuid ())
+The object has no partition type UUID.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_gpt_flags ())
+The object has no partition attribute flags.
+.TP
+.B ENODATA
+.RB ( uapi16_file_object_gpt_disk_uuid ())
+The object has no disk UUID.
+.TP
+.B EOPNOTSUPP
+.RB ( uapi16_file_object_set_gpt_named_flags ())
+.I flags.stated
+has a bit set that is none of the flags above.
+.SH "SEE ALSO"
+.BR fork (2),
+.BR libuapi16 (3),
+.BR uapi16_file_object (3),
+.BR uapi16_file_object_set_read_only (3)

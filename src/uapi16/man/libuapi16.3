@@ -1,0 +1,420 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH LIBUAPI16 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+libuapi16 \- UAPI.16 file manifest library
+.SH LIBRARY
+UAPI.16 file manifest library
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "#define UAPI16_MANIFEST_MEDIA_TYPE \(dqapplication/vnd.uapi.16.manifest\(dq"
+.B "#define UAPI16_SIGNATURE_MEDIA_TYPE \(dqapplication/vnd.uapi.16.signature\(dq"
+.B "#define UAPI16_TRAILER_MEDIA_TYPE \(dqapplication/vnd.uapi.16.trailer\(dq"
+.B "#define UAPI16_FILE_NAME \(dqUapi16Manifest\(dq"
+.B "#define UAPI16_FILE_NAME_SUFFIX \(dq.Uapi16Manifest\(dq"
+.B "#define UAPI16_RECORD_SIZE_MAX ((4 * 1024) * 1024)"
+.B "#define UAPI16_RECORD_SEPARATOR 30"
+.P
+.BR pkg\-config " \-\-cflags \-\-libs uapi16"
+.fi
+.SH DESCRIPTION
+libuapi16 creates, reads and writes UAPI.16 file manifests.
+A manifest lists the files of a directory tree with their metadata and the
+hashes of their data, and can carry signatures.
+The format is specified at
+.UR https://uapi-group.org/specifications/specs/file_manifest/
+.UE .
+.P
+To read a manifest, start with
+.BR uapi16_reader (3)
+and its example.
+To create the manifest of a directory tree, see
+.BR uapi16_manifest_options (3)
+and
+.BR uapi16_manifest_writer (3).
+To write a manifest from file objects that are already in manifest order,
+see
+.BR uapi16_writer (3).
+The pages below describe the objects of the library and their functions.
+This page describes the rules that apply to all of them.
+.SS Pages
+.TP
+.BR uapi16_manifest_options (3)
+create and set the options of a manifest writer
+.TP
+.BR uapi16_manifest_writer (3)
+write the manifest of a tree of files
+.TP
+.BR uapi16_manifest_report (3)
+get the counts of a written manifest
+.TP
+.BR uapi16_reader (3)
+read a manifest record by record
+.TP
+.BR uapi16_writer (3)
+write a manifest record by record
+.TP
+.BR uapi16_verifier_ops_t (3)
+callbacks of a signature verifier
+.TP
+.BR uapi16_signature_object (3)
+create, get and set signature objects
+.TP
+.BR uapi16_file_object (3)
+create file objects and get and set their common fields
+.TP
+.BR uapi16_file_object_set_read_only (3)
+get and set the read-only state, inode flags and DOS attributes of a file object
+.TP
+.BR uapi16_file_object_set_user_xattrs (3)
+get and set the extended attributes of a file object
+.TP
+.BR uapi16_file_object_set_extensions (3)
+get and set the extension fields of a file object
+.TP
+.BR uapi16_file_object_set_contents (3)
+get and set the contents objects of a file object
+.TP
+.BR uapi16_file_object_next_source (3)
+list the sources of the data of a file object
+.TP
+.BR uapi16_file_object_set_fs_label (3)
+get and set the label, UUID and volume serial number of the root's file system
+.TP
+.BR uapi16_file_object_set_gpt_label (3)
+get and set the GPT partition fields of a file object
+.TP
+.BR uapi16_file_object_set_features (3)
+get and set the features and the order of a manifest's root
+.TP
+.BR uapi16_file_object_check_validity (3)
+get, set and check the validity of a file object
+.TP
+.BR uapi16_contents_object (3)
+create, get and set contents objects
+.TP
+.BR uapi16_sha256_context (3)
+compute SHA-256 hashes
+.TP
+.BR uapi16_error (3)
+get the details of a failed call
+.TP
+.BR uapi16_feature_name (3)
+convert features to and from their names
+.TP
+.BR uapi16_name_compare (3)
+compare names in code point order
+.SS Objects
+On success, a function that creates an object stores it where its
+.I ret_
+argument points, such as
+.IR *ret_reader .
+On failure, it leaves that location unchanged.
+.BR uapi16_reader_next (3)
+and
+.BR uapi16_reader_next_signature (3)
+instead fill an object that the caller owns, and the caller keeps it
+whatever they return.
+.P
+Each object has a free function, such as
+.BR uapi16_reader_free (3),
+which accepts NULL and returns NULL.
+For variables declared with
+.IR __attribute__((cleanup)) ,
+uapi16.h also defines a helper for each object, such as
+.BR uapi16_reader_freep (3).
+It takes the address of the variable, and unless the variable is NULL,
+frees the object and sets the variable to NULL.
+If a program defines
+.B UAPI16_NO_FREEP
+before it includes uapi16.h, the header does not define these helpers.
+A program that loads the library with
+.BR dlopen (3)
+can use this to define its own functions with these names.
+.P
+.BR uapi16_reader_root (3)
+and
+.BR uapi16_file_object_contents_object (3)
+return an object that belongs to another object.
+The caller may read it with the getters of its type, but must not change or
+free it, or pass it to
+.BR uapi16_file_object_set_contents (3)
+or
+.BR uapi16_file_object_add_contents_object (3),
+which take ownership.
+.P
+.BR uapi16_reader_open (3),
+.BR uapi16_writer_open (3),
+.BR uapi16_manifest_writer_open (3)
+and
+.BR uapi16_manifest_writer_create_at (3)
+use the file descriptor that they are given until the object is freed, and
+never close it.
+The caller must keep it open until then.
+A reader created by
+.BR uapi16_reader_open_memory (3)
+uses the caller's buffer in the same way, and the caller must keep the
+buffer valid and unchanged until then.
+The objects that a reader returns hold their own copies of the data.
+Any other function uses a file descriptor only during the call, and a
+function that fails to create its object does not keep the file descriptor
+or the buffer.
+.P
+An object must be used by only one thread at a time, and the library takes
+no locks.
+Several threads can read a report, an error, or a file object and its
+contents objects at the same time, as long as no thread changes them.
+.SS "Strings and bytes"
+The strings that a function takes are null-terminated UTF\-8, and the
+function reads them only during the call.
+The
+.I name
+argument of
+.BR uapi16_manifest_writer_create_at (3)
+is a path and need not be UTF\-8.
+Byte buffers and arrays are passed as a pointer and a size or a count, and
+the function copies them during the call, except the buffer of
+.BR uapi16_reader_open_memory (3).
+If the size or the count is 0, the function does not access the buffer.
+.P
+The strings and bytes that a function returns belong to the object that
+they come from.
+They stay valid until the object is freed, until a function sets or removes
+their field, or until a reader fills the object again.
+An empty field is returned as a non-NULL pointer with a size of 0.
+.P
+The strings of a manifest are returned unchanged, and can contain control
+characters, which a terminal interprets.
+A name can contain the C1 control characters, U+0080 to U+009F.
+Any other string, such as the mechanism of a signature object, can contain
+any control character except the null byte.
+A caller must escape them before it prints them.
+.BR uapi16_error_message (3)
+returns them escaped, and a writer writes DEL and the C0 and C1 control
+characters as JSON escapes.
+.SS "Getters and setters"
+A getter fails with
+.B ENODATA
+if the object does not have the field, and stores nothing, unless its
+description says what it stores instead.
+A setter removes its field if it is given NULL, or the constant of its type
+whose name ends in
+.I _NONE
+or
+.IR _UNSTATED ,
+such as
+.BR UAPI16_SIZE_NONE ,
+unless its description says otherwise.
+No field holds such a value, so a value that a getter stores can be passed
+back to the setter unchanged.
+Some fields cannot be removed: the name and the type of a file object and
+the mechanism of a signature object.
+A NULL list of features sets an empty list.
+.P
+A setter of a field of a file, contents or signature object, or of options,
+fails only with
+.B EINVAL
+for an argument that it does not accept, EOPNOTSUPP for a value that only a
+later version of the library defines, or
+.B ECHILD
+in the child of a
+.BR fork (2).
+Calling a setter again with the same arguments has no further effect and
+returns the same result.
+The exceptions are
+.BR uapi16_file_object_set_contents (3)
+and
+.BR uapi16_file_object_add_contents_object (3),
+which take ownership of the contents objects, and the functions that set a
+callback or a verifier, which fail with
+.B EINVAL
+when one is already set.
+.SS Versions
+Before C23, each enum type is a typedef of uint64_t, except
+.IR uapi16_feature_t ,
+a uint32_t, and
+.IR uapi16_name_order_t ,
+an int64_t.
+In C23 and C++, they are enums with these underlying types.
+A later version of the library only adds values, so a switch over an enum
+needs a default case.
+A set of flags has a type of its own, such as
+.IR uapi16_add_flags_t .
+.P
+A function that is given a value that this version of the library does not
+define, but that a later version can define, fails with EOPNOTSUPP: a
+feature, an order, a validity state, a flag or a bit.
+So a program that was built with a later uapi16.h can tell a library that
+is too old from a call that is wrong.
+A value that no version accepts fails with
+.BR EINVAL .
+.P
+.IR uapi16_source_t ,
+which the library fills, and
+.IR uapi16_verifier_ops_t ,
+which it reads, do not contain their size.
+Instead, the caller passes the size of its struct to the function, as for
+.BR clone3 (2)
+and
+.BR openat2 (2).
+A function that fills such a struct fills the fields that fit and clears
+the rest.
+A function that reads such a struct treats the fields that a smaller struct
+lacks as NULL, and fails with
+.B E2BIG
+if a larger struct sets a field that this version of the library does not
+know.
+.SS Constants
+.TP
+.B UAPI16_MANIFEST_MEDIA_TYPE
+The media type of a manifest, which the root of the manifest carries.
+.TP
+.B UAPI16_SIGNATURE_MEDIA_TYPE
+The media type of a signature object.
+.TP
+.B UAPI16_TRAILER_MEDIA_TYPE
+The media type of the trailer object.
+.TP
+.B UAPI16_FILE_NAME
+The name of a manifest that is stored in the directory tree that it
+describes.
+.TP
+.B UAPI16_FILE_NAME_SUFFIX
+The suffix of the name of a manifest that is stored next to what it
+describes.
+.TP
+.B UAPI16_RECORD_SIZE_MAX
+The maximum size of a record that a reader reads and a writer writes,
+4\~MiB, counted from its record separator up to the next one.
+No piece of the signed part that a callback receives is larger, see
+.BR uapi16_reader_set_signed_part_fn (3).
+.TP
+.B UAPI16_RECORD_SEPARATOR
+The byte that every record starts with, 0x1E, the ASCII record separator.
+.SH "RETURN VALUE"
+A function that can fail returns 0 on success, or a negative errno value on
+failure, unless its description says otherwise, as for
+.BR uapi16_reader_next (3)
+and
+.BR uapi16_file_object_next_source (3).
+A function that takes
+.I reterr_error
+also stores an error in
+.I *reterr_error
+on failure, unless
+.I reterr_error
+is NULL, and does not write to it on success.
+The caller frees the error with
+.BR uapi16_error_free (3).
+.BR uapi16_reader_next (3)
+and
+.BR uapi16_reader_next_signature (3)
+store no error when they fail with
+.BR \-EAGAIN .
+.SH ERRORS
+The page of each function lists its errors.
+The following errors are common to many functions.
+A call that is not valid fails with
+.BR EINVAL ,
+even in the child of a
+.BR fork (2)
+and on an object that has ended.
+.TP
+.BR E2BIG " (" UAPI16_ERROR_INVALID_ARGUMENT )
+A struct from a later uapi16.h sets a field that this version of the
+library does not know.
+.TP
+.BR EBADF " (" UAPI16_ERROR_INVALID_ARGUMENT )
+A file descriptor is negative.
+This includes
+.BR AT_FDCWD .
+.TP
+.BR ECHILD " (" UAPI16_ERROR_INVALID_ARGUMENT )
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+An object, a string or a pointer to store a result in is NULL,
+.I *reterr_error
+is not NULL, a flag, a bit or a number is not valid for the function, or
+the size of a struct is smaller than that of its first version.
+.TP
+.B ENODATA
+A getter was asked for a field that the object does not have.
+.TP
+.BR EOPNOTSUPP " (" UAPI16_ERROR_INVALID_ARGUMENT )
+A value is one that this version of the library does not define, but a
+later version can.
+.TP
+.BR ESTALE " (" UAPI16_ERROR_ENDED )
+The object is finished, or an earlier call failed and ended it.
+.SH NOTES
+The library starts no thread that runs after a call returns, so a caller
+can call
+.BR fork (2)
+between calls.
+In the child, a function that takes an object of the parent fails with
+.BR ECHILD ,
+except the functions that read a report or an error, and those that cannot
+fail.
+.P
+The library installs no signal handlers and changes no signal mask.
+It restarts a system call that a signal interrupts.
+.B SIGPIPE
+behaves as it does for
+.BR write (2).
+If an allocation fails, or the library detects an internal error, the
+process aborts.
+.P
+The library does not create or verify signatures itself.
+.BR uapi16_reader (3),
+.BR uapi16_writer (3)
+and
+.BR uapi16_manifest_writer (3)
+leave that to a verifier that the caller sets, see
+.BR uapi16_verifier_ops_t (3),
+which also describes what a callback may do while it runs.
+.P
+uapi16.h marks the functions whose result a caller must check with the
+macro
+.BR UAPI16_NODISCARD .
+It expands to [[nodiscard]] in C23 and C++17, to
+.I __attribute__((warn_unused_result))
+with clang before them, and to nothing otherwise.
+.SH "SEE ALSO"
+.BR fsmanifest (1),
+.BR pkg-config (1),
+.BR clone3 (2),
+.BR fork (2),
+.BR openat2 (2),
+.BR write (2),
+.BR dlopen (3),
+.BR uapi16_contents_object (3),
+.BR uapi16_error (3),
+.BR uapi16_feature_name (3),
+.BR uapi16_file_object (3),
+.BR uapi16_file_object_check_validity (3),
+.BR uapi16_file_object_next_source (3),
+.BR uapi16_file_object_set_contents (3),
+.BR uapi16_file_object_set_extensions (3),
+.BR uapi16_file_object_set_features (3),
+.BR uapi16_file_object_set_fs_label (3),
+.BR uapi16_file_object_set_gpt_label (3),
+.BR uapi16_file_object_set_read_only (3),
+.BR uapi16_file_object_set_user_xattrs (3),
+.BR uapi16_manifest_options (3),
+.BR uapi16_manifest_report (3),
+.BR uapi16_manifest_writer (3),
+.BR uapi16_name_compare (3),
+.BR uapi16_reader (3),
+.BR uapi16_sha256_context (3),
+.BR uapi16_signature_object (3),
+.BR uapi16_verifier_ops_t (3),
+.BR uapi16_writer (3)
