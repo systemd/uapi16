@@ -5,22 +5,22 @@
 
 use super::*;
 
-/// A feature of a manifest: what its file objects record. The features
-/// are those of the specification, which spells them in lower case with
-/// dashes: UAPI16_FEATURE_USER_XATTR is user-xattr. A feature is a number.
-/// Later versions add features after the last one, with the next numbers,
-/// and never renumber one: a number keeps its feature. A call takes one
-/// feature, or a list of them, and says whether an object has one.
+/// uapi16_feature_t names a feature of a manifest: a kind of information
+/// that its file objects record. The features are those of the
+/// specification, which spells them in lowercase with hyphens:
+/// UAPI16_FEATURE_USER_XATTR is user-xattr, see uapi16_feature_name(). A
+/// later version of the library adds features after the last one, with the
+/// next numbers, and never renumbers one.
 ///
-/// The features of partitions, UAPI16_FEATURE_GPT_LABEL to
-/// UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM, don't apply to a tree of
-/// files. No manifest writer is made for options that have one of them. The
-/// writer of records takes them.
+/// The partition features, UAPI16_FEATURE_GPT_LABEL to
+/// UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM, do not apply to a tree of
+/// files. A manifest writer refuses options that record one of them, but a
+/// uapi16_writer accepts them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub(super) enum uapi16_feature_t {
     /// No feature. uapi16_feature_from_name() returns it for a name that no
-    /// feature of this library has.
+    /// feature of this version of the library has.
     UAPI16_FEATURE_NONE = 0,
     /// The access mode.
     UAPI16_FEATURE_MODE = 1,
@@ -28,11 +28,11 @@ pub(super) enum uapi16_feature_t {
     UAPI16_FEATURE_UID = 2,
     /// The group ID of the owner.
     UAPI16_FEATURE_GID = 3,
-    /// The name of the owning user, as the user database of the host has
-    /// it.
+    /// The name of the user that owns the file, from the user database of
+    /// the host.
     UAPI16_FEATURE_USER_NAME = 4,
-    /// The name of the owning group, as the user database of the host has
-    /// it.
+    /// The name of the group that owns the file, from the user database of
+    /// the host.
     UAPI16_FEATURE_GROUP_NAME = 5,
     /// The size of the data of a regular file.
     UAPI16_FEATURE_SIZE = 6,
@@ -47,16 +47,6 @@ pub(super) enum uapi16_feature_t {
     /// The modification time.
     UAPI16_FEATURE_MTIME = 11,
     /// The extended attributes of the user namespace.
-    ///
-    /// The walk of uapi16_manifest_writer_add_tree() opens no file for its
-    /// extended attributes. Those of a file that is open anyway are read
-    /// from the open file: a directory that is walked into, a regular file
-    /// whose data is hashed, and a regular file or a directory that is
-    /// opened for its inode flags, its DOS attributes or the identity of
-    /// its file system. Those of any other file are read through /proc.
-    /// Without a /proc they can't be read, and it has to be the one of the
-    /// kernel: whoever can mount something else there can have such a file
-    /// recorded with the attributes of another one.
     UAPI16_FEATURE_USER_XATTR = 12,
     /// The DOS attribute hidden.
     UAPI16_FEATURE_FLAG_HIDDEN = 13,
@@ -64,47 +54,37 @@ pub(super) enum uapi16_feature_t {
     UAPI16_FEATURE_FLAG_SYSTEM = 14,
     /// The DOS attribute archive.
     UAPI16_FEATURE_FLAG_ARCHIVE = 15,
-    /// The inode flag append only.
+    /// The inode flag append only, FS_APPEND_FL.
     UAPI16_FEATURE_FLAG_APPEND_ONLY = 16,
-    /// The inode flag immutable.
+    /// The inode flag immutable, FS_IMMUTABLE_FL.
     UAPI16_FEATURE_FLAG_IMMUTABLE = 17,
-    /// The inode flag no atime updates.
+    /// The inode flag no atime updates, FS_NOATIME_FL.
     UAPI16_FEATURE_FLAG_NO_ATIME = 18,
-    /// The inode flag no copy on write.
+    /// The inode flag no copy on write, FS_NOCOW_FL.
     UAPI16_FEATURE_FLAG_NO_COW = 19,
-    /// The inode flag no dump.
+    /// The inode flag no dump, FS_NODUMP_FL.
     UAPI16_FEATURE_FLAG_NO_DUMP = 20,
     /// Whether a file is read-only.
     UAPI16_FEATURE_READ_ONLY = 21,
     /// The UUID of the file system of the root.
-    ///
-    /// UAPI16_FEATURE_FS_UUID and UAPI16_FEATURE_FAT_SERIAL are read from the
-    /// root. A root whose file system has no UUID is written without one,
-    /// as FAT and exFAT have none, and so is one whose file system has no
-    /// volume serial number, which only FAT and exFAT have. That leaves
-    /// nothing out. A UUID or a volume serial number the file system has
-    /// and the kernel doesn't tell is left out as well, and counted in
-    /// uapi16_manifest_report_fields_omitted(): the UUID of btrfs, any UUID
-    /// before Linux 6.9, and the volume serial number of exFAT. A manifest
-    /// without a root has neither.
     UAPI16_FEATURE_FS_UUID = 22,
     /// The label of the file system of the root.
     UAPI16_FEATURE_FS_LABEL = 23,
-    /// The volume serial number of the FAT file system of the root.
+    /// The volume serial number of the FAT or exFAT file system of the root.
     UAPI16_FEATURE_FAT_SERIAL = 24,
-    /// The label of a partition.
+    /// The partition label.
     UAPI16_FEATURE_GPT_LABEL = 25,
-    /// The UUID of a partition.
+    /// The partition UUID.
     UAPI16_FEATURE_GPT_UUID = 26,
-    /// The type UUID of a partition.
+    /// The partition type UUID.
     UAPI16_FEATURE_GPT_TYPE_UUID = 27,
     /// The disk UUID of a partition table.
     UAPI16_FEATURE_GPT_DISK_UUID = 28,
-    /// The attribute flags of a partition.
+    /// The partition attribute flags.
     UAPI16_FEATURE_GPT_FLAGS = 29,
-    /// The partition attribute flag no auto.
+    /// The "no auto" partition attribute flag.
     UAPI16_FEATURE_GPT_FLAG_NO_AUTO = 30,
-    /// The partition attribute flag grow file system.
+    /// The "grow file system" partition attribute flag.
     UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM = 31,
 }
 
@@ -201,208 +181,214 @@ pub(super) enum uapi16_add_flag_t {
     UAPI16_ADD_ONLY_AVAILABLE_FEATURES = 1 << 2,
 }
 
-/// What kind of error a uapi16_error is, with the errno of each kind.
+/// The kinds of errors, as uapi16_error_kind() returns them, each with the
+/// errno that a function returns with it. A later version of the library
+/// can add kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_error_kind_t {
-    /// Reading or writing failed. The errno is that of the system call
-    /// that failed, or EIO where none did.
+    /// Reading or writing failed. The errno is that of the system call that
+    /// failed, or EIO if none failed.
     UAPI16_ERROR_IO = 1,
-    /// The name of the file to create is taken. EEXIST.
+    /// A file with the name of the file to create already exists. The errno
+    /// is EEXIST.
     UAPI16_ERROR_EXISTS = 2,
-    /// The same name was added for two different files that are not both
-    /// directories. EEXIST.
+    /// Two different files were added under the same name. The errno is
+    /// EEXIST.
     UAPI16_ERROR_DUPLICATE = 3,
-    /// A file changed while it was read. ESTALE.
+    /// A file changed while it was read. The errno is ESTALE.
     UAPI16_ERROR_CHANGED = 4,
-    /// Two names of one inode don't show the same file. ESTALE.
+    /// Two names of one inode do not describe the same file. The errno is
+    /// ESTALE.
     UAPI16_ERROR_HARDLINK_MISMATCH = 5,
-    /// A file has a name that a manifest can't hold. EILSEQ for a name that
-    /// is not UTF-8, ENAMETOOLONG for one that is too long, and EINVAL for
-    /// any other.
+    /// A file has a name that a manifest cannot hold. The errno is EILSEQ for
+    /// a name that is not UTF-8, ENAMETOOLONG for a name that is too long, and
+    /// EINVAL for any other name.
     UAPI16_ERROR_UNWRITABLE_NAME = 6,
-    /// A file that is not a directory is where a directory is needed.
-    /// ENOTDIR.
+    /// A file that is not a directory was found where a directory is
+    /// needed. The errno is ENOTDIR.
     UAPI16_ERROR_NOT_DIRECTORY = 7,
-    /// A feature that was asked for can't be read here. EOPNOTSUPP.
+    /// A file system cannot provide a feature that was asked for, see
+    /// uapi16_error_feature(). The errno is EOPNOTSUPP.
     UAPI16_ERROR_FEATURE_UNAVAILABLE = 8,
-    /// The call is not a valid one. EINVAL for a NULL object or string, a
-    /// NULL pointer to store an object other than a report in, and a name
-    /// that is none.
-    /// EBADF for a negative descriptor. EOPNOTSUPP for a flag that this
-    /// library doesn't know and a later one may, which is checked after
-    /// those. ECHILD in a child of fork(). EINVAL for options with a feature
-    /// of partitions, which a call that makes a manifest writer checks after
-    /// the process.
+    /// The call is not valid. The errno is EINVAL for a NULL object, string
+    /// or result pointer, a value or a name that the function refuses, or
+    /// options that record a partition feature, EBADF for a negative file
+    /// descriptor, EOPNOTSUPP for a value that this version of the library
+    /// does not define, E2BIG for a struct of a later uapi16.h that sets a
+    /// field this version does not know, and ECHILD for an object of the
+    /// parent in the child of a fork(2).
     UAPI16_ERROR_INVALID_ARGUMENT = 9,
-    /// A directory is one of the directories it is in, because a mount
-    /// shows it again. ELOOP.
+    /// A directory contains itself through a mount, such as a bind mount of
+    /// one of its parents. The errno is ELOOP.
     UAPI16_ERROR_LOOP = 10,
-    /// A directory that files were added below was not added itself, and
-    /// the features need what it would record. ENOENT.
+    /// Files were added below a directory that was not added itself, and the
+    /// features of the manifest need its file object. The errno is ENOENT.
     UAPI16_ERROR_MISSING_PARENT = 11,
-    /// A record is larger than UAPI16_RECORD_SIZE_MAX: one that a reader
-    /// reads, or the one that a writer would write, where what a manifest
-    /// records of a file is more than one of its records has room for, such
-    /// as more than 4 MiB of extended attributes. Its rule is
-    /// UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE. E2BIG.
+    /// A record is larger than UAPI16_RECORD_SIZE_MAX: a record that a reader
+    /// reads, or the record that a writer would write, such as one with more
+    /// than 4 MiB of extended attributes. uapi16_error_manifest_problem()
+    /// returns UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE. The errno is E2BIG.
     UAPI16_ERROR_TOO_LARGE = 12,
-    /// The object takes nothing more: a writer or a computation that is
-    /// finished, a writer that failed to write a record or whose callback
-    /// failed, a manifest writer whose walk failed, or a reader that failed
-    /// to read an object or whose callback failed. ESTALE. The error of a
-    /// reader or of a writer of records that a read, a write or its callback
-    /// ended says what failed, and names its record and its file where
-    /// those are known. A finish that comes again is no such call: it
-    /// returns what the first one returned. A call is checked for what it
-    /// is given first and for its process next, so one that is
-    /// UAPI16_ERROR_INVALID_ARGUMENT is that on such an object as well.
+    /// The object accepts no further calls: a writer or a SHA-256 context that
+    /// is finished, a writer that failed to write a record or whose callback
+    /// failed, a manifest writer whose walk, signed part or verify callback
+    /// failed, or a reader that failed to read an object or whose callback
+    /// failed. The errno is ESTALE. For a reader or a uapi16_writer, the error
+    /// describes what ended the object, with the record and the file where they
+    /// are known. A second call to a finish function does not fail this way: it
+    /// returns the same result as the first.
     UAPI16_ERROR_ENDED = 13,
-    /// A manifest is malformed, or a file object is not one a manifest can
-    /// hold. uapi16_error_manifest_problem() gives the rule that is broken,
-    /// uapi16_error_field() the field and uapi16_error_record_number() the
-    /// record. EBADMSG.
+    /// A manifest is malformed, or a file object is not one that a manifest
+    /// can hold. uapi16_error_manifest_problem() returns the rule that it
+    /// breaks, uapi16_error_field() the field, and uapi16_error_record_number()
+    /// the record. The errno is EBADMSG.
     UAPI16_ERROR_MANIFEST = 14,
     // 15 to 18 were kinds of errors of the data of files, which the library
     // reads no more. A later kind takes none of their numbers.
-    /// A file object or a manifest is revoked. EKEYREVOKED.
+    /// A file object or a manifest is revoked. The errno is EKEYREVOKED.
     UAPI16_ERROR_REVOKED = 19,
-    /// The time is before the one a file object or a manifest may be used
-    /// from. EKEYEXPIRED.
+    /// The time is before the start of the validity window of a file object
+    /// or a manifest. The errno is EKEYEXPIRED.
     UAPI16_ERROR_NOT_YET_VALID = 20,
-    /// The time is not before the one a file object or a manifest may be
-    /// used until. EKEYEXPIRED.
+    /// The time is at or after the end of the validity window of a file
+    /// object or a manifest. The errno is EKEYEXPIRED.
     UAPI16_ERROR_EXPIRED = 21,
-    /// A callback of the caller failed: one that took the signed part, see
-    /// uapi16_reader_set_signed_part_fn() and uapi16_verifier_ops_t, or one
-    /// that judged a signature object, see uapi16_verify_fn_t. The errno is
-    /// the one it returned, EIO for one that says that nothing was lost and
-    /// for a number that is no errno, or EOPNOTSUPP for a verdict that this
-    /// library doesn't have.
+    /// A callback that the caller set failed: one that received the signed
+    /// part, see uapi16_reader_set_signed_part_fn() and uapi16_verifier_ops_t,
+    /// or one that verified a signature object, see uapi16_verify_fn_t. The
+    /// errno is the one that the callback returned, EIO if it returned -EAGAIN,
+    /// -EWOULDBLOCK, -EINTR or a number below -4095, and EOPNOTSUPP if it
+    /// stored a verdict that this version of the library does not define.
     UAPI16_ERROR_CALLBACK = 22,
-    /// The manifest has no signature object that the verifier of the
-    /// reader needs, see uapi16_reader_set_verifier(). Or a writer that
-    /// handed out its signed part to be signed was to finish without a
-    /// signature object, see uapi16_manifest_writer_finish() and
-    /// uapi16_writer_finish(). ENOKEY.
+    /// The manifest has no signature object, and the verifier of the reader
+    /// needs one, see uapi16_reader_set_verifier(). It is also the error of a
+    /// writer that is finished without a signature object after it passed its
+    /// signed part to be signed, see uapi16_manifest_writer_finish() and
+    /// uapi16_writer_finish(). The errno is ENOKEY.
     UAPI16_ERROR_UNSIGNED = 23,
-    /// No signature object got the verdict UAPI16_VERDICT_VERIFIED that the
-    /// reader needs, see uapi16_reader_set_verifier(), or the verifier of a
-    /// writer didn't judge a signature object so, see
-    /// uapi16_writer_set_verifier(). EKEYREJECTED.
+    /// The verifier of the reader did not return UAPI16_VERDICT_VERIFIED for
+    /// any signature object, see uapi16_reader_set_verifier(), or the
+    /// verifier of a writer did not return UAPI16_VERDICT_VERIFIED for a
+    /// signature object, see uapi16_writer_set_verifier(). The errno is
+    /// EKEYREJECTED.
     UAPI16_ERROR_NOT_VERIFIED = 24,
-    /// A manifest has more signature objects than a reader takes, or a
+    /// A manifest has more signature objects than a reader accepts, or a
     /// writer was given more than it writes, see
-    /// uapi16_reader_set_max_signatures(). E2BIG.
+    /// uapi16_reader_set_max_signatures(). The errno is E2BIG.
     UAPI16_ERROR_TOO_MANY_SIGNATURES = 25,
 }
 
-/// Which rule of the names of a manifest a name breaks.
+/// The naming rules of a manifest, as uapi16_error_name_problem() returns
+/// the one that a name breaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_name_problem_t {
-    /// It is not UTF-8.
+    /// The name is not UTF-8.
     UAPI16_NAME_PROBLEM_NOT_UTF8 = 1,
-    /// It is empty.
+    /// The name is empty.
     UAPI16_NAME_PROBLEM_EMPTY = 2,
-    /// It is longer than UAPI16_NAME_MAX bytes.
+    /// The name is longer than UAPI16_NAME_MAX bytes.
     UAPI16_NAME_PROBLEM_TOO_LONG = 3,
-    /// Its first component is Uapi16Manifest or begins with
-    /// Uapi16Manifest., which the specification reserves for the manifest
-    /// and what belongs to it. No file object has such a name, but the
-    /// file a contents object names can.
+    /// The first component of the name is "Uapi16Manifest" or starts with
+    /// "Uapi16Manifest.", which the specification reserves for the manifest
+    /// and the files that belong to it. No file object has such a name, but
+    /// the file that a contents object names can.
     UAPI16_NAME_PROBLEM_RESERVED = 4,
-    /// It has a control character: ASCII 0 to 31 or 127.
+    /// The name contains a control character: ASCII 0 to 31 or 127.
     UAPI16_NAME_PROBLEM_CONTROL_CHARACTER = 5,
-    /// It has a Unicode noncharacter.
+    /// The name contains a Unicode noncharacter.
     UAPI16_NAME_PROBLEM_NONCHARACTER = 6,
-    /// One of its components is empty: it begins or ends with a slash, or
-    /// has two slashes in a row.
+    /// A component of the name is empty: the name starts or ends with a slash,
+    /// or has two slashes in a row.
     UAPI16_NAME_PROBLEM_EMPTY_COMPONENT = 7,
-    /// One of its components is "." or "..".
+    /// A component of the name is "." or "..".
     UAPI16_NAME_PROBLEM_DOT_COMPONENT = 8,
 }
 
-/// Which rule of the specification a manifest or a file object breaks, as
-/// uapi16_error_manifest_problem() has it. uapi16_manifest_problem_name()
-/// gives the name of each, which never changes.
+/// The rules of the specification that a manifest or a file object can
+/// break, as uapi16_error_manifest_problem() returns them. Each rule has a
+/// name that never changes, given here in parentheses, which
+/// uapi16_manifest_problem_name() returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_manifest_problem_t {
-    /// A record is not valid JSON.
+    /// A record is not valid JSON ("notJson").
     UAPI16_MANIFEST_PROBLEM_NOT_JSON = 1,
-    /// An object of a record has a key twice, which the specification does
-    /// not permit.
+    /// An object of a record has a key twice, which the specification does not
+    /// permit ("duplicateKey").
     UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY = 2,
-    /// A string holds what the specification does not permit in strings: a
-    /// noncharacter or the NUL character, written as it is or with an
-    /// escape.
+    /// A string contains what the specification does not permit in strings: a
+    /// Unicode noncharacter or U+0000, raw or escaped ("invalidString").
     UAPI16_MANIFEST_PROBLEM_INVALID_STRING = 3,
-    /// A record is not a JSON object.
+    /// A record is not a JSON object ("notObject").
     UAPI16_MANIFEST_PROBLEM_NOT_OBJECT = 4,
-    /// A record is not UTF-8.
+    /// A record is not UTF-8 ("notUtf8").
     UAPI16_MANIFEST_PROBLEM_NOT_UTF8 = 5,
-    /// A record contains a NUL byte.
+    /// A record contains a null byte ("nulByte").
     UAPI16_MANIFEST_PROBLEM_NUL_BYTE = 6,
-    /// A record does not start with the record separator.
+    /// A record does not start with the record separator ("recordSeparator").
     UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR = 7,
-    /// A record is larger than UAPI16_RECORD_SIZE_MAX, the rule of
-    /// UAPI16_ERROR_TOO_LARGE, and of a value that a setter refuses for its
-    /// size, as UAPI16_ERROR_INVALID_ARGUMENT.
+    /// A record is larger than UAPI16_RECORD_SIZE_MAX ("recordTooLarge").
+    /// uapi16_error_manifest_problem() returns it for UAPI16_ERROR_TOO_LARGE,
+    /// and for a value that a setter refuses as too large.
     UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE = 8,
-    /// The manifest holds no object at all.
+    /// The manifest contains no object at all ("empty").
     UAPI16_MANIFEST_PROBLEM_NO_OBJECTS = 9,
-    /// The trailer object is missing.
+    /// The trailer object is missing ("noTrailer").
     UAPI16_MANIFEST_PROBLEM_NO_TRAILER = 10,
-    /// Data follows the trailer object.
+    /// Data follows the trailer object ("dataAfterTrailer").
     UAPI16_MANIFEST_PROBLEM_DATA_AFTER_TRAILER = 11,
-    /// A file object follows a signature object.
+    /// A file object follows a signature object ("fileAfterSignature").
     UAPI16_MANIFEST_PROBLEM_FILE_AFTER_SIGNATURE = 12,
-    /// The media type is missing on the first object, is not a string, or
-    /// is not the one of a manifest where it has to be.
+    /// The first object has no media type, or a media type is not a string,
+    /// or is not that of a manifest where the specification requires it
+    /// ("mediaType").
     UAPI16_MANIFEST_PROBLEM_INVALID_MEDIA_TYPE = 13,
-    /// The root file object has a name.
+    /// The root file object has a name ("firstHasName").
     UAPI16_MANIFEST_PROBLEM_ROOT_HAS_NAME = 14,
-    /// The root file object is not a directory.
+    /// The root file object is not a directory ("firstNotDirectory").
     UAPI16_MANIFEST_PROBLEM_ROOT_NOT_DIRECTORY = 15,
-    /// An object after the first has no name.
+    /// An object after the first one has no name ("noName").
     UAPI16_MANIFEST_PROBLEM_NO_NAME = 16,
-    /// A name is not one a file object can have, for the rule
-    /// uapi16_error_name_problem() gives.
+    /// A name is not one that a file object can have, for the rule that
+    /// uapi16_error_name_problem() returns ("invalidName").
     UAPI16_MANIFEST_PROBLEM_INVALID_NAME = 17,
-    /// Two objects carry the same name.
+    /// Two objects have the same name ("duplicateName").
     UAPI16_MANIFEST_PROBLEM_DUPLICATE_NAME = 18,
-    /// A file object does not come right after the file object of its
-    /// directory: the directory is not listed, or its entries ended.
+    /// A file object is out of place: its directory is not listed, or the
+    /// entries of its directory ended before it ("misplaced").
     UAPI16_MANIFEST_PROBLEM_MISPLACED = 19,
-    /// A file object comes after one it sorts before, in the order the
-    /// manifest declares.
+    /// A file object comes after one that it sorts before, in the order that
+    /// the manifest declares ("outOfOrder").
     UAPI16_MANIFEST_PROBLEM_OUT_OF_ORDER = 20,
-    /// A file object has a field of a feature the manifest does not list in
-    /// `features`, whatever the field holds.
+    /// A file object has a field of a feature that the manifest does not list
+    /// in `features`, whatever the field holds ("unlistedFeature").
     UAPI16_MANIFEST_PROBLEM_UNLISTED_FEATURE = 21,
-    /// A symbolic link has no target in a manifest that records the targets
-    /// of symbolic links.
+    /// A symbolic link has no target in a manifest that records the targets of
+    /// symbolic links ("noTarget").
     UAPI16_MANIFEST_PROBLEM_NO_TARGET = 22,
-    /// An inode type the specification does not have.
+    /// A file object has an inode type that the specification does not define
+    /// ("unknownType").
     UAPI16_MANIFEST_PROBLEM_UNKNOWN_TYPE = 23,
-    /// A field is of the wrong JSON type or shape.
+    /// A field has the wrong JSON type or shape ("fieldType").
     UAPI16_MANIFEST_PROBLEM_WRONG_FIELD_TYPE = 24,
-    /// The value of a field is out of range.
+    /// The value of a field is out of range ("fieldRange").
     UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE = 25,
-    /// A field the object cannot have, whatever it holds: one its inode type
-    /// does not permit, one only the root file object has on another object,
-    /// or one only the other file objects have on the root file object.
+    /// An object has a field that it cannot have, whatever the field holds: one
+    /// that its inode type does not permit, one that only the root file object
+    /// has on another object, or one that only the other file objects have on
+    /// the root file object ("fieldNotPermitted").
     UAPI16_MANIFEST_PROBLEM_FIELD_NOT_PERMITTED = 26,
-    /// Two fields contradict each other.
+    /// Two fields contradict each other ("contradiction").
     UAPI16_MANIFEST_PROBLEM_CONTRADICTION = 27,
-    /// A contents object is malformed, there are more than
-    /// UAPI16_CONTENTS_MAX of them, or a regular file has `contents` without
-    /// one.
+    /// A contents object is malformed, a file object has more than
+    /// UAPI16_CONTENTS_MAX of them, or the `contents` field of a regular
+    /// file is an empty list ("contents").
     UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS = 28,
-    /// A signature object is malformed.
+    /// A signature object is malformed ("signature").
     UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE = 29,
-    /// The `extendedAttributes` field is malformed.
+    /// The field `extendedAttributes` is malformed ("extendedAttributes").
     UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,
 }
 
@@ -421,15 +407,15 @@ pub(super) enum uapi16_read_only_t {
     UAPI16_READ_ONLY_YES = 2,
 }
 
-/// Where one name comes to another in the code point order, as
-/// uapi16_name_compare() returns it. This is the one signed enum: its
-/// numbers are those a comparison function of qsort() returns.
+/// uapi16_name_order_t is the result of uapi16_name_compare(): whether one
+/// name sorts before or after another in code point order, or is the
+/// same.
 #[derive(Clone, Copy, Debug)]
 #[repr(i64)]
 pub(super) enum uapi16_name_order_t {
     /// The first name comes before the second.
     UAPI16_NAME_BEFORE = -1,
-    /// The two names are the same.
+    /// The names are the same.
     UAPI16_NAME_SAME = 0,
     /// The first name comes after the second.
     UAPI16_NAME_AFTER = 1,
@@ -969,18 +955,18 @@ pub(super) union uapi16_uuid_t {
 }
 
 // The same for a SHA-256 hash.
-/// The size of a SHA-256 hash in bytes: the length of
-/// uapi16_sha256_digest_t's bytes.
+/// The size of a SHA-256 hash in bytes, the length of the array `bytes` of
+/// uapi16_sha256_digest_t.
 #[allow(unreachable_pub)]
 pub const UAPI16_SHA256_SIZE: usize = 32;
-/// The number of 64-bit words of a SHA-256 hash: the length of
-/// uapi16_sha256_digest_t's qwords.
+/// The number of 64-bit words of a SHA-256 hash, the length of the array
+/// `qwords` of uapi16_sha256_digest_t.
 #[allow(unreachable_pub)]
 pub const UAPI16_SHA256_QWORDS: usize = 4;
 
 const _: () = assert!(UAPI16_SHA256_QWORDS * size_of::<u64>() == UAPI16_SHA256_SIZE);
 
-/// A SHA-256 hash.
+/// uapi16_sha256_digest_t holds a SHA-256 hash.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(super) union uapi16_sha256_digest_t {
@@ -1910,17 +1896,20 @@ impl InodeType {
     }
 }
 
-/// Summary: compare names in the order of a manifest
+/// Summary: compare names in code point order
 ///
-/// Compares two names the way a manifest in code point order lists its file
-/// objects: component by component, each by its bytes, so that the name of
-/// a directory comes right before the names below it. Returns one of
-/// uapi16_name_order_t as an int: UAPI16_NAME_BEFORE where `name` comes before
-/// `other`, UAPI16_NAME_SAME where they are the same, and UAPI16_NAME_AFTER
-/// where `name` comes after `other`. A comparison function of qsort() returns
-/// that as it is. This is not the order of strcmp(): "a/x" comes before "a-b".
-/// NULL is the empty name, which comes first. Strings that are not UTF-8 are
-/// no names, and they compare after the replacement.
+/// uapi16_name_compare() compares the names `name` and `other` in the order
+/// in which a manifest in code point order lists its file objects:
+/// component by component, each by its bytes, so that the name of a
+/// directory comes right before the names below it. This is not the order
+/// of strcmp(3): "a/x" comes before "a-b". NULL is the empty name, which
+/// comes first. A string that is not UTF-8 is not a name, and compares as
+/// if each invalid sequence were the replacement character U+FFFD.
+///
+/// Return value: UAPI16_NAME_BEFORE if `name` comes before `other`,
+/// UAPI16_NAME_SAME if they are the same, and UAPI16_NAME_AFTER if `name`
+/// comes after `other`, as an int. A comparison function of qsort(3) can
+/// return it unchanged.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_name_compare(name: *const c_char, other: *const c_char) -> c_int {
@@ -1938,22 +1927,31 @@ pub(super) unsafe extern "C" fn uapi16_name_compare(name: *const c_char, other: 
     uapi16_name_order_t::from(NamePair::new(&name, &other).ordering()) as c_int
 }
 
-/// Summary: features of a manifest
+/// Summary: convert features to and from their names
 ///
-/// The name the specification has for the feature `feature`, such as
-/// "user-xattr" for UAPI16_FEATURE_USER_XATTR. NULL for a number that is not
-/// one feature of this library. The string is a constant of the library.
+/// Page: These functions convert features to and from their names, and list
+/// the features that the loaded library knows.
+///
+/// uapi16_feature_name() returns the name that the specification gives the
+/// feature `feature`, such as "user-xattr" for
+/// UAPI16_FEATURE_USER_XATTR. The string is a constant of the library.
+///
+/// Return value: the name, or NULL for a number that is not a feature of
+/// this version of the library.
 #[no_mangle]
 pub(super) extern "C" fn uapi16_feature_name(feature: FeatureNumber) -> *const c_char {
     uapi16_feature_t::name_of(feature).map_or(ptr::null(), CStr::as_ptr)
 }
 
-/// The feature with the name `name`, as the specification spells it.
-/// UAPI16_FEATURE_NONE for a name that no feature of this library has, also
-/// one that only a later library has, and for NULL. So the calls that take
-/// a feature fail with -EINVAL for such a name, and not with -EOPNOTSUPP:
-/// a caller that goes by names checks for UAPI16_FEATURE_NONE itself to
-/// tell that the library is too old.
+/// uapi16_feature_from_name() returns the feature with the name `name`, as
+/// the specification spells it. For a name that only a later version of
+/// the library knows, it returns UAPI16_FEATURE_NONE. A function given
+/// UAPI16_FEATURE_NONE fails with EINVAL. A caller that looks features up
+/// by name should check for UAPI16_FEATURE_NONE, which means that the
+/// loaded library does not know the name.
+///
+/// Return value: the feature, or UAPI16_FEATURE_NONE for a name that no
+/// feature of this version of the library has, or for NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_feature_from_name(name: *const c_char) -> FeatureNumber {
     // SAFETY: by the rules of the caller `name` is NULL or a string that
@@ -1965,12 +1963,17 @@ pub(super) unsafe extern "C" fn uapi16_feature_from_name(name: *const c_char) ->
     feature.unwrap_or(uapi16_feature_t::UAPI16_FEATURE_NONE) as FeatureNumber
 }
 
-/// The feature that comes after `after` among those of the library that is
-/// loaded, in the order of their numbers. UAPI16_FEATURE_NONE as `after`
-/// gives the first one, and UAPI16_FEATURE_NONE comes back after the last
-/// one, and after a number that is no feature of this library. So a walk
-/// from UAPI16_FEATURE_NONE gives each feature of the library once, which
-/// can be fewer than a later header names.
+/// uapi16_feature_next() returns the feature after `after` among those of
+/// the library that is loaded, in the order of their numbers.
+/// With UAPI16_FEATURE_NONE as `after`, it returns the first one. So a loop
+/// that starts with UAPI16_FEATURE_NONE and ends when uapi16_feature_next()
+/// returns UAPI16_FEATURE_NONE again visits each feature of the library
+/// once. A later uapi16.h can name more features than the loaded library
+/// knows.
+///
+/// Return value: the next feature, or UAPI16_FEATURE_NONE after the last
+/// one or after a number that is not a feature of this version of the
+/// library.
 #[no_mangle]
 pub(super) extern "C" fn uapi16_feature_next(after: FeatureNumber) -> FeatureNumber {
     let next = after
@@ -1979,29 +1982,27 @@ pub(super) extern "C" fn uapi16_feature_next(after: FeatureNumber) -> FeatureNum
     next.unwrap_or(uapi16_feature_t::UAPI16_FEATURE_NONE as FeatureNumber)
 }
 
-/// Whether the feature `feature` is one of the default features: those a
-/// manifest that lists none records, and those of new options and of a new
-/// root, see uapi16_manifest_options_new(). false for a feature this library
-/// doesn't have and for UAPI16_FEATURE_NONE.
+/// uapi16_feature_is_default() returns whether the feature `feature` is one
+/// of the default features: those that a manifest records if its root lists
+/// none, and those of new options and of a new root, see
+/// uapi16_manifest_options_new() and uapi16_file_object_new().
+///
+/// Return value: true for a default feature, and false otherwise, including
+/// for UAPI16_FEATURE_NONE and for a number that is not a feature of this
+/// version of the library.
 #[no_mangle]
 pub(super) extern "C" fn uapi16_feature_is_default(feature: FeatureNumber) -> bool {
     uapi16_feature_t::rust_of(feature).is_some_and(|feature| Features::DEFAULT.contains(feature))
 }
 
-/// The name of the rule `problem` of the specification, which never
-/// changes, such as "noTrailer" for UAPI16_MANIFEST_PROBLEM_NO_TRAILER, for a
-/// caller that passes it on. NULL for a number that is no rule of this
-/// library, 0 among them, which uapi16_error_manifest_problem() returns for
-/// an error about none. The string is a constant of the library.
+/// uapi16_manifest_problem_name() returns the name of the rule `problem` of
+/// the specification, such as "noTrailer" for
+/// UAPI16_MANIFEST_PROBLEM_NO_TRAILER. The names never change, see
+/// uapi16_manifest_problem_t. The string is a constant of the library.
 ///
-/// The names are "notJson", "duplicateKey", "invalidString", "notObject",
-/// "notUtf8", "nulByte", "recordSeparator", "recordTooLarge", "empty",
-/// "noTrailer", "dataAfterTrailer", "fileAfterSignature", "mediaType",
-/// "firstHasName", "firstNotDirectory", "noName", "invalidName",
-/// "duplicateName", "misplaced", "outOfOrder", "unlistedFeature",
-/// "noTarget", "unknownType", "fieldType", "fieldRange",
-/// "fieldNotPermitted", "contradiction", "contents", "signature" and
-/// "extendedAttributes".
+/// Return value: the name, or NULL for a number that is not a rule of this
+/// version of the library, such as 0, which uapi16_error_manifest_problem()
+/// returns for an error that is not about a rule.
 #[no_mangle]
 pub(super) extern "C" fn uapi16_manifest_problem_name(problem: ManifestProblemNumber) -> *const c_char {
     let problem = uapi16_manifest_problem_t::rust_of(problem);

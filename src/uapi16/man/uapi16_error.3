@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_error, uapi16_error_kind, uapi16_error_errno, uapi16_error_path, uapi16_error_hardlink_path, uapi16_error_feature, uapi16_error_raw_name, uapi16_error_name_problem, uapi16_error_manifest_problem, uapi16_error_field, uapi16_error_record_number, uapi16_error_message, uapi16_error_free, uapi16_manifest_problem_name, uapi16_error_freep, uapi16_error_kind_t, uapi16_name_problem_t, uapi16_manifest_problem_t \- errors of the C library
+uapi16_error, uapi16_error_kind, uapi16_error_errno, uapi16_error_path, uapi16_error_hardlink_path, uapi16_error_feature, uapi16_error_raw_name, uapi16_error_name_problem, uapi16_error_manifest_problem, uapi16_error_field, uapi16_error_record_number, uapi16_error_message, uapi16_error_free, uapi16_manifest_problem_name, uapi16_error_freep, uapi16_error_kind_t, uapi16_name_problem_t, uapi16_manifest_problem_t \- get the details of a failed call
 .SH LIBRARY
 C library for UAPI.16 file manifests
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -120,146 +120,168 @@ C library for UAPI.16 file manifests
 .BI "void uapi16_error_freep(uapi16_error **" error );
 .fi
 .SH DESCRIPTION
-Why a call failed.
-A call that fails stores one where its
+A
+.I uapi16_error
+describes why a call failed.
+A function that takes
 .I reterr_error
-points to, unless
+stores one in
+.I *reterr_error
+when it fails, unless
 .I reterr_error
 is NULL, and
 .BR uapi16_error_free ()
 frees it.
-.I reterr_error
-has to point to NULL: a call that finds anything else there, such as an
-error that was not freed, fails with
-.B \-EINVAL
-before it does anything, and leaves what is there as it is.
+.I *reterr_error
+must be NULL.
+A function that finds anything else there, such as an error that was not
+freed, fails with
+.B EINVAL
+before it does anything else, and leaves
+.I *reterr_error
+unchanged.
+.P
+An error has a kind, see
+.IR uapi16_error_kind_t ,
+an errno, which the function returned as a negative value, and a
+human-readable message.
+Depending on the error, it also names a file, a feature, a rule, a field or
+a record.
+The strings and bytes that the functions on this page return belong to the
+error and stay valid until it is freed, or are constants of the library.
 .SS uapi16_error_kind()
-What kind of error this is.
-0 for NULL.
+.BR uapi16_error_kind ()
+returns the kind of the error, see
+.IR uapi16_error_kind_t .
 .SS uapi16_error_errno()
-The errno of the error, a positive number as errno has it.
-The call that failed returned it negated.
-0 for NULL.
+.BR uapi16_error_errno ()
+returns the errno of
+.IR error ,
+as a positive number.
+The function that failed returned it negated.
 .SS uapi16_error_path()
-The name of the file the error is about, as the manifest has it, or NULL if
-the error is about no file.
-The root of the tree is the empty string.
-For a name a manifest can't hold, it is the name of the directory the file
-is in.
-The string belongs to the error.
-.SS uapi16_error_hardlink_path()
-For
-.BR UAPI16_ERROR_HARDLINK_MISMATCH ,
-the other name of the inode, which the file of
 .BR uapi16_error_path ()
-was compared with.
-NULL for any other error.
-The string belongs to the error.
+returns the name of the file that
+.I error
+is about, as in the manifest.
+The name of the root is the empty string.
+For a name that a manifest cannot hold, it is the name of the directory
+that the file is in, see
+.BR uapi16_error_raw_name ().
+.SS uapi16_error_hardlink_path()
+.BR uapi16_error_hardlink_path ()
+returns, for an error of the kind
+.BR UAPI16_ERROR_HARDLINK_MISMATCH ,
+the other name of the inode, with which the file of
+.BR uapi16_error_path ()
+was compared.
 .SS uapi16_error_feature()
-The feature the error is about: for
+.BR uapi16_error_feature ()
+returns the feature that
+.I error
+is about: for
 .B UAPI16_ERROR_FEATURE_UNAVAILABLE
-the one that can't be read, and for a feature of partitions that feature.
-.B UAPI16_FEATURE_NONE
-if the error is about no feature.
+the feature that cannot be read, and for options that record a partition
+feature, that feature.
 .SS uapi16_error_raw_name()
-For
+.BR uapi16_error_raw_name ()
+returns, for an error of the kind
 .BR UAPI16_ERROR_UNWRITABLE_NAME ,
-the name of the file as its directory has it: one component.
-Its bytes need not be UTF\-8, and no NUL ends them.
-How many there are is stored in
-.IR ret_size ,
-unless that is NULL.
-For any other error this returns NULL and stores 0.
-The bytes belong to the error.
+the name of the file as its directory lists it: one component.
+The bytes need not be UTF\-8, and are not null-terminated.
+The function stores their number in
+.IR *ret_size ,
+unless
+.I ret_size
+is NULL.
 .SS uapi16_error_name_problem()
-Which rule of a name the name breaks: for
-.B UAPI16_ERROR_UNWRITABLE_NAME
-the name of
-.BR uapi16_error_raw_name (),
-for
+.BR uapi16_error_name_problem ()
+returns the naming rule that a name breaks, for these errors:
+.IP \[bu] 3
+.BR UAPI16_ERROR_UNWRITABLE_NAME ,
+for the name of
+.BR uapi16_error_raw_name ().
+.IP \[bu] 3
 .B UAPI16_ERROR_MANIFEST
 with
-.B UAPI16_MANIFEST_PROBLEM_INVALID_NAME
-the name of the record, and with
+.BR UAPI16_MANIFEST_PROBLEM_INVALID_NAME ,
+for the name of the record.
+.IP \[bu] 3
+.B UAPI16_ERROR_MANIFEST
+with
 .B UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS
-about the field "file" the file that a contents object names, and for a
-name or the path of a file that a call is given and that is none, that one.
+about the field "file", for the file that a contents object names.
+.IP \[bu] 3
+.BR UAPI16_ERROR_INVALID_ARGUMENT ,
+for a name or a path that a function was given and refused.
+For the name of an extension field, the rule is
 .B UAPI16_NAME_PROBLEM_NOT_UTF8
 or
-.B UAPI16_NAME_PROBLEM_NONCHARACTER
-for the name of an extension field that a setter is given and that is not
-UTF\-8 or holds a noncharacter.
-0 for any other error.
+.BR UAPI16_NAME_PROBLEM_NONCHARACTER .
 .SS uapi16_error_manifest_problem()
-For
+.BR uapi16_error_manifest_problem ()
+returns the rule of the specification that a manifest or a file object
+breaks, for an error of the kind
 .B UAPI16_ERROR_MANIFEST
-and
-.BR UAPI16_ERROR_TOO_LARGE ,
-the rule of the specification that a manifest or a file object breaks, and
-for
-.B UAPI16_ERROR_INVALID_ARGUMENT
-the rule that the value of an extension field breaks, which a setter
-refused, see
+or
+.BR UAPI16_ERROR_TOO_LARGE .
+For
+.BR UAPI16_ERROR_INVALID_ARGUMENT ,
+it returns the rule that the value of an extension field breaks, which a
+setter refused, see
 .BR uapi16_file_object_add_extension (3).
 .BR uapi16_manifest_problem_name ()
-names it.
-0 for any other error and for NULL.
+returns the name of the rule.
 .SS uapi16_error_field()
-The field the error is about, as the specification spells it, such as
-"mode" or "inodeToken".
-NULL if the error is about no field.
-The string is a constant of the library.
+.BR uapi16_error_field ()
+returns the name of the field that
+.I error
+is about, as the specification spells it, such as "mode" or "inodeToken".
 .SS uapi16_error_record_number()
-Stores in
-.I ret_record_number
-the number of the record the error is about, counting from 0, which is the
-record of the root.
-For a reader that is the record that failed.
-For a writer of records it is the number the record it refused would have
-had, and so it is for a manifest writer, which writes its records when it
+.BR uapi16_error_record_number ()
+stores in
+.I *ret_record_number
+the number of the record that
+.I error
+is about, counting from 0 for the record of the root.
+For a reader, it is the record that failed.
+For a
+.IR uapi16_writer ,
+it is the number that the refused record would have had.
+The same holds for a manifest writer, which writes its records when it
 finishes: for a signature object that
 .BR uapi16_manifest_writer_add_signature (3)
-refuses, and for an object that a finish refuses where it writes it.
-.B \-ENODATA
-if the error is about no record, as those of
-.BR uapi16_manifest_writer_add_object (3)
-and of the walk are.
+refuses, and for a file object that one of the finish functions refuses
+when it writes it.
 .SS uapi16_error_message()
-What the error says, for a person to read.
-An error of the builder says what Display says of it in Rust.
-One about a record of a manifest names it first, as
+.BR uapi16_error_message ()
+returns the human-readable message of
+.IR error .
+An error about a record of a manifest names the record first, as
 .BR uapi16_error_record_number ()
-has it, with the name of the file where it has one, escaped as a Rust
-string is, as "manifest record 5 (EFI/BOOT): ...", and the root as
-"manifest record 0: ...".
-An error that the C API makes itself says what is wrong with the call: an
-argument it does not take, a name that is none and why, a negative
-descriptor, an object of the parent process, or an object that takes
-nothing more.
-Every error says something, so this is never NULL but for NULL.
-The string belongs to the error.
+returns it, and the name of the file if it has one, with control characters
+escaped, such as \en and \eu{1b}: "manifest record 5 (EFI/BOOT): ...", and
+"manifest record 0: ..."
+for the root.
+An error that the C API itself creates states what is wrong with the call:
+an argument that it does not accept, a name that it refuses and why, a
+negative file descriptor, an object of the parent process, or an object
+that accepts no further calls.
 .SS uapi16_error_free()
-Frees an error.
-NULL is fine.
-Returns NULL.
+.BR uapi16_error_free ()
+frees
+.IR error .
+.I error
+may be NULL.
 .SS uapi16_manifest_problem_name()
-The name of the rule
+.BR uapi16_manifest_problem_name ()
+returns the name of the rule
 .I problem
-of the specification, which never changes, such as "noTrailer" for
-.BR UAPI16_MANIFEST_PROBLEM_NO_TRAILER ,
-for a caller that passes it on.
-NULL for a number that is no rule of this library, 0 among them, which
-.BR uapi16_error_manifest_problem ()
-returns for an error about none.
+of the specification, such as "noTrailer" for
+.BR UAPI16_MANIFEST_PROBLEM_NO_TRAILER .
+The names never change, see
+.IR uapi16_manifest_problem_t .
 The string is a constant of the library.
-.P
-The names are "notJson", "duplicateKey", "invalidString", "notObject",
-"notUtf8", "nulByte", "recordSeparator", "recordTooLarge", "empty",
-"noTrailer", "dataAfterTrailer", "fileAfterSignature", "mediaType",
-"firstHasName", "firstNotDirectory", "noName", "invalidName",
-"duplicateName", "misplaced", "outOfOrder", "unlistedFeature", "noTarget",
-"unknownType", "fieldType", "fieldRange", "fieldNotPermitted",
-"contradiction", "contents", "signature" and "extendedAttributes".
 .SS uapi16_error_freep()
 .BR uapi16_error_freep ()
 frees
@@ -273,317 +295,429 @@ See
 for
 .BR UAPI16_NO_FREEP .
 .SS uapi16_error_kind_t
-What kind of error a
-.I uapi16_error
-is, with the errno of each kind.
+The kinds of errors, as
+.BR uapi16_error_kind ()
+returns them, each with the errno that a function returns with it.
+A later version of the library can add kinds.
 .TP
 .B UAPI16_ERROR_IO
 Reading or writing failed.
 The errno is that of the system call that failed, or
 .B EIO
-where none did.
+if none failed.
 .TP
 .B UAPI16_ERROR_EXISTS
-The name of the file to create is taken.
+A file with the name of the file to create already exists.
+The errno is
 .BR EEXIST .
 .TP
 .B UAPI16_ERROR_DUPLICATE
-The same name was added for two different files that are not both
-directories.
+Two different files were added under the same name.
+The errno is
 .BR EEXIST .
 .TP
 .B UAPI16_ERROR_CHANGED
 A file changed while it was read.
+The errno is
 .BR ESTALE .
 .TP
 .B UAPI16_ERROR_HARDLINK_MISMATCH
-Two names of one inode don't show the same file.
+Two names of one inode do not describe the same file.
+The errno is
 .BR ESTALE .
 .TP
 .B UAPI16_ERROR_UNWRITABLE_NAME
-A file has a name that a manifest can't hold.
+A file has a name that a manifest cannot hold.
+The errno is
 .B EILSEQ
 for a name that is not UTF\-8,
 .B ENAMETOOLONG
-for one that is too long, and
+for a name that is too long, and
 .B EINVAL
-for any other.
+for any other name.
 .TP
 .B UAPI16_ERROR_NOT_DIRECTORY
-A file that is not a directory is where a directory is needed.
+A file that is not a directory was found where a directory is needed.
+The errno is
 .BR ENOTDIR .
 .TP
 .B UAPI16_ERROR_FEATURE_UNAVAILABLE
-A feature that was asked for can't be read here.
-EOPNOTSUPP.
+A file system cannot provide a feature that was asked for, see
+.BR uapi16_error_feature ().
+The errno is EOPNOTSUPP.
 .TP
 .B UAPI16_ERROR_INVALID_ARGUMENT
-The call is not a valid one.
+The call is not valid.
+The errno is
 .B EINVAL
-for a NULL object or string, a NULL pointer to store an object other than a
-report in, and a name that is none.
+for a NULL object, string or result pointer, a value or a name that the
+function refuses, or options that record a partition feature,
 .B EBADF
-for a negative descriptor.
-EOPNOTSUPP for a flag that this library doesn't know and a later one may,
-which is checked after those.
+for a negative file descriptor, EOPNOTSUPP for a value that this version of
+the library does not define,
+.B E2BIG
+for a struct of a later uapi16.h that sets a field this version does not
+know, and
 .B ECHILD
-in a child of
-.BR fork ().
-.B EINVAL
-for options with a feature of partitions, which a call that makes a
-manifest writer checks after the process.
+for an object of the parent in the child of a
+.BR fork (2).
 .TP
 .B UAPI16_ERROR_LOOP
-A directory is one of the directories it is in, because a mount shows it
-again.
+A directory contains itself through a mount, such as a bind mount of one of
+its parents.
+The errno is
 .BR ELOOP .
 .TP
 .B UAPI16_ERROR_MISSING_PARENT
-A directory that files were added below was not added itself, and the
-features need what it would record.
+Files were added below a directory that was not added itself, and the
+features of the manifest need its file object.
+The errno is
 .BR ENOENT .
 .TP
 .B UAPI16_ERROR_TOO_LARGE
 A record is larger than
 .BR UAPI16_RECORD_SIZE_MAX :
-one that a reader reads, or the one that a writer would write, where what a
-manifest records of a file is more than one of its records has room for,
-such as more than 4\~MiB of extended attributes.
-Its rule is
+a record that a reader reads, or the record that a writer would write, such
+as one with more than 4\~MiB of extended attributes.
+.BR uapi16_error_manifest_problem ()
+returns
 .BR UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE .
+The errno is
 .BR E2BIG .
 .TP
 .B UAPI16_ERROR_ENDED
-The object takes nothing more: a writer or a computation that is finished,
-a writer that failed to write a record or whose callback failed, a manifest
-writer whose walk failed, or a reader that failed to read an object or
-whose callback failed.
+The object accepts no further calls: a writer or a SHA\-256 context that is
+finished, a writer that failed to write a record or whose callback failed,
+a manifest writer whose walk, signed part or verify callback failed, or a
+reader that failed to read an object or whose callback failed.
+The errno is
 .BR ESTALE .
-The error of a reader or of a writer of records that a read, a write or its
-callback ended says what failed, and names its record and its file where
-those are known.
-A finish that comes again is no such call: it returns what the first one
-returned.
-A call is checked for what it is given first and for its process next, so
-one that is
-.B UAPI16_ERROR_INVALID_ARGUMENT
-is that on such an object as well.
+For a reader or a
+.IR uapi16_writer ,
+the error describes what ended the object, with the record and the file
+where they are known.
+A second call to a finish function does not fail this way: it returns the
+same result as the first.
 .TP
 .B UAPI16_ERROR_MANIFEST
-A manifest is malformed, or a file object is not one a manifest can hold.
+A manifest is malformed, or a file object is not one that a manifest can
+hold.
 .BR uapi16_error_manifest_problem ()
-gives the rule that is broken,
+returns the rule that it breaks,
 .BR uapi16_error_field ()
-the field and
+the field, and
 .BR uapi16_error_record_number ()
 the record.
+The errno is
 .BR EBADMSG .
 .TP
 .B UAPI16_ERROR_REVOKED
 A file object or a manifest is revoked.
+The errno is
 .BR EKEYREVOKED .
 .TP
 .B UAPI16_ERROR_NOT_YET_VALID
-The time is before the one a file object or a manifest may be used from.
+The time is before the start of the validity window of a file object or a
+manifest.
+The errno is
 .BR EKEYEXPIRED .
 .TP
 .B UAPI16_ERROR_EXPIRED
-The time is not before the one a file object or a manifest may be used
-until.
+The time is at or after the end of the validity window of a file object or
+a manifest.
+The errno is
 .BR EKEYEXPIRED .
 .TP
 .B UAPI16_ERROR_CALLBACK
-A callback of the caller failed: one that took the signed part, see
+A callback that the caller set failed: one that received the signed part,
+see
 .BR uapi16_reader_set_signed_part_fn (3)
 and
 .IR uapi16_verifier_ops_t ,
-or one that judged a signature object, see
+or one that verified a signature object, see
 .IR uapi16_verify_fn_t .
-The errno is the one it returned,
+The errno is the one that the callback returned,
 .B EIO
-for one that says that nothing was lost and for a number that is no errno,
-or EOPNOTSUPP for a verdict that this library doesn't have.
+if it returned
+.BR \-EAGAIN ,
+.BR \-EWOULDBLOCK ,
+.B \-EINTR
+or a number below \-4095, and EOPNOTSUPP if it stored a verdict that this
+version of the library does not define.
 .TP
 .B UAPI16_ERROR_UNSIGNED
-The manifest has no signature object that the verifier of the reader needs,
-see
+The manifest has no signature object, and the verifier of the reader needs
+one, see
 .BR uapi16_reader_set_verifier (3).
-Or a writer that handed out its signed part to be signed was to finish
-without a signature object, see
+It is also the error of a writer that is finished without a signature
+object after it passed its signed part to be signed, see
 .BR uapi16_manifest_writer_finish (3)
 and
 .BR uapi16_writer_finish (3).
+The errno is
 .BR ENOKEY .
 .TP
 .B UAPI16_ERROR_NOT_VERIFIED
-No signature object got the verdict
+The verifier of the reader did not return
 .B UAPI16_VERDICT_VERIFIED
-that the reader needs, see
+for any signature object, see
 .BR uapi16_reader_set_verifier (3),
-or the verifier of a writer didn't judge a signature object so, see
+or the verifier of a writer did not return
+.B UAPI16_VERDICT_VERIFIED
+for a signature object, see
 .BR uapi16_writer_set_verifier (3).
+The errno is
 .BR EKEYREJECTED .
 .TP
 .B UAPI16_ERROR_TOO_MANY_SIGNATURES
-A manifest has more signature objects than a reader takes, or a writer was
-given more than it writes, see
+A manifest has more signature objects than a reader accepts, or a writer
+was given more than it writes, see
 .BR uapi16_reader_set_max_signatures (3).
+The errno is
 .BR E2BIG .
 .SS uapi16_name_problem_t
-Which rule of the names of a manifest a name breaks.
+The naming rules of a manifest, as
+.BR uapi16_error_name_problem ()
+returns the one that a name breaks.
 .TP
 .B UAPI16_NAME_PROBLEM_NOT_UTF8
-It is not UTF\-8.
+The name is not UTF\-8.
 .TP
 .B UAPI16_NAME_PROBLEM_EMPTY
-It is empty.
+The name is empty.
 .TP
 .B UAPI16_NAME_PROBLEM_TOO_LONG
-It is longer than
+The name is longer than
 .B UAPI16_NAME_MAX
 bytes.
 .TP
 .B UAPI16_NAME_PROBLEM_RESERVED
-Its first component is Uapi16Manifest or begins with Uapi16Manifest., which
-the specification reserves for the manifest and what belongs to it.
-No file object has such a name, but the file a contents object names can.
+The first component of the name is "Uapi16Manifest" or starts with
+"Uapi16Manifest.", which the specification reserves for the manifest and
+the files that belong to it.
+No file object has such a name, but the file that a contents object names
+can.
 .TP
 .B UAPI16_NAME_PROBLEM_CONTROL_CHARACTER
-It has a control character: ASCII 0 to 31 or 127.
+The name contains a control character: ASCII 0 to 31 or 127.
 .TP
 .B UAPI16_NAME_PROBLEM_NONCHARACTER
-It has a Unicode noncharacter.
+The name contains a Unicode noncharacter.
 .TP
 .B UAPI16_NAME_PROBLEM_EMPTY_COMPONENT
-One of its components is empty: it begins or ends with a slash, or has two
-slashes in a row.
+A component of the name is empty: the name starts or ends with a slash, or
+has two slashes in a row.
 .TP
 .B UAPI16_NAME_PROBLEM_DOT_COMPONENT
-One of its components is "."
+A component of the name is "."
 or "..".
 .SS uapi16_manifest_problem_t
-Which rule of the specification a manifest or a file object breaks, as
+The rules of the specification that a manifest or a file object can break,
+as
 .BR uapi16_error_manifest_problem ()
-has it.
+returns them.
+Each rule has a name that never changes, given here in parentheses, which
 .BR uapi16_manifest_problem_name ()
-gives the name of each, which never changes.
+returns.
 .TP
 .B UAPI16_MANIFEST_PROBLEM_NOT_JSON
-A record is not valid JSON.
+A record is not valid JSON ("notJson").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY
 An object of a record has a key twice, which the specification does not
-permit.
+permit ("duplicateKey").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_INVALID_STRING
-A string holds what the specification does not permit in strings: a
-noncharacter or the NUL character, written as it is or with an escape.
+A string contains what the specification does not permit in strings: a
+Unicode noncharacter or U+0000, raw or escaped ("invalidString").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_NOT_OBJECT
-A record is not a JSON object.
+A record is not a JSON object ("notObject").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_NOT_UTF8
-A record is not UTF\-8.
+A record is not UTF\-8 ("notUtf8").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_NUL_BYTE
-A record contains a NUL byte.
+A record contains a null byte ("nulByte").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR
-A record does not start with the record separator.
+A record does not start with the record separator ("recordSeparator").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE
 A record is larger than
-.BR UAPI16_RECORD_SIZE_MAX ,
-the rule of
+.B UAPI16_RECORD_SIZE_MAX
+("recordTooLarge").
+.BR uapi16_error_manifest_problem ()
+returns it for
 .BR UAPI16_ERROR_TOO_LARGE ,
-and of a value that a setter refuses for its size, as
-.BR UAPI16_ERROR_INVALID_ARGUMENT .
+and for a value that a setter refuses as too large.
 .TP
 .B UAPI16_MANIFEST_PROBLEM_NO_OBJECTS
-The manifest holds no object at all.
+The manifest contains no object at all ("empty").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_NO_TRAILER
-The trailer object is missing.
+The trailer object is missing ("noTrailer").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_DATA_AFTER_TRAILER
-Data follows the trailer object.
+Data follows the trailer object ("dataAfterTrailer").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_FILE_AFTER_SIGNATURE
-A file object follows a signature object.
+A file object follows a signature object ("fileAfterSignature").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_INVALID_MEDIA_TYPE
-The media type is missing on the first object, is not a string, or is not
-the one of a manifest where it has to be.
+The first object has no media type, or a media type is not a string, or is
+not that of a manifest where the specification requires it ("mediaType").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_ROOT_HAS_NAME
-The root file object has a name.
+The root file object has a name ("firstHasName").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_ROOT_NOT_DIRECTORY
-The root file object is not a directory.
+The root file object is not a directory ("firstNotDirectory").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_NO_NAME
-An object after the first has no name.
+An object after the first one has no name ("noName").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_INVALID_NAME
-A name is not one a file object can have, for the rule
+A name is not one that a file object can have, for the rule that
 .BR uapi16_error_name_problem ()
-gives.
+returns ("invalidName").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_DUPLICATE_NAME
-Two objects carry the same name.
+Two objects have the same name ("duplicateName").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_MISPLACED
-A file object does not come right after the file object of its directory:
-the directory is not listed, or its entries ended.
+A file object is out of place: its directory is not listed, or the entries
+of its directory ended before it ("misplaced").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_OUT_OF_ORDER
-A file object comes after one it sorts before, in the order the manifest
-declares.
+A file object comes after one that it sorts before, in the order that the
+manifest declares ("outOfOrder").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_UNLISTED_FEATURE
-A file object has a field of a feature the manifest does not list in
+A file object has a field of a feature that the manifest does not list in
 .IR features ,
-whatever the field holds.
+whatever the field holds ("unlistedFeature").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_NO_TARGET
 A symbolic link has no target in a manifest that records the targets of
-symbolic links.
+symbolic links ("noTarget").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_UNKNOWN_TYPE
-An inode type the specification does not have.
+A file object has an inode type that the specification does not define
+("unknownType").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_WRONG_FIELD_TYPE
-A field is of the wrong JSON type or shape.
+A field has the wrong JSON type or shape ("fieldType").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE
-The value of a field is out of range.
+The value of a field is out of range ("fieldRange").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_FIELD_NOT_PERMITTED
-A field the object cannot have, whatever it holds: one its inode type does
-not permit, one only the root file object has on another object, or one
-only the other file objects have on the root file object.
+An object has a field that it cannot have, whatever the field holds: one
+that its inode type does not permit, one that only the root file object has
+on another object, or one that only the other file objects have on the root
+file object ("fieldNotPermitted").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_CONTRADICTION
-Two fields contradict each other.
+Two fields contradict each other ("contradiction").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS
-A contents object is malformed, there are more than
+A contents object is malformed, a file object has more than
 .B UAPI16_CONTENTS_MAX
-of them, or a regular file has
+of them, or the
 .I contents
-without one.
+field of a regular file is an empty list ("contents").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE
-A signature object is malformed.
+A signature object is malformed ("signature").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES
-The
+The field
 .I extendedAttributes
-field is malformed.
+is malformed ("extendedAttributes").
 .SH "RETURN VALUE"
+.BR uapi16_error_kind ()
+returns the kind, or 0 if
+.I error
+is NULL.
+.P
+.BR uapi16_error_errno ()
+returns the errno, or 0 if
+.I error
+is NULL.
+.P
+.BR uapi16_error_path ()
+returns the name, or NULL if the error is not about a file, or if
+.I error
+is NULL.
+.P
+.BR uapi16_error_hardlink_path ()
+returns the name, or NULL for an error of another kind, or if
+.I error
+is NULL.
+.P
+.BR uapi16_error_feature ()
+returns the feature, or
+.B UAPI16_FEATURE_NONE
+if the error is not about a feature, or if
+.I error
+is NULL.
+.P
+.BR uapi16_error_raw_name ()
+returns a pointer to the bytes, or NULL for an error of another kind, or if
+.I error
+is NULL.
+.I *ret_size
+is 0 in that case.
+.P
+.BR uapi16_error_name_problem ()
+and
+.BR uapi16_error_manifest_problem ()
+return the rule, or 0 for any other error, or if
+.I error
+is NULL.
+.P
+.BR uapi16_error_field ()
+returns the name, or NULL if the error is not about a field, or if
+.I error
+is NULL.
+.P
+.BR uapi16_error_record_number ()
+returns 0 on success, or a negative errno value on failure.
+.P
+.BR uapi16_error_message ()
+returns the message, which is NULL only if
+.I error
+is NULL.
+.P
+.BR uapi16_error_free ()
+returns NULL.
+.P
+.BR uapi16_manifest_problem_name ()
+returns the name, or NULL for a number that is not a rule of this version
+of the library, such as 0, which
+.BR uapi16_error_manifest_problem ()
+returns for an error that is not about a rule.
+.P
 .BR uapi16_error_freep ()
 returns no value.
+.SH ERRORS
+.TP
+.B EINVAL
+.RB ( uapi16_error_record_number ())
+.I error
+or
+.I ret_record_number
+is NULL.
+.TP
+.B ENODATA
+.RB ( uapi16_error_record_number ())
+The error is not about a record, such as an error of
+.BR uapi16_manifest_writer_add_object (3)
+or of
+.BR uapi16_manifest_writer_add_tree (3).
 .SH "SEE ALSO"
+.BR fork (2),
 .BR libuapi16 (3),
 .BR uapi16_feature_name (3),
 .BR uapi16_file_object (3),

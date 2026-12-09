@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_name_compare, uapi16_name_order_t \- compare names in the order of a manifest
+uapi16_name_compare, uapi16_name_order_t \- compare names in code point order
 .SH LIBRARY
 C library for UAPI.16 file manifests
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -23,48 +23,55 @@ C library for UAPI.16 file manifests
 .BI "int uapi16_name_compare(const char *" name ", const char *" other );
 .fi
 .SH DESCRIPTION
-Compares two names the way a manifest in code point order lists its file
+.BR uapi16_name_compare ()
+compares the names
+.I name
+and
+.I other
+in the order in which a manifest in code point order lists its file
 objects: component by component, each by its bytes, so that the name of a
 directory comes right before the names below it.
-Returns one of
-.I uapi16_name_order_t
-as an int:
-.B UAPI16_NAME_BEFORE
-where
-.I name
-comes before
-.IR other ,
-.B UAPI16_NAME_SAME
-where they are the same, and
-.B UAPI16_NAME_AFTER
-where
-.I name
-comes after
-.IR other .
-A comparison function of
-.BR qsort ()
-returns that as it is.
 This is not the order of
-.BR strcmp ():
+.BR strcmp (3):
 "a/x" comes before "a-b".
 NULL is the empty name, which comes first.
-Strings that are not UTF\-8 are no names, and they compare after the
-replacement.
+A string that is not UTF\-8 is not a name, and compares as if each invalid
+sequence were the replacement character U+FFFD.
 .SS uapi16_name_order_t
-Where one name comes to another in the code point order, as
-.BR uapi16_name_compare ()
-returns it.
-This is the one signed enum: its numbers are those a comparison function of
-.BR qsort ()
-returns.
+.I uapi16_name_order_t
+is the result of
+.BR uapi16_name_compare ():
+whether one name sorts before or after another in code point order, or is
+the same.
 .TP
 .B UAPI16_NAME_BEFORE
 The first name comes before the second.
 .TP
 .B UAPI16_NAME_SAME
-The two names are the same.
+The names are the same.
 .TP
 .B UAPI16_NAME_AFTER
 The first name comes after the second.
+.SH "RETURN VALUE"
+.BR uapi16_name_compare ()
+returns
+.B UAPI16_NAME_BEFORE
+if
+.I name
+comes before
+.IR other ,
+.B UAPI16_NAME_SAME
+if they are the same, and
+.B UAPI16_NAME_AFTER
+if
+.I name
+comes after
+.IR other ,
+as an int.
+A comparison function of
+.BR qsort (3)
+can return it unchanged.
 .SH "SEE ALSO"
-.BR libuapi16 (3)
+.BR libuapi16 (3),
+.BR qsort (3),
+.BR strcmp (3)

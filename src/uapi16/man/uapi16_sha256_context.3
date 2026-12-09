@@ -37,38 +37,51 @@ C library for UAPI.16 file manifests
 .BI "void uapi16_sha256_context_freep(uapi16_sha256_context **" sha256 );
 .fi
 .SH DESCRIPTION
-Computes the SHA\-256 hash of data that comes in pieces, such as the data
+A
+.I uapi16_sha256_context
+computes the SHA\-256 hash of data that comes in pieces, such as the data
 of a file while it is copied into an image.
-Made by
-.BR uapi16_sha256_context_new (),
-and freed by
-.BR uapi16_sha256_context_free ().
+.BR uapi16_sha256_context_new ()
+creates one, and
+.BR uapi16_sha256_context_free ()
+frees it.
 .P
-It is for the hashes a manifest records, of the data of files, and for what
-a caller checks against them.
-It is no digest to sign or to verify a signature with: a signer signs the
-signed part itself, see
+It computes the hashes of the data of files, both for a manifest that
+records them and for a caller that checks data against a manifest.
+A caller does not need it to sign a manifest or to verify a signature: a
+signer signs the signed part itself, see
 .BR uapi16_reader_set_signed_part_fn (3).
 .SS uapi16_sha256_context_new()
-Makes a computation that has taken no data yet, and stores it in
-.IR ret_sha256 .
-It is freed with
-.BR uapi16_sha256_context_free ().
+.BR uapi16_sha256_context_new ()
+creates a context that has received no data yet, and stores it in
+.IR *ret_sha256 .
 .SS uapi16_sha256_context_update()
-Takes the
+.BR uapi16_sha256_context_update ()
+adds the
 .I size
 bytes at
 .I data
-as more of the data.
+to the data whose hash the context computes.
+.I data
+may be NULL if
+.I size
+is 0.
 .SS uapi16_sha256_context_finish()
-Ends the computation and stores the hash of all the data in
-.IR ret_digest .
-A later finish stores the same hash, and a later update fails with
-.BR \-ESTALE .
+.BR uapi16_sha256_context_finish ()
+finishes the computation, and stores the hash of all the data in
+.IR *ret_digest .
+A later call to
+.BR uapi16_sha256_context_finish ()
+stores the same hash, and a later call to
+.BR uapi16_sha256_context_update ()
+fails with
+.BR ESTALE .
 .SS uapi16_sha256_context_free()
-Frees a computation.
-NULL is fine.
-Returns NULL.
+.BR uapi16_sha256_context_free ()
+frees
+.IR sha256 .
+.I sha256
+may be NULL.
 .SS uapi16_sha256_context_freep()
 .BR uapi16_sha256_context_freep ()
 frees
@@ -82,21 +95,57 @@ See
 for
 .BR UAPI16_NO_FREEP .
 .SS uapi16_sha256_digest_t
-A SHA\-256 hash.
+.I uapi16_sha256_digest_t
+holds a SHA\-256 hash.
 .SS Constants
 .TP
 .B UAPI16_SHA256_SIZE
-The size of a SHA\-256 hash in bytes: the length of
-.IR uapi16_sha256_digest_t 's
-bytes.
+The size of a SHA\-256 hash in bytes, the length of the array
+.I bytes
+of
+.IR uapi16_sha256_digest_t .
 .TP
 .B UAPI16_SHA256_QWORDS
-The number of 64-bit words of a SHA\-256 hash: the length of
-.IR uapi16_sha256_digest_t 's
-qwords.
+The number of 64-bit words of a SHA\-256 hash, the length of the array
+.I qwords
+of
+.IR uapi16_sha256_digest_t .
 .SH "RETURN VALUE"
+.BR uapi16_sha256_context_free ()
+returns NULL.
+.P
 .BR uapi16_sha256_context_freep ()
 returns no value.
+.P
+The other functions return 0 on success, or a negative errno value on
+failure.
+.SH ERRORS
+.TP
+.B ECHILD
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.B EINVAL
+.I sha256
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_sha256_context_update ())
+.I data
+is NULL and
+.I size
+is not 0, or
+.I size
+is larger than
+.BR PTRDIFF_MAX .
+.TP
+.B ESTALE
+.RB ( uapi16_sha256_context_update ())
+The context is finished.
 .SH "SEE ALSO"
+.BR fork (2),
 .BR libuapi16 (3),
 .BR uapi16_reader (3)
