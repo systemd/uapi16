@@ -173,12 +173,28 @@ jobs:
         # tree lists those crates for each of the two, and leaves out
         # procedural macros and the dependencies of builds and tests, which
         # are not linked. A crate without a license file fails the job.
+        #
+        # The toolchain has its license texts in share/doc/rust, as
+        # COPYRIGHT, LICENSE-APACHE and LICENSE-MIT in 1.85.0, and as
+        # COPYRIGHT.html and COPYRIGHT-library.html with the texts in
+        # licenses/ in newer ones, such as 1.100.1. The step copies the
+        # layout it finds, and a toolchain with neither fails the job. The
+        # check of the layout takes the list of what it copied.
         run: |
           licenses=$RUNNER_TEMP/$NAME/share/licenses/uapi16
           mkdir -p "$licenses/rust" "$licenses/crates"
           cp src/uapi16/LICENSE "$licenses/LICENSE"
           doc=$(rustc --print sysroot)/share/doc/rust
-          cp "$doc/COPYRIGHT" "$doc/LICENSE-APACHE" "$doc/LICENSE-MIT" "$licenses/rust/"
+          if [ -f "$doc/COPYRIGHT" ]; then
+            cp "$doc/COPYRIGHT" "$doc/LICENSE-APACHE" "$doc/LICENSE-MIT" "$licenses/rust/"
+          elif [ -f "$doc/COPYRIGHT.html" ] && [ -n "$(ls -A "$doc/licenses" 2> /dev/null)" ]; then
+            cp -r "$doc/COPYRIGHT.html" "$doc/COPYRIGHT-library.html" "$doc/licenses" "$licenses/rust/"
+          else
+            echo "::error::$doc has neither COPYRIGHT nor COPYRIGHT.html with licenses/"
+            exit 1
+          fi
+          (cd "$licenses/rust" && find . -mindepth 1 | sed 's|^\./||' | LC_ALL=C sort) > "$RUNNER_TEMP/rust"
+          echo "rust:" $(cat "$RUNNER_TEMP/rust")
           {
             cargo tree --locked -p uapi16 --features capi -e normal,no-proc-macro --prefix none \
               --format '{p}'
@@ -252,8 +268,8 @@ jobs:
               share share/man share/man/man1 "$man" share/bash-completion share/bash-completion/completions \
               "$bash" share/zsh share/zsh/site-functions "$zsh" share/fish share/fish/vendor_completions.d \
               "$fish" share/licenses "$licenses" "$licenses/LICENSE" "$licenses/rust" \
-              "$licenses/rust/COPYRIGHT" "$licenses/rust/LICENSE-APACHE" "$licenses/rust/LICENSE-MIT" \
               "$licenses/crates"
+            sed "s|^|$licenses/rust/|" "$RUNNER_TEMP/rust"
             sed "s|^|$licenses/crates/|" "$RUNNER_TEMP/crates"
           } | LC_ALL=C sort > "$RUNNER_TEMP/expected"
           find . -mindepth 1 ! -path "./$licenses/crates/*/*" | sed 's|^\./||' | LC_ALL=C sort \
