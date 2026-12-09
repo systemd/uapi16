@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_signature_object, uapi16_signature_object_new, uapi16_signature_object_set_mechanism, uapi16_signature_object_mechanism, uapi16_signature_object_set_key, uapi16_signature_object_key, uapi16_signature_object_set_data, uapi16_signature_object_data, uapi16_signature_object_set_extensions, uapi16_signature_object_add_extension, uapi16_signature_object_extensions, uapi16_signature_object_extension, uapi16_signature_object_extension_value, uapi16_signature_object_free, uapi16_signature_object_freep \- signature objects of a manifest
+uapi16_signature_object, uapi16_signature_object_new, uapi16_signature_object_set_mechanism, uapi16_signature_object_mechanism, uapi16_signature_object_set_key, uapi16_signature_object_key, uapi16_signature_object_set_data, uapi16_signature_object_data, uapi16_signature_object_set_extensions, uapi16_signature_object_add_extension, uapi16_signature_object_extensions, uapi16_signature_object_extension, uapi16_signature_object_extension_value, uapi16_signature_object_free, uapi16_signature_object_freep \- create, get and set signature objects
 .SH LIBRARY
 C library for UAPI.16 file manifests
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -68,143 +68,136 @@ C library for UAPI.16 file manifests
 .BI "        uapi16_signature_object **" signature );
 .fi
 .SH DESCRIPTION
-A signature object: a signature over the manifest up to the first signature
-object.
-Made by
+A
+.I uapi16_signature_object
+holds a signature over the signed part of a manifest, see
+.BR uapi16_reader_set_signed_part_fn (3).
+It also holds the name of its mechanism, such as "pkcs7", and data that
+identifies the key, such as its fingerprint.
+A manifest can carry several signature objects after its file objects.
 .BR uapi16_signature_object_new ()
-and by
-.BR uapi16_reader_next_signature (3),
-and freed by
-.BR uapi16_signature_object_free ().
+creates one,
+.BR uapi16_reader_next_signature (3)
+reads one, and
+.BR uapi16_signature_object_free ()
+frees it.
+The library reads and writes signature objects, but does not create or
+verify signatures itself.
 .P
-A manifest can carry several.
-The library reads and writes them, and neither makes nor verifies a
-signature: that takes an OpenPGP or an X.509 implementation.
-.P
-No signature covers a signature object itself.
-Its mechanism, its key and its extension fields are outside of the signed
-part, and anyone can add, change or remove them without breaking a
-signature.
-The key is only for picking the certificate a signature is verified with,
-and the extension fields are for nothing a signature is to vouch for.
-Metadata that a signature is to vouch for, such as what a manifest is for,
-goes into the root object, which is signed, see
+No signature covers a signature object.
+Anyone can add, change or remove its mechanism, its key and its extension
+fields without breaking a signature.
+The key only helps to pick the certificate to verify a signature with, and
+the extension fields must not carry anything that a signature is meant to
+vouch for.
+Metadata that a signature should cover, such as the purpose of a manifest,
+belongs in the root, which is signed, see
 .BR uapi16_file_object_add_extension (3).
 .P
-A key that signs manifests should sign nothing else.
-Nothing in a signature of the mechanism "pkcs7" marks it as the signature
-of a manifest: a detached signature of CMS that the key makes for another
-purpose over the same bytes, as for a kernel module, would verify as one.
+A setter stores what it is given, and checks only its arguments.
+A writer checks the whole object when it writes it.
 .SS uapi16_signature_object_new()
-Makes a signature object of the mechanism
-.IR mechanism ,
-without a key and without data, and stores it in
-.IR ret_signature .
-The specification has "openpgp" and "pkcs7".
+.BR uapi16_signature_object_new ()
+creates a signature object with the mechanism
+.I mechanism
+and without a key or data, and stores it in
+.IR *ret_signature .
+The specification defines the mechanisms "openpgp" and "pkcs7".
 .SS uapi16_signature_object_set_mechanism()
-Sets how the signature was made, its mechanism, to
+.BR uapi16_signature_object_set_mechanism ()
+sets the mechanism of the signature to
 .IR mechanism ,
 such as "openpgp" or "pkcs7".
-Every signature object has one, so NULL fails with
-.BR \-EINVAL ,
-as for the name of a file object.
+Every signature object has a mechanism, so it cannot be removed.
 .SS uapi16_signature_object_mechanism()
-Stores how the signature was made in
-.IR ret_mechanism :
-its mechanism.
-The string belongs to the object.
+.BR uapi16_signature_object_mechanism ()
+stores the mechanism of the signature in
+.IR *ret_mechanism .
 .SS uapi16_signature_object_set_key()
-Sets what identifies the key, such as its fingerprint: the
+.BR uapi16_signature_object_set_key ()
+sets the data that identifies the key of the signature, such as its
+fingerprint, to the
 .I size
 bytes at
 .IR key .
-A
+If
 .I key
-of NULL takes it away.
+is NULL, it removes the key.
 .SS uapi16_signature_object_key()
-Stores what identifies the key in
-.IR ret_key ,
+.BR uapi16_signature_object_key ()
+stores a pointer to the data that identifies the key in
+.IR *ret_key ,
 and its size in
-.IR ret_size .
-No NUL ends the bytes.
-.B \-ENODATA
-where the object has none.
-The bytes belong to the object.
+.IR *ret_size .
+The data is not null-terminated.
 .SS uapi16_signature_object_set_data()
-Sets the signature: the
+.BR uapi16_signature_object_set_data ()
+sets the signature itself to the
 .I size
 bytes at
 .IR data .
-A
+If
 .I data
-of NULL takes it away.
+is NULL, it removes the signature.
 .SS uapi16_signature_object_data()
-Stores the signature in
-.IR ret_data ,
+.BR uapi16_signature_object_data ()
+stores a pointer to the signature itself in
+.IR *ret_data ,
 and its size in
-.IR ret_size .
-No NUL ends the bytes.
-.B \-ENODATA
-where the object has none.
-The bytes belong to the object.
+.IR *ret_size .
+The data is not null-terminated.
 .SS uapi16_signature_object_set_extensions()
-Puts the
+.BR uapi16_signature_object_set_extensions ()
+replaces the extension fields of the signature object with the
 .I n_extensions
-extension fields at
-.I extensions
-in place of those of the signature object, as
+fields at
+.IR extensions ,
+as
 .BR uapi16_file_object_set_extensions (3)
 does for a file object.
+If
+.I extensions
+is NULL or
+.I n_extensions
+is 0, the object has no extension fields afterwards.
+On failure, the object is unchanged.
 .SS uapi16_signature_object_add_extension()
-Adds the extension field
+.BR uapi16_signature_object_add_extension ()
+adds the extension field
 .I name
 with the JSON text
 .I value
-as its value to the signature object, or gives it that value, as
+as its value, or sets the value of the field if the object already has it,
+as
 .BR uapi16_file_object_add_extension (3)
-does for a file object, which says what it takes and how it refuses the
-rest.
+does for a file object.
 .SS uapi16_signature_object_extensions()
-Stores in
-.I ret_count
-how many extension fields the signature object has, 0 for none.
-No signature covers them: anyone can add, change or remove them without
-breaking one, see
-.IR uapi16_signature_object .
-.SS uapi16_signature_object_extension()
-Stores in
-.I ret_extension
-the extension field number
-.I index
-of the signature object, counting from 0 in the order of the names.
-An
-.I index
-that is not below the count of
 .BR uapi16_signature_object_extensions ()
-fails with
-.BR \-EINVAL .
-The name and the value belong to the object and live until it is changed or
-freed.
-No signature covers the field, see
-.IR uapi16_signature_object .
+stores the number of extension fields of the signature object in
+.IR *ret_count .
+.SS uapi16_signature_object_extension()
+.BR uapi16_signature_object_extension ()
+stores the extension field at
+.I index
+in
+.IR *ret_extension ,
+counting from 0 in the order of the names.
+The name and the value belong to the object, and stay valid until the
+extension fields are changed or the object is freed.
 .SS uapi16_signature_object_extension_value()
-Stores in
-.I ret_value
-the value of the extension field
+.BR uapi16_signature_object_extension_value ()
+stores the value of the extension field
 .I name
-of the signature object.
-.B \-ENODATA
-where it has no field of that name, which is so for every name that is not
-of the form x<Vendor>Foobar, and
-.B \-EINVAL
-for a name that is not UTF\-8.
-The value belongs to the object and lives until it is changed or freed.
-No signature covers the field, see
-.IR uapi16_signature_object .
+in
+.IR *ret_value .
+The value belongs to the object, and stays valid until the extension fields
+are changed or the object is freed.
 .SS uapi16_signature_object_free()
-Frees a signature object.
-NULL is fine.
-Returns NULL.
+.BR uapi16_signature_object_free ()
+frees
+.IR signature .
+.I signature
+may be NULL.
 .SS uapi16_signature_object_freep()
 .BR uapi16_signature_object_freep ()
 frees
@@ -218,9 +211,97 @@ See
 for
 .BR UAPI16_NO_FREEP .
 .SH "RETURN VALUE"
+.BR uapi16_signature_object_free ()
+returns NULL.
+.P
 .BR uapi16_signature_object_freep ()
 returns no value.
+.P
+The other functions return 0 on success, or a negative errno value on
+failure.
+.SH ERRORS
+.TP
+.BR ECHILD " (" UAPI16_ERROR_INVALID_ARGUMENT )
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I signature
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I reterr_error
+points to a pointer that is not NULL, such as an error that was not freed.
+In that case, the function stores no error.
+.TP
+.B EINVAL
+.RB ( uapi16_signature_object_new (),
+.BR uapi16_signature_object_set_mechanism (),
+.BR uapi16_signature_object_extension_value ())
+.I mechanism
+or
+.I name
+is NULL or not UTF\-8.
+.TP
+.B EINVAL
+.RB ( uapi16_signature_object_set_key (),
+.BR uapi16_signature_object_set_data ())
+.I size
+is larger than
+.BR PTRDIFF_MAX .
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_signature_object_set_extensions ())
+A field has a name or a value that
+.BR uapi16_signature_object_add_extension ()
+refuses, or two fields have the same name.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_signature_object_add_extension ())
+.I name
+or
+.I value
+is NULL,
+.I name
+is not the name of an extension field, or
+.I value
+is not a JSON value that a reader accepts, see
+.BR uapi16_file_object_add_extension (3).
+.BR uapi16_error_name_problem (3)
+and
+.BR uapi16_error_manifest_problem (3)
+return the reason.
+.TP
+.B EINVAL
+.RB ( uapi16_signature_object_extension ())
+.I index
+is not smaller than the number that
+.BR uapi16_signature_object_extensions ()
+stores.
+.TP
+.B ENODATA
+.RB ( uapi16_signature_object_key ())
+The object has no key.
+.TP
+.B ENODATA
+.RB ( uapi16_signature_object_data ())
+The object has no signature.
+.TP
+.B ENODATA
+.RB ( uapi16_signature_object_extension_value ())
+The object has no extension field of that name.
+.SH NOTES
+A key that signs manifests should sign nothing else.
+Nothing in a signature of the mechanism "pkcs7" marks it as the signature
+of a manifest, so a detached CMS signature by the same key over the same
+bytes for another purpose, such as for a kernel module, verifies as a
+signature of the manifest.
 .SH "SEE ALSO"
+.BR fork (2),
 .BR libuapi16 (3),
+.BR uapi16_error (3),
 .BR uapi16_file_object_set_extensions (3),
 .BR uapi16_reader (3)

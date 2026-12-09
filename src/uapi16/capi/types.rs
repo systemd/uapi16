@@ -456,26 +456,26 @@ pub(super) enum uapi16_read_t {
     UAPI16_READ_ROOT = 4,
 }
 
-/// The verdict of a verifier on one signature object, see
-/// uapi16_verify_fn_t. Only UAPI16_VERDICT_VERIFIED counts. Its number is
-/// none of 0, 1 and true, so that no verifier says it by accident.
+/// A uapi16_verify_fn_t stores one of these verdicts for a signature
+/// object. Only UAPI16_VERDICT_VERIFIED counts. Its value does not fit in
+/// 32 bits, so that a verifier that stores true or 1 by mistake does not
+/// accept a signature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_verdict_t {
-    /// The verifier checked the signature against the signed part, and it
-    /// does not hold.
+    /// The verifier checked the signature against the signed part, and the
+    /// signature is not valid.
     UAPI16_VERDICT_BAD = 0,
-    /// The signature decides nothing: it is not the verifier's to judge, as
-    /// it has no key that the signature names or doesn't take its
-    /// algorithm, or it holds but doesn't complete what the verifier needs
-    /// yet, such as several keys that all have to sign. It counts no more
-    /// than UAPI16_VERDICT_BAD does, and an error says which came.
+    /// The verifier cannot use the signature: it has no key that the
+    /// signature names, it does not support the algorithm, or the signature
+    /// is valid but does not yet complete a set of required signatures. The
+    /// library treats it as UAPI16_VERDICT_BAD, but the error of a reader
+    /// that fails distinguishes the two.
     UAPI16_VERDICT_DECLINED = 1,
     /// The verifier checked the signature against the signed part with a
-    /// key it trusts, it holds, and the verifier needs no other: where it
-    /// needs several signatures, this is the one that completes them. A
-    /// magic number above 32 bits, which no callback reaches by returning 1
-    /// or by storing true, an int or nothing.
+    /// key that it trusts, the signature is valid, and the verifier needs no
+    /// other signature. If the verifier needs several signatures, this is
+    /// the verdict for the one that completes the set.
     UAPI16_VERDICT_VERIFIED = 0x417274687572,
 }
 
@@ -842,23 +842,50 @@ pub const UAPI16_NAME_MAX: usize = 4095;
 
 const _: () = assert!(UAPI16_NAME_MAX == Name::MAX_LEN);
 
-/// Takes a piece of the signed part of a manifest: the `size` bytes at
-/// `data`, which are there during the call only, with the `userdata` its
-/// caller passed with it. Returns 0, or a negative errno, see
-/// uapi16_reader_set_signed_part_fn().
+/// A uapi16_signed_part_fn_t receives a piece of the signed part of a
+/// manifest: the `size` bytes at `data`, which are valid only during the
+/// call. `userdata` is the pointer that was passed with the callback.
+/// uapi16_reader_set_signed_part_fn() describes the pieces that a reader
+/// passes, and uapi16_writer_set_signed_part_fn() and
+/// uapi16_manifest_writer_set_signed_part_fn() those of a writer.
+///
+/// Return value: The callback returns 0, or another nonnegative number, on
+/// success, or a negative errno value on failure. A failure ends the reader
+/// or the writer, and the function that ran the callback fails with that
+/// errno and the kind UAPI16_ERROR_CALLBACK.
+///
+/// Errors: If the callback fails, the function that ran it fails with the
+/// errno that the callback returned, except in these cases:
+///
+/// - EIO (UAPI16_ERROR_CALLBACK): The callback returned -EAGAIN,
+///   -EWOULDBLOCK or -EINTR, or a number below -4095. The message of the
+///   error states what the callback returned.
 pub(super) type uapi16_signed_part_fn_t =
     Option<unsafe extern "C-unwind" fn(data: *const c_void, size: usize, userdata: *mut c_void) -> c_int>;
 
-/// Judges the signature object `signature` against the signed part of a
-/// manifest, which the verifier had in full before, and stores its verdict
-/// in `ret_verdict`, which holds UAPI16_VERDICT_BAD when the call starts, see
-/// uapi16_verifier_ops_t. Returns 0, or any other number that is not
-/// negative, where it judged. A negative errno fails the call that runs it
-/// with UAPI16_ERROR_CALLBACK, and ends the reader or the writer.
-/// `signature` is there during the call only: the callback reads it with
-/// the getters of uapi16_signature_object, and neither changes nor frees
-/// it. Its strings are as the manifest has them, see the top of this file,
-/// so a callback that prints one escapes it.
+/// A uapi16_verify_fn_t checks the signature object `signature` against
+/// the signed part of the manifest, which the verifier has received in
+/// full, and stores its verdict in `*ret_verdict`. `*ret_verdict` holds
+/// UAPI16_VERDICT_BAD when the call starts. `userdata` is the pointer that
+/// was passed with the verifier.
+///
+/// `signature` is valid only during the call. The callback may read it with
+/// the getters of uapi16_signature_object(3), but must not change or free
+/// it. Its strings are as in the manifest and can contain control
+/// characters, so a callback that prints one must escape it.
+///
+/// Return value: The callback returns 0, or another nonnegative number, on
+/// success, or a negative errno value on failure. A failure ends the reader
+/// or the writer, and the function that ran the callback fails with that
+/// errno and the kind UAPI16_ERROR_CALLBACK.
+///
+/// Errors:
+///
+/// - EIO (UAPI16_ERROR_CALLBACK): The callback returned -EAGAIN,
+///   -EWOULDBLOCK or -EINTR, or a number below -4095. The message of the
+///   error states what the callback returned.
+/// - EOPNOTSUPP (UAPI16_ERROR_CALLBACK): The callback stored a verdict that
+///   this version of the library does not define.
 pub(super) type uapi16_verify_fn_t = Option<
     unsafe extern "C-unwind" fn(
         signature: *const uapi16_signature_object,
@@ -867,31 +894,46 @@ pub(super) type uapi16_verify_fn_t = Option<
     ) -> c_int,
 >;
 
-/// Summary: callbacks that receive the signed part and verify signature objects
+/// Summary: callbacks of a signature verifier
 ///
-/// The callbacks of a verifier, see uapi16_reader_set_verifier(),
-/// uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier().
-/// They get the `userdata` of the call that set the verifier, which the
-/// struct doesn't hold: so one static const table of them serves every
-/// reader and writer, each with a verifier of its own, as one
-/// file_operations serves every open file. The call copies the struct.
+/// A uapi16_verifier_ops_t holds the callbacks of a verifier, which
+/// uapi16_reader_set_verifier(), uapi16_writer_set_verifier() and
+/// uapi16_manifest_writer_set_verifier() set. `signed_part` receives the
+/// signed part of the manifest, and `verify` checks each signature object
+/// against it and returns its verdict. The library does not create or
+/// verify signatures itself. The verifier does, with keys that the caller
+/// trusts.
 ///
-/// The struct only grows, at its end, and each field it gets later is a
-/// callback that NULL leaves unused. A call takes its size, and reads it as
-/// copy_struct_from_user() does: a smaller struct, of an earlier header,
-/// has the fields it lacks NULL, and a larger one, of a later header, fails
-/// with -E2BIG where a field this library doesn't know is set, rather than
-/// have that callback go unused.
+/// The callbacks receive the `userdata` that was passed to the function
+/// that set the verifier, which the struct does not hold. That function
+/// copies the struct, so one static uapi16_verifier_ops_t can serve every
+/// reader and writer.
+///
+/// A later version of the library can add callbacks at the end of the
+/// struct. A NULL callback is not called. The functions that take the
+/// struct also take its size, and the caller passes sizeof() of its struct.
+/// A function that takes a smaller struct from an earlier uapi16.h treats
+/// the missing callbacks as NULL, and fails with E2BIG for a larger struct
+/// from a later uapi16.h that sets a callback this version does not know.
+///
+/// Notes: A callback runs inside a function of the library, on the calling
+/// thread. It may use the library on other objects, such as
+/// uapi16_sha256_context_update() on a hash that it computes. It must not
+/// use the reader or the writer that runs it, including its free function,
+/// or anything that object owns, such as the root of a reader, or anything
+/// that the running function was given or stores into, such as
+/// `*ret_object`, except the signature object that `verify` is given. A
+/// callback must return normally, not through longjmp(3). A C++ exception
+/// that leaves a callback aborts the process.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct uapi16_verifier_ops_t {
-    /// Takes the signed part of the manifest, piece by piece, as
-    /// uapi16_signed_part_fn_t says, such as to hash it. A reader needs it.
-    /// A writer calls it only where the verifier was set before the writer
-    /// wrote its signed part.
+    /// Receives the signed part of the manifest piece by piece, see
+    /// uapi16_signed_part_fn_t. A reader needs it. A writer calls it only if
+    /// the verifier was set before the writer wrote the signed part.
     pub(super) signed_part: uapi16_signed_part_fn_t,
-    /// Judges a signature object, as uapi16_verify_fn_t says. A reader and
-    /// a writer need it.
+    /// Checks a signature object and stores its verdict, see
+    /// uapi16_verify_fn_t. A reader and a writer need it.
     pub(super) verify: uapi16_verify_fn_t,
 }
 

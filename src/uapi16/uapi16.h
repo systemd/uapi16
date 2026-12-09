@@ -1502,9 +1502,10 @@ typedef uint64_t uapi16_validity_t;
 #endif // __cplusplus
 
 /**
- * The verdict of a verifier on one signature object, see
- * uapi16_verify_fn_t. Only UAPI16_VERDICT_VERIFIED counts. Its number is
- * none of 0, 1 and true, so that no verifier says it by accident.
+ * A uapi16_verify_fn_t stores one of these verdicts for a signature
+ * object. Only UAPI16_VERDICT_VERIFIED counts. Its value does not fit in
+ * 32 bits, so that a verifier that stores true or 1 by mistake does not
+ * accept a signature.
  */
 enum uapi16_verdict_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -1512,24 +1513,23 @@ enum uapi16_verdict_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * The verifier checked the signature against the signed part, and it
-         * does not hold.
+         * The verifier checked the signature against the signed part, and the
+         * signature is not valid.
          */
         UAPI16_VERDICT_BAD = 0,
         /**
-         * The signature decides nothing: it is not the verifier's to judge, as
-         * it has no key that the signature names or doesn't take its
-         * algorithm, or it holds but doesn't complete what the verifier needs
-         * yet, such as several keys that all have to sign. It counts no more
-         * than UAPI16_VERDICT_BAD does, and an error says which came.
+         * The verifier cannot use the signature: it has no key that the
+         * signature names, it does not support the algorithm, or the signature
+         * is valid but does not yet complete a set of required signatures. The
+         * library treats it as UAPI16_VERDICT_BAD, but the error of a reader
+         * that fails distinguishes the two.
          */
         UAPI16_VERDICT_DECLINED = 1,
         /**
          * The verifier checked the signature against the signed part with a
-         * key it trusts, it holds, and the verifier needs no other: where it
-         * needs several signatures, this is the one that completes them. A
-         * magic number above 32 bits, which no callback reaches by returning 1
-         * or by storing true, an int or nothing.
+         * key that it trusts, the signature is valid, and the verifier needs no
+         * other signature. If the verifier needs several signatures, this is
+         * the verdict for the one that completes the set.
          */
         UAPI16_VERDICT_VERIFIED = 71959835080050,
 };
@@ -1861,29 +1861,43 @@ typedef struct uapi16_reader uapi16_reader;
 typedef struct uapi16_sha256_context uapi16_sha256_context;
 
 /**
- * Summary: signature objects of a manifest
+ * Summary: create, get and set signature objects
  *
- * A signature object: a signature over the manifest up to the first
- * signature object. Made by uapi16_signature_object_new() and by
- * uapi16_reader_next_signature(), and freed by
- * uapi16_signature_object_free().
+ * A uapi16_signature_object holds a signature over the signed part of a
+ * manifest, see uapi16_reader_set_signed_part_fn(). It also holds the
+ * name of its mechanism, such as "pkcs7", and data that identifies the
+ * key, such as its fingerprint. A manifest can carry several signature
+ * objects after its file objects. uapi16_signature_object_new() creates
+ * one, uapi16_reader_next_signature() reads one, and
+ * uapi16_signature_object_free() frees it. The library reads and writes
+ * signature objects, but does not create or verify signatures itself.
  *
- * A manifest can carry several. The library reads and writes them, and
- * neither makes nor verifies a signature: that takes an OpenPGP or an X.509
- * implementation.
+ * No signature covers a signature object. Anyone can add, change or remove
+ * its mechanism, its key and its extension fields without breaking a
+ * signature. The key only helps to pick the certificate to verify a
+ * signature with, and the extension fields must not carry anything that a
+ * signature is meant to vouch for. Metadata that a signature should cover,
+ * such as the purpose of a manifest, belongs in the root, which is signed,
+ * see uapi16_file_object_add_extension().
  *
- * No signature covers a signature object itself. Its mechanism, its key and
- * its extension fields are outside of the signed part, and anyone can add,
- * change or remove them without breaking a signature. The key is only for
- * picking the certificate a signature is verified with, and the extension
- * fields are for nothing a signature is to vouch for. Metadata that a
- * signature is to vouch for, such as what a manifest is for, goes into the
- * root object, which is signed, see uapi16_file_object_add_extension().
+ * A setter stores what it is given, and checks only its arguments. A
+ * writer checks the whole object when it writes it.
  *
- * A key that signs manifests should sign nothing else. Nothing in a
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `signature` is NULL, or one of
+ *   the `ret_` arguments is NULL.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `reterr_error` points to a
+ *   pointer that is not NULL, such as an error that was not freed. In that
+ *   case, the function stores no error.
+ * - ECHILD (UAPI16_ERROR_INVALID_ARGUMENT): The function was called in the
+ *   child of a fork(2) with an object that the parent created.
+ *
+ * Notes: A key that signs manifests should sign nothing else. Nothing in a
  * signature of the mechanism "pkcs7" marks it as the signature of a
- * manifest: a detached signature of CMS that the key makes for another
- * purpose over the same bytes, as for a kernel module, would verify as one.
+ * manifest, so a detached CMS signature by the same key over the same
+ * bytes for another purpose, such as for a kernel module, verifies as a
+ * signature of the manifest.
  */
 typedef struct uapi16_signature_object uapi16_signature_object;
 
@@ -1918,57 +1932,99 @@ typedef struct uapi16_writer uapi16_writer;
 typedef uint64_t uapi16_add_flags_t;
 
 /**
- * Takes a piece of the signed part of a manifest: the `size` bytes at
- * `data`, which are there during the call only, with the `userdata` its
- * caller passed with it. Returns 0, or a negative errno, see
- * uapi16_reader_set_signed_part_fn().
+ * A uapi16_signed_part_fn_t receives a piece of the signed part of a
+ * manifest: the `size` bytes at `data`, which are valid only during the
+ * call. `userdata` is the pointer that was passed with the callback.
+ * uapi16_reader_set_signed_part_fn() describes the pieces that a reader
+ * passes, and uapi16_writer_set_signed_part_fn() and
+ * uapi16_manifest_writer_set_signed_part_fn() those of a writer.
+ *
+ * Return value: The callback returns 0, or another nonnegative number, on
+ * success, or a negative errno value on failure. A failure ends the reader
+ * or the writer, and the function that ran the callback fails with that
+ * errno and the kind UAPI16_ERROR_CALLBACK.
+ *
+ * Errors: If the callback fails, the function that ran it fails with the
+ * errno that the callback returned, except in these cases:
+ *
+ * - EIO (UAPI16_ERROR_CALLBACK): The callback returned -EAGAIN,
+ *   -EWOULDBLOCK or -EINTR, or a number below -4095. The message of the
+ *   error states what the callback returned.
  */
 typedef int (*uapi16_signed_part_fn_t)(const void *data, size_t size, void *userdata);
 
 /**
- * Judges the signature object `signature` against the signed part of a
- * manifest, which the verifier had in full before, and stores its verdict
- * in `ret_verdict`, which holds UAPI16_VERDICT_BAD when the call starts, see
- * uapi16_verifier_ops_t. Returns 0, or any other number that is not
- * negative, where it judged. A negative errno fails the call that runs it
- * with UAPI16_ERROR_CALLBACK, and ends the reader or the writer.
- * `signature` is there during the call only: the callback reads it with
- * the getters of uapi16_signature_object, and neither changes nor frees
- * it. Its strings are as the manifest has them, see the top of this file,
- * so a callback that prints one escapes it.
+ * A uapi16_verify_fn_t checks the signature object `signature` against
+ * the signed part of the manifest, which the verifier has received in
+ * full, and stores its verdict in `*ret_verdict`. `*ret_verdict` holds
+ * UAPI16_VERDICT_BAD when the call starts. `userdata` is the pointer that
+ * was passed with the verifier.
+ *
+ * `signature` is valid only during the call. The callback may read it with
+ * the getters of uapi16_signature_object(3), but must not change or free
+ * it. Its strings are as in the manifest and can contain control
+ * characters, so a callback that prints one must escape it.
+ *
+ * Return value: The callback returns 0, or another nonnegative number, on
+ * success, or a negative errno value on failure. A failure ends the reader
+ * or the writer, and the function that ran the callback fails with that
+ * errno and the kind UAPI16_ERROR_CALLBACK.
+ *
+ * Errors:
+ *
+ * - EIO (UAPI16_ERROR_CALLBACK): The callback returned -EAGAIN,
+ *   -EWOULDBLOCK or -EINTR, or a number below -4095. The message of the
+ *   error states what the callback returned.
+ * - EOPNOTSUPP (UAPI16_ERROR_CALLBACK): The callback stored a verdict that
+ *   this version of the library does not define.
  */
 typedef int (*uapi16_verify_fn_t)(const uapi16_signature_object *signature,
                                   void *userdata,
                                   uapi16_verdict_t *ret_verdict);
 
 /**
- * Summary: callbacks that receive the signed part and verify signature objects
+ * Summary: callbacks of a signature verifier
  *
- * The callbacks of a verifier, see uapi16_reader_set_verifier(),
- * uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier().
- * They get the `userdata` of the call that set the verifier, which the
- * struct doesn't hold: so one static const table of them serves every
- * reader and writer, each with a verifier of its own, as one
- * file_operations serves every open file. The call copies the struct.
+ * A uapi16_verifier_ops_t holds the callbacks of a verifier, which
+ * uapi16_reader_set_verifier(), uapi16_writer_set_verifier() and
+ * uapi16_manifest_writer_set_verifier() set. `signed_part` receives the
+ * signed part of the manifest, and `verify` checks each signature object
+ * against it and returns its verdict. The library does not create or
+ * verify signatures itself. The verifier does, with keys that the caller
+ * trusts.
  *
- * The struct only grows, at its end, and each field it gets later is a
- * callback that NULL leaves unused. A call takes its size, and reads it as
- * copy_struct_from_user() does: a smaller struct, of an earlier header,
- * has the fields it lacks NULL, and a larger one, of a later header, fails
- * with -E2BIG where a field this library doesn't know is set, rather than
- * have that callback go unused.
+ * The callbacks receive the `userdata` that was passed to the function
+ * that set the verifier, which the struct does not hold. That function
+ * copies the struct, so one static uapi16_verifier_ops_t can serve every
+ * reader and writer.
+ *
+ * A later version of the library can add callbacks at the end of the
+ * struct. A NULL callback is not called. The functions that take the
+ * struct also take its size, and the caller passes sizeof() of its struct.
+ * A function that takes a smaller struct from an earlier uapi16.h treats
+ * the missing callbacks as NULL, and fails with E2BIG for a larger struct
+ * from a later uapi16.h that sets a callback this version does not know.
+ *
+ * Notes: A callback runs inside a function of the library, on the calling
+ * thread. It may use the library on other objects, such as
+ * uapi16_sha256_context_update() on a hash that it computes. It must not
+ * use the reader or the writer that runs it, including its free function,
+ * or anything that object owns, such as the root of a reader, or anything
+ * that the running function was given or stores into, such as
+ * `*ret_object`, except the signature object that `verify` is given. A
+ * callback must return normally, not through longjmp(3). A C++ exception
+ * that leaves a callback aborts the process.
  */
 typedef struct {
         /**
-         * Takes the signed part of the manifest, piece by piece, as
-         * uapi16_signed_part_fn_t says, such as to hash it. A reader needs it.
-         * A writer calls it only where the verifier was set before the writer
-         * wrote its signed part.
+         * Receives the signed part of the manifest piece by piece, see
+         * uapi16_signed_part_fn_t. A reader needs it. A writer calls it only if
+         * the verifier was set before the writer wrote the signed part.
          */
         uapi16_signed_part_fn_t signed_part;
         /**
-         * Judges a signature object, as uapi16_verify_fn_t says. A reader and
-         * a writer need it.
+         * Checks a signature object and stores its verdict, see
+         * uapi16_verify_fn_t. A reader and a writer need it.
          */
         uapi16_verify_fn_t verify;
 } uapi16_verifier_ops_t;
@@ -3458,34 +3514,56 @@ int uapi16_writer_finish_unsigned(uapi16_writer *writer,
 uapi16_writer *uapi16_writer_free(uapi16_writer *writer);
 
 /**
- * Makes a signature object of the mechanism `mechanism`, without a key and
- * without data, and stores it in `ret_signature`. The specification has
- * "openpgp" and "pkcs7".
+ * uapi16_signature_object_new() creates a signature object with the
+ * mechanism `mechanism` and without a key or data, and stores it in
+ * `*ret_signature`. The specification defines the mechanisms "openpgp" and
+ * "pkcs7".
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `mechanism` is NULL or not UTF-8.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_new(const char *mechanism,
                                 uapi16_signature_object **ret_signature);
 
 /**
- * Sets how the signature was made, its mechanism, to `mechanism`, such as
- * "openpgp" or "pkcs7". Every signature object has one, so NULL fails with
- * -EINVAL, as for the name of a file object.
+ * uapi16_signature_object_set_mechanism() sets the mechanism of the
+ * signature to `mechanism`, such as "openpgp" or "pkcs7". Every signature
+ * object has a mechanism, so it cannot be removed.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `mechanism` is NULL or not UTF-8.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_set_mechanism(uapi16_signature_object *signature,
                                           const char *mechanism);
 
 /**
- * Stores how the signature was made in `ret_mechanism`: its mechanism. The
- * string belongs to the object.
+ * uapi16_signature_object_mechanism() stores the mechanism of the
+ * signature in `*ret_mechanism`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_mechanism(const uapi16_signature_object *signature,
                                       const char **ret_mechanism);
 
 /**
- * Sets what identifies the key, such as its fingerprint: the `size` bytes
- * at `key`. A `key` of NULL takes it away.
+ * uapi16_signature_object_set_key() sets the data that identifies the key
+ * of the signature, such as its fingerprint, to the `size` bytes at `key`.
+ * If `key` is NULL, it removes the key.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `size` is larger than PTRDIFF_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_set_key(uapi16_signature_object *signature,
@@ -3493,9 +3571,15 @@ int uapi16_signature_object_set_key(uapi16_signature_object *signature,
                                     size_t size);
 
 /**
- * Stores what identifies the key in `ret_key`, and its size in `ret_size`. No
- * NUL ends the bytes. -ENODATA where the object has none. The bytes belong
- * to the object.
+ * uapi16_signature_object_key() stores a pointer to the data that
+ * identifies the key in `*ret_key`, and its size in `*ret_size`. The data
+ * is not null-terminated.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no key.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_key(const uapi16_signature_object *signature,
@@ -3503,8 +3587,14 @@ int uapi16_signature_object_key(const uapi16_signature_object *signature,
                                 size_t *ret_size);
 
 /**
- * Sets the signature: the `size` bytes at `data`. A `data` of NULL takes it
- * away.
+ * uapi16_signature_object_set_data() sets the signature itself to the
+ * `size` bytes at `data`. If `data` is NULL, it removes the signature.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `size` is larger than PTRDIFF_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_set_data(uapi16_signature_object *signature,
@@ -3512,9 +3602,15 @@ int uapi16_signature_object_set_data(uapi16_signature_object *signature,
                                      size_t size);
 
 /**
- * Stores the signature in `ret_data`, and its size in `ret_size`. No NUL ends
- * the bytes. -ENODATA where the object has none. The bytes belong to the
- * object.
+ * uapi16_signature_object_data() stores a pointer to the signature itself
+ * in `*ret_data`, and its size in `*ret_size`. The data is not
+ * null-terminated.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - ENODATA: The object has no signature.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_data(const uapi16_signature_object *signature,
@@ -3522,9 +3618,19 @@ int uapi16_signature_object_data(const uapi16_signature_object *signature,
                                  size_t *ret_size);
 
 /**
- * Puts the `n_extensions` extension fields at `extensions` in place of
- * those of the signature object, as uapi16_file_object_set_extensions()
- * does for a file object.
+ * uapi16_signature_object_set_extensions() replaces the extension fields
+ * of the signature object with the `n_extensions` fields at `extensions`,
+ * as uapi16_file_object_set_extensions() does for a file object. If
+ * `extensions` is NULL or `n_extensions` is 0, the object has no extension
+ * fields afterwards. On failure, the object is unchanged.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): A field has a name or a value
+ *   that uapi16_signature_object_add_extension() refuses, or two fields
+ *   have the same name.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_set_extensions(uapi16_signature_object *signature,
@@ -3533,10 +3639,20 @@ int uapi16_signature_object_set_extensions(uapi16_signature_object *signature,
                                            uapi16_error **reterr_error);
 
 /**
- * Adds the extension field `name` with the JSON text `value` as its value
- * to the signature object, or gives it that value, as
- * uapi16_file_object_add_extension() does for a file object, which says
- * what it takes and how it refuses the rest.
+ * uapi16_signature_object_add_extension() adds the extension field `name`
+ * with the JSON text `value` as its value, or sets the value of the field
+ * if the object already has it, as uapi16_file_object_add_extension() does
+ * for a file object.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` or `value` is NULL,
+ *   `name` is not the name of an extension field, or `value` is not a JSON
+ *   value that a reader accepts, see uapi16_file_object_add_extension().
+ *   uapi16_error_name_problem() and uapi16_error_manifest_problem() return
+ *   the reason.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_add_extension(uapi16_signature_object *signature,
@@ -3545,21 +3661,27 @@ int uapi16_signature_object_add_extension(uapi16_signature_object *signature,
                                           uapi16_error **reterr_error);
 
 /**
- * Stores in `ret_count` how many extension fields the signature object
- * has, 0 for none. No signature covers them: anyone can add, change or
- * remove them without breaking one, see uapi16_signature_object.
+ * uapi16_signature_object_extensions() stores the number of extension
+ * fields of the signature object in `*ret_count`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_extensions(const uapi16_signature_object *signature,
                                        size_t *ret_count);
 
 /**
- * Stores in `ret_extension` the extension field number `index` of the
- * signature object, counting from 0 in the order of the names. An `index`
- * that is not below the count of uapi16_signature_object_extensions() fails
- * with -EINVAL. The name and the value belong to the object and live until
- * it is changed or freed. No signature covers the field, see
- * uapi16_signature_object.
+ * uapi16_signature_object_extension() stores the extension field at
+ * `index` in `*ret_extension`, counting from 0 in the order of the names.
+ * The name and the value belong to the object, and stay valid until the
+ * extension fields are changed or the object is freed.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `index` is not smaller than the number that
+ *   uapi16_signature_object_extensions() stores.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_extension(const uapi16_signature_object *signature,
@@ -3567,12 +3689,17 @@ int uapi16_signature_object_extension(const uapi16_signature_object *signature,
                                       uapi16_extension_t *ret_extension);
 
 /**
- * Stores in `ret_value` the value of the extension field `name` of the
- * signature object. -ENODATA where it has no field of that name, which is
- * so for every name that is not of the form x<Vendor>Foobar, and -EINVAL
- * for a name that is not UTF-8. The value belongs to the object and lives
- * until it is changed or freed. No signature covers the field, see
- * uapi16_signature_object.
+ * uapi16_signature_object_extension_value() stores the value of the
+ * extension field `name` in `*ret_value`. The value belongs to the object,
+ * and stays valid until the extension fields are changed or the object is
+ * freed.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `name` is NULL or not UTF-8.
+ * - ENODATA: The object has no extension field of that name.
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_extension_value(const uapi16_signature_object *signature,
@@ -3580,7 +3707,10 @@ int uapi16_signature_object_extension_value(const uapi16_signature_object *signa
                                             const char **ret_value);
 
 /**
- * Frees a signature object. NULL is fine. Returns NULL.
+ * uapi16_signature_object_free() frees `signature`. `signature` may be
+ * NULL.
+ *
+ * Return value: NULL.
  */
 uapi16_signature_object *uapi16_signature_object_free(uapi16_signature_object *signature);
 

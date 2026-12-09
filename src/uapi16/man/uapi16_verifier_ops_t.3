@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_verifier_ops_t, uapi16_signed_part_fn_t, uapi16_verify_fn_t, uapi16_verdict_t \- callbacks that receive the signed part and verify signature objects
+uapi16_verifier_ops_t, uapi16_signed_part_fn_t, uapi16_verify_fn_t, uapi16_verdict_t \- callbacks of a signature verifier
 .SH LIBRARY
 C library for UAPI.16 file manifests
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -33,103 +33,161 @@ C library for UAPI.16 file manifests
 .B "typedef uint64_t uapi16_verdict_t;  /* enum in C23 and C++ */"
 .fi
 .SH DESCRIPTION
-The callbacks of a verifier, see
+A
+.I uapi16_verifier_ops_t
+holds the callbacks of a verifier, which
 .BR uapi16_reader_set_verifier (3),
 .BR uapi16_writer_set_verifier (3)
 and
-.BR uapi16_manifest_writer_set_verifier (3).
-They get the
-.I userdata
-of the call that set the verifier, which the struct doesn't hold: so one
-static const table of them serves every reader and writer, each with a
-verifier of its own, as one file_operations serves every open file.
-The call copies the struct.
+.BR uapi16_manifest_writer_set_verifier (3)
+set.
+.I signed_part
+receives the signed part of the manifest, and
+.I verify
+checks each signature object against it and returns its verdict.
+The library does not create or verify signatures itself.
+The verifier does, with keys that the caller trusts.
 .P
-The struct only grows, at its end, and each field it gets later is a
-callback that NULL leaves unused.
-A call takes its size, and reads it as
-.BR copy_struct_from_user ()
-does: a smaller struct, of an earlier header, has the fields it lacks NULL,
-and a larger one, of a later header, fails with
-.B \-E2BIG
-where a field this library doesn't know is set, rather than have that
-callback go unused.
+The callbacks receive the
+.I userdata
+that was passed to the function that set the verifier, which the struct
+does not hold.
+That function copies the struct, so one static
+.I uapi16_verifier_ops_t
+can serve every reader and writer.
+.P
+A later version of the library can add callbacks at the end of the struct.
+A NULL callback is not called.
+The functions that take the struct also take its size, and the caller
+passes
+.BR sizeof ()
+of its struct.
+A function that takes a smaller struct from an earlier uapi16.h treats the
+missing callbacks as NULL, and fails with
+.B E2BIG
+for a larger struct from a later uapi16.h that sets a callback this version
+does not know.
 .TP
 .I signed_part
-Takes the signed part of the manifest, piece by piece, as
-.I uapi16_signed_part_fn_t
-says, such as to hash it.
+Receives the signed part of the manifest piece by piece, see
+.IR uapi16_signed_part_fn_t .
 A reader needs it.
-A writer calls it only where the verifier was set before the writer wrote
-its signed part.
+A writer calls it only if the verifier was set before the writer wrote the
+signed part.
 .TP
 .I verify
-Judges a signature object, as
-.I uapi16_verify_fn_t
-says.
+Checks a signature object and stores its verdict, see
+.IR uapi16_verify_fn_t .
 A reader and a writer need it.
 .SS uapi16_signed_part_fn_t
-Takes a piece of the signed part of a manifest: the
+A
+.I uapi16_signed_part_fn_t
+receives a piece of the signed part of a manifest: the
 .I size
 bytes at
 .IR data ,
-which are there during the call only, with the
+which are valid only during the call.
 .I userdata
-its caller passed with it.
-Returns 0, or a negative errno, see
-.BR uapi16_reader_set_signed_part_fn (3).
+is the pointer that was passed with the callback.
+.BR uapi16_reader_set_signed_part_fn (3)
+describes the pieces that a reader passes, and
+.BR uapi16_writer_set_signed_part_fn (3)
+and
+.BR uapi16_manifest_writer_set_signed_part_fn (3)
+those of a writer.
 .SS uapi16_verify_fn_t
-Judges the signature object
+A
+.I uapi16_verify_fn_t
+checks the signature object
 .I signature
-against the signed part of a manifest, which the verifier had in full
-before, and stores its verdict in
-.IR ret_verdict ,
-which holds
+against the signed part of the manifest, which the verifier has received in
+full, and stores its verdict in
+.IR *ret_verdict .
+.I *ret_verdict
+holds
 .B UAPI16_VERDICT_BAD
-when the call starts, see
-.IR uapi16_verifier_ops_t .
-Returns 0, or any other number that is not negative, where it judged.
-A negative errno fails the call that runs it with
-.BR UAPI16_ERROR_CALLBACK ,
-and ends the reader or the writer.
+when the call starts.
+.I userdata
+is the pointer that was passed with the verifier.
+.P
 .I signature
-is there during the call only: the callback reads it with the getters of
-.IR uapi16_signature_object ,
-and neither changes nor frees it.
-Its strings are as the manifest has them, see the top of this file, so a
-callback that prints one escapes it.
+is valid only during the call.
+The callback may read it with the getters of
+.BR uapi16_signature_object (3),
+but must not change or free it.
+Its strings are as in the manifest and can contain control characters, so a
+callback that prints one must escape it.
 .SS uapi16_verdict_t
-The verdict of a verifier on one signature object, see
-.IR uapi16_verify_fn_t .
+A
+.I uapi16_verify_fn_t
+stores one of these verdicts for a signature object.
 Only
 .B UAPI16_VERDICT_VERIFIED
 counts.
-Its number is none of 0, 1 and true, so that no verifier says it by
-accident.
+Its value does not fit in 32\~bits, so that a verifier that stores true or
+1 by mistake does not accept a signature.
 .TP
 .B UAPI16_VERDICT_BAD
-The verifier checked the signature against the signed part, and it does not
-hold.
+The verifier checked the signature against the signed part, and the
+signature is not valid.
 .TP
 .B UAPI16_VERDICT_DECLINED
-The signature decides nothing: it is not the verifier's to judge, as it has
-no key that the signature names or doesn't take its algorithm, or it holds
-but doesn't complete what the verifier needs yet, such as several keys that
-all have to sign.
-It counts no more than
-.B UAPI16_VERDICT_BAD
-does, and an error says which came.
+The verifier cannot use the signature: it has no key that the signature
+names, it does not support the algorithm, or the signature is valid but
+does not yet complete a set of required signatures.
+The library treats it as
+.BR UAPI16_VERDICT_BAD ,
+but the error of a reader that fails distinguishes the two.
 .TP
 .B UAPI16_VERDICT_VERIFIED
-The verifier checked the signature against the signed part with a key it
-trusts, it holds, and the verifier needs no other: where it needs several
-signatures, this is the one that completes them.
-A magic number above 32\~bits, which no callback reaches by returning 1 or
-by storing true, an int or nothing.
+The verifier checked the signature against the signed part with a key that
+it trusts, the signature is valid, and the verifier needs no other
+signature.
+If the verifier needs several signatures, this is the verdict for the one
+that completes the set.
+.SH "RETURN VALUE"
+The callback returns 0, or another nonnegative number, on success, or a
+negative errno value on failure.
+A failure ends the reader or the writer, and the function that ran the
+callback fails with that errno and the kind
+.BR UAPI16_ERROR_CALLBACK .
+.SH ERRORS
+If the callback fails, the function that ran it fails with the errno that
+the callback returned, except in these cases:
+.TP
+.BR EIO " (" UAPI16_ERROR_CALLBACK )
+The callback returned
+.BR \-EAGAIN ,
+.B \-EWOULDBLOCK
+or
+.BR \-EINTR ,
+or a number below \-4095.
+The message of the error states what the callback returned.
+.TP
+.BR EOPNOTSUPP " (" UAPI16_ERROR_CALLBACK )
+The callback stored a verdict that this version of the library does not
+define.
+.SH NOTES
+A callback runs inside a function of the library, on the calling thread.
+It may use the library on other objects, such as
+.BR uapi16_sha256_context_update (3)
+on a hash that it computes.
+It must not use the reader or the writer that runs it, including its free
+function, or anything that object owns, such as the root of a reader, or
+anything that the running function was given or stores into, such as
+.IR *ret_object ,
+except the signature object that
+.I verify
+is given.
+A callback must return normally, not through
+.BR longjmp (3).
+A C++ exception that leaves a callback aborts the process.
 .SH "SEE ALSO"
 .BR libuapi16 (3),
+.BR longjmp (3),
 .BR uapi16_error (3),
 .BR uapi16_manifest_writer (3),
 .BR uapi16_reader (3),
+.BR uapi16_sha256_context (3),
 .BR uapi16_signature_object (3),
 .BR uapi16_writer (3)
