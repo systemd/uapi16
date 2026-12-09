@@ -8031,6 +8031,10 @@ static void check_extension_errors(const struct extension_calls *calls, void *ob
                 const char *message;
         } refused[] = {
                 { "xa", "1", "1", 0, 0, "'xa' is not an extension name" },
+                /* A key that only differs from a field by case, which a
+                 * reader refuses, is no name either: a name has an x and a
+                 * capital letter in front, and no field starts with an x. */
+                { "Size", "1", "1", 0, 0, "'Size' is not an extension name" },
                 { "xA\xff", "1", "1", UAPI16_NAME_PROBLEM_NOT_UTF8, 0, "not an extension name: name is not UTF-8" },
                 { "xA\xef\xbf\xbf", "1", "1", UAPI16_NAME_PROBLEM_NONCHARACTER, 0,
                   "'xA\\u{ffff}' is not an extension name: name contains a noncharacter" },
@@ -11137,6 +11141,67 @@ static void check_broken(int r, uapi16_error **e, const char *problem) {
         check_eq(uapi16_error_errno(*e), EBADMSG);
         check_str(problem_name(*e), problem);
         *e = uapi16_error_free(*e);
+}
+
+/*
+ * A key that is none of the keys the specification defines for its object,
+ * but equals one when ASCII letters are compared without regard to case,
+ * such as "Size" for "size", is refused, and the error names that field: in
+ * a file object, in a contents object and in a signature object, and for
+ * "mediaType" whatever the object is. The last manifest has the key in its
+ * trailer, so it needs no other. Where the specification defines no such
+ * key, a key in another case is taken: "Size" in a signature object, which
+ * has no field "size", and "Text" as the name of an extended attribute.
+ */
+static void test_case_variants(void) {
+        static const struct {
+                const char *text, *path, *field;
+                uint64_t record;
+                const char *message;
+        } refused[] = {
+                { ROOT RS "{\"name\":\"a\",\"size\":5,\"Size\":7}\n" TRAILER, "a", "size", 1,
+                  "manifest record 1 (a): key 'Size' only differs from 'size' by case" },
+                { ROOT RS "{\"name\":\"a\",\"\\u0053iZe\":5}\n" TRAILER, "a", "size", 1,
+                  "manifest record 1 (a): key 'SiZe' only differs from 'size' by case" },
+                { ROOT RS "{\"contents\":[{\"File\":\"b\"}],\"name\":\"a\"}\n" TRAILER, "a", "file", 1,
+                  "manifest record 1 (a): key 'File' only differs from 'file' by case" },
+                { ROOT RS "{\"Mechanism\":\"pkcs7\",\"mediaType\":\"" UAPI16_SIGNATURE_MEDIA_TYPE "\"}\n" TRAILER,
+                  NULL, "mechanism", 1, "manifest record 1: key 'Mechanism' only differs from 'mechanism' by case" },
+                { ROOT RS "{\"MediaType\":\"x\",\"mediaType\":\"" UAPI16_TRAILER_MEDIA_TYPE "\"}\n", NULL,
+                  "mediaType", 1, "manifest record 1: key 'MediaType' only differs from 'mediaType' by case" },
+        };
+        static const char taken[] = RS "{\"features\":[\"user-xattr\"],\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n"
+                RS "{\"extendedAttributes\":{\"user\":{\"Text\":{\"text\":\"c\"}}},\"name\":\"a\"}\n"
+                RS "{\"Size\":1,\"mechanism\":\"pkcs7\",\"mediaType\":\"" UAPI16_SIGNATURE_MEDIA_TYPE "\"}\n" TRAILER;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        uapi16_xattr_t xattr;
+        int r;
+
+        for (size_t i = 0; i < ELEMENTSOF(refused); i++) {
+                check_eq(uapi16_reader_open_memory(refused[i].text, strlen(refused[i].text), &reader, NULL), 0);
+                while ((r = uapi16_reader_next(reader, &file, &e)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
+                        ;
+                if (r == UAPI16_READ_SIGNATURES_BEGIN)
+                        while ((r = uapi16_reader_next_signature(reader, &signature, &e)) == UAPI16_READ_SIGNATURE)
+                                ;
+                check_eq(uapi16_error_manifest_problem(e), UAPI16_MANIFEST_PROBLEM_FIELD_CASE);
+                check_str(uapi16_error_message(e), refused[i].message);
+                check_record(e, refused[i].record);
+                check_refused(r, &e, "fieldCase", refused[i].path, refused[i].field);
+                reader = uapi16_reader_free(reader);
+        }
+
+        check_eq(uapi16_reader_open_memory(taken, strlen(taken), &reader, NULL), 0);
+        read_root(reader);
+        check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_FILE);
+        check_eq(uapi16_file_object_user_xattr(file, 0, &xattr), 0);
+        check_str(xattr.name, "Text");
+        check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_SIGNATURES_BEGIN);
+        check_eq(uapi16_reader_next_signature(reader, &signature, NULL), UAPI16_READ_SIGNATURE);
+        check_eq(uapi16_reader_next_signature(reader, &signature, NULL), UAPI16_READ_END);
 }
 
 /*
@@ -17617,14 +17682,16 @@ static void test_numbers(void) {
         check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS, 28);
         check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE, 29);
         check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES, 30);
+        check_eq(UAPI16_MANIFEST_PROBLEM_FIELD_CASE, 31);
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_NOT_JSON), "notJson");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR), "recordSeparator");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE), "recordTooLarge");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_ROOT_HAS_NAME), "firstHasName");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES),
                   "extendedAttributes");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_FIELD_CASE), "fieldCase");
         check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 0));
-        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 31));
+        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 32));
         check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) UINT64_MAX));
 
         /* uapi16_read_only_t. */
@@ -17822,6 +17889,7 @@ int main(int argc, char *argv[]) {
                 { "no order", test_no_order },
                 { "copies", test_copies },
                 { "reading", test_reading },
+                { "case variants", test_case_variants },
                 { "memory", test_memory },
                 { "no blocking", test_no_blocking },
                 { "failed writes", test_failed_writes },

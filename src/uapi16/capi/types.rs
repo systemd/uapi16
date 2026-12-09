@@ -390,6 +390,10 @@ pub(super) enum uapi16_manifest_problem_t {
     UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE = 29,
     /// The field `extendedAttributes` is malformed ("extendedAttributes").
     UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,
+    /// An object has a key that is none of the keys that the specification
+    /// defines for it, but equals one when ASCII letters are compared without
+    /// regard to case, such as `Size` for `size` ("fieldCase").
+    UAPI16_MANIFEST_PROBLEM_FIELD_CASE = 31,
 }
 
 /// The read-only state of a file object, see
@@ -1558,6 +1562,7 @@ impl From<ManifestProblem> for uapi16_manifest_problem_t {
             ManifestProblem::InvalidContents => UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS,
             ManifestProblem::InvalidSignature => UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE,
             ManifestProblem::InvalidExtendedAttributes => UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES,
+            ManifestProblem::FieldCase => UAPI16_MANIFEST_PROBLEM_FIELD_CASE,
         }
     }
 }

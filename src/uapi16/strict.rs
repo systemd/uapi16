@@ -377,6 +377,24 @@ impl FieldTable {
             .enumerate()
             .find(|(_, field)| field.as_str() == name)
     }
+
+    /// The field that the key `name`, which names none, equals when ASCII
+    /// letters are compared without regard to case, such as `size` for
+    /// `Size` and `SIZE`.
+    pub(crate) fn find_ignoring_ascii_case(&self, name: &str) -> Option<Field> {
+        self.iter()
+            .copied()
+            .find(|field| name.eq_ignore_ascii_case(field.as_str()))
+    }
+
+    /// The key `name`, which names none of the fields, as a reader takes it
+    /// in an object of the table, see [`Key`].
+    fn other_key<'de>(&self, name: Cow<'de, str>) -> Key<'de> {
+        match self.find_ignoring_ascii_case(&name) {
+            Some(field) => Key::CaseVariant(field, name),
+            None => Key::Other(name),
+        }
+    }
 }
 
 impl Deref for FieldTable {
@@ -407,9 +425,12 @@ impl FieldSet {
 }
 
 /// A key of an object as a reader takes it: one of the fields of the
-/// object, or any other key, as the text has it.
+/// object, a key that is none of them but equals one when ASCII letters are
+/// compared without regard to case, which the specification forbids, or any
+/// other key, as the text has it.
 pub(crate) enum Key<'de> {
     Field(Field),
+    CaseVariant(Field, Cow<'de, str>),
     Other(Cow<'de, str>),
 }
 
@@ -418,7 +439,7 @@ impl<'de> Key<'de> {
     fn into_name(self) -> Cow<'de, str> {
         match self {
             Key::Field(field) => Cow::Borrowed(field.as_str()),
-            Key::Other(name) => name,
+            Key::CaseVariant(_, name) | Key::Other(name) => name,
         }
     }
 }
@@ -460,7 +481,7 @@ impl<'de, A: MapAccess<'de>> Members<A> {
         // into its set of keys.
         let (key, first) = match self.table.find(&name) {
             Some((place, field)) => (Key::Field(field), self.fields.insert(place)),
-            None => (Key::Other(name.clone()), strict.keys.insert(name)),
+            None => (self.table.other_key(name.clone()), strict.keys.insert(name)),
         };
         if !first {
             return Err(strict.break_rule(ParseErrorKind::DuplicateKey, DUPLICATE_KEY));
@@ -593,6 +614,41 @@ mod tests {
 
     use super::*;
     use crate::testing::MAX_NESTING;
+
+    /// A key that names no field of a table equals one where it differs
+    /// from it only by the case of ASCII letters, and in nothing else: no
+    /// character beyond ASCII is taken for an ASCII letter, such as U+017F
+    /// LATIN SMALL LETTER LONG S for s and U+212A KELVIN SIGN for k.
+    #[test]
+    fn only_the_case_of_ascii_letters_is_ignored() {
+        const TABLE: FieldTable = FieldTable::new(&[Field::Size, Field::MediaType, Field::Key]);
+        for (key, field) in [
+            ("Size", Some(Field::Size)),
+            ("SIZE", Some(Field::Size)),
+            ("sIzE", Some(Field::Size)),
+            ("MEDIATYPE", Some(Field::MediaType)),
+            ("mediatype", Some(Field::MediaType)),
+            ("Key", Some(Field::Key)),
+            ("\u{17f}ize", None),
+            ("\u{212a}ey", None),
+            ("s\u{131}ze", None),
+            ("\u{fb01}le", None),
+            ("sizes", None),
+            ("siz", None),
+            ("", None),
+            ("xSize", None),
+        ] {
+            assert_eq!(
+                (
+                    TABLE.find_ignoring_ascii_case(key),
+                    FieldTable::NONE.find_ignoring_ascii_case(key)
+                ),
+                (field, None),
+                "{:?}",
+                key
+            );
+        }
+    }
 
     #[test]
     fn whitespace_is_four_bytes() {

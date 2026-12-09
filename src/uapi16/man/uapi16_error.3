@@ -83,6 +83,7 @@ UAPI.16 file manifest library
 .B "        UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS = 28,"
 .B "        UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE = 29,"
 .B "        UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,"
+.B "        UAPI16_MANIFEST_PROBLEM_FIELD_CASE = 31,"
 .B };
 .B "typedef uint64_t uapi16_manifest_problem_t;  /* enum in C23 and C++ */"
 .P
@@ -635,6 +636,15 @@ A signature object is malformed ("signature").
 The field
 .I extendedAttributes
 is malformed ("extendedAttributes").
+.TP
+.B UAPI16_MANIFEST_PROBLEM_FIELD_CASE
+An object has a key that is none of the keys that the specification defines
+for it, but equals one when ASCII letters are compared without regard to
+case, such as
+.I Size
+for
+.I size
+("fieldCase").
 .SH "RETURN VALUE"
 .BR uapi16_error_kind ()
 returns the kind, or 0 if

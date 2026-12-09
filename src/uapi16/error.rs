@@ -92,6 +92,10 @@ pub enum ManifestProblem {
     InvalidSignature,
     /// The `extendedAttributes` field is malformed.
     InvalidExtendedAttributes,
+    /// An object has a key that is none of the keys the specification
+    /// defines for it, but equals one when ASCII letters are compared
+    /// without regard to case, such as `Size` for `size`.
+    FieldCase,
 }
 
 impl ManifestProblem {
@@ -128,6 +132,7 @@ impl ManifestProblem {
         ManifestProblem::InvalidContents,
         ManifestProblem::InvalidSignature,
         ManifestProblem::InvalidExtendedAttributes,
+        ManifestProblem::FieldCase,
     ];
 
     /// The name of the problem, such as `noTrailer`, for a caller that
@@ -166,6 +171,7 @@ impl ManifestProblem {
             ManifestProblem::InvalidContents => "contents",
             ManifestProblem::InvalidSignature => "signature",
             ManifestProblem::InvalidExtendedAttributes => "extendedAttributes",
+            ManifestProblem::FieldCase => "fieldCase",
         }
     }
 }
@@ -1361,6 +1367,7 @@ mod tests {
             ManifestProblem::InvalidExtendedAttributes => {
                 const { position_in_all(ManifestProblem::InvalidExtendedAttributes) }
             }
+            ManifestProblem::FieldCase => const { position_in_all(ManifestProblem::FieldCase) },
         };
         for (i, &problem) in ManifestProblem::ALL.iter().enumerate() {
             assert_eq!((position(problem), problem as usize), (i, i), "{:?}", problem);

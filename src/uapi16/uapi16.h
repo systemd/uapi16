@@ -959,6 +959,12 @@ enum uapi16_manifest_problem_t
          * The field `extendedAttributes` is malformed ("extendedAttributes").
          */
         UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,
+        /**
+         * An object has a key that is none of the keys that the specification
+         * defines for it, but equals one when ASCII letters are compared without
+         * regard to case, such as `Size` for `size` ("fieldCase").
+         */
+        UAPI16_MANIFEST_PROBLEM_FIELD_CASE = 31,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L

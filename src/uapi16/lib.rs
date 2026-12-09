@@ -141,7 +141,9 @@
 //! included. The value of an extension field has 124 at most, see
 //! [`ExtensionValue::parse`]. The extension fields of the trailer, and of
 //! an object of a media type the reader does not know, are passed over as
-//! well.
+//! well. The reader refuses a key that only differs from one that the
+//! specification defines for its object by the case of ASCII letters, such
+//! as `Size`, see [`ManifestProblem::FieldCase`].
 //!
 //! The reader reads JSON with serde_json. The features of serde_json are
 //! the same for every crate of a build, and uapi16 cannot turn one off that

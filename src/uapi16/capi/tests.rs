@@ -510,8 +510,12 @@ impl<O> ExtensionCalls<O> {
         );
         // Each name and value, the field a list names in its error, the name
         // problem and the manifest problem of the error, and what it says.
-        let refused: [(&CStr, &CStr, &str, u64, u64, &str); 9] = [
+        let refused: [(&CStr, &CStr, &str, u64, u64, &str); 10] = [
             (c"xa", c"1", "1", 0, 0, "'xa' is not an extension name"),
+            // A key that only differs from a field by case, which a reader
+            // refuses, is no name either: a name has an x and a capital
+            // letter in front, and no field starts with an x.
+            (c"Size", c"1", "1", 0, 0, "'Size' is not an extension name"),
             (
                 c"xA\xef\xbf\xbf",
                 c"1",
@@ -1172,6 +1176,83 @@ fn manifest_problems() {
     for number in [0, after, u64::MAX] {
         assert!(uapi16_manifest_problem_name(number).is_null(), "{}", number);
     }
+}
+
+/// The C reader refuses each manifest of tests/refused.jsonl as the Rust
+/// reader does, see record_decoder.rs: with an error of the kind
+/// UAPI16_ERROR_MANIFEST that names the same rule, record, object and
+/// field, and says the same. The signature objects are read with
+/// uapi16_reader_next_signature(). This test needs no file system, so it
+/// runs under Miri as well, with the manifests that have a key that only
+/// differs from a field by case.
+#[test]
+fn refused_manifests_in_c() {
+    use uapi16_read_t::*;
+    let vectors = include_str!("../tests/refused.jsonl");
+    let mut refused = 0;
+    for line in vectors.lines() {
+        if cfg!(miri) && !line.contains(r#""fieldCase""#) {
+            continue;
+        }
+        let vector: serde_json::Value = serde_json::from_str(line).unwrap();
+        let [records, problem, record_number, name, field, message] = vector.as_array().unwrap().as_slice() else {
+            panic!("{}", line);
+        };
+        let records: Vec<&str> = records
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| match record.as_str().unwrap() {
+                "@root" => crate::testing::ROOT,
+                "@trailer" => crate::testing::TRAILER,
+                "@signature" => crate::testing::SIGNATURE,
+                record => record,
+            })
+            .collect();
+        let manifest = crate::testing::sequence(&records);
+        // SAFETY: the reader, the objects and the error are made once and
+        // freed once, the manifest stays as it is until the reader is
+        // freed, and the strings of the error are read while it is there.
+        unsafe {
+            let mut reader = ptr::null_mut();
+            let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+            assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
+            let (mut object, mut signature, mut e) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            let mut read = uapi16_reader_next(reader, &mut object, &mut e);
+            while read == UAPI16_READ_ROOT as c_int || read == UAPI16_READ_FILE as c_int {
+                read = uapi16_reader_next(reader, &mut object, &mut e);
+            }
+            while read == UAPI16_READ_SIGNATURES_BEGIN as c_int || read == UAPI16_READ_SIGNATURE as c_int {
+                read = uapi16_reader_next_signature(reader, &mut signature, &mut e);
+            }
+            assert_eq!(read, -libc::EBADMSG, "{}", line);
+            let text = |s: *const c_char| (!s.is_null()).then(|| CStr::from_ptr(s).to_str().unwrap());
+            assert_eq!(
+                uapi16_error_kind(e),
+                uapi16_error_kind_t::UAPI16_ERROR_MANIFEST as u64,
+                "{}",
+                line
+            );
+            let rule = uapi16_manifest_problem_name(uapi16_error_manifest_problem(e));
+            assert_eq!(text(rule), problem.as_str(), "{}", line);
+            assert_eq!(
+                got(uapi16_error_record_number, e).ok(),
+                record_number.as_u64(),
+                "{}",
+                line
+            );
+            let path = (*e).path.as_deref().map(|path| path.to_str().unwrap());
+            assert_eq!(path, name.as_str(), "{}", line);
+            assert_eq!(text(uapi16_error_field(e)), field.as_str(), "{}", line);
+            assert_eq!(text(uapi16_error_message(e)), message.as_str(), "{}", line);
+            assert!(uapi16_error_free(e).is_null());
+            assert!(uapi16_signature_object_free(signature).is_null());
+            assert!(uapi16_file_object_free(object).is_null());
+            assert!(uapi16_reader_free(reader).is_null());
+        }
+        refused += 1;
+    }
+    assert!(refused > 0);
 }
 
 /// An error says in C what it says in Rust: the names, the feature, the
