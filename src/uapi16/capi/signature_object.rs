@@ -35,11 +35,11 @@ use super::*;
 /// - ECHILD (UAPI16_ERROR_INVALID_ARGUMENT): The function was called in the
 ///   child of a fork(2) with an object that the parent created.
 ///
-/// Notes: A key that signs manifests should sign nothing else. Nothing in a
-/// signature of the mechanism "pkcs7" marks it as the signature of a
-/// manifest, so a detached CMS signature by the same key over the same
-/// bytes for another purpose, such as for a kernel module, verifies as a
-/// signature of the manifest.
+/// Notes: A key that signs manifests should not also sign data or digests
+/// that others choose, as a service that signs submitted build artifacts
+/// does. A signature does not say what it was made for, so whoever gets the
+/// key to sign the bytes of a manifest, or their digest, has a valid
+/// signature of that manifest.
 #[derive(Debug)]
 pub(super) struct uapi16_signature_object {
     pub(super) signature: SignatureObject,

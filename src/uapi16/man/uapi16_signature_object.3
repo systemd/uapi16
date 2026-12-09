@@ -294,11 +294,11 @@ The object has no signature.
 .RB ( uapi16_signature_object_extension_value ())
 The object has no extension field of that name.
 .SH NOTES
-A key that signs manifests should sign nothing else.
-Nothing in a signature of the mechanism "pkcs7" marks it as the signature
-of a manifest, so a detached CMS signature by the same key over the same
-bytes for another purpose, such as for a kernel module, verifies as a
-signature of the manifest.
+A key that signs manifests should not also sign data or digests that others
+choose, as a service that signs submitted build artifacts does.
+A signature does not say what it was made for, so whoever gets the key to
+sign the bytes of a manifest, or their digest, has a valid signature of
+that manifest.
 .SH "SEE ALSO"
 .BR fork (2),
 .BR libuapi16 (3),

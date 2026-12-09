@@ -3454,11 +3454,11 @@ impl RootObject {
 /// into the root object, which is signed, see
 /// [`RootObject::set_extensions`].
 ///
-/// A key that signs manifests should sign nothing else. Nothing in a
-/// signature of the mechanism `pkcs7` marks it as the signature of a
-/// manifest: a detached signature of CMS that the key makes for another
-/// purpose over the same bytes, as for a kernel module, would verify as
-/// one.
+/// A key that signs manifests should not also sign data or digests that
+/// others choose, as a service that signs submitted build artifacts does.
+/// A signature does not say what it was made for, so whoever gets the key
+/// to sign the bytes of a manifest, or their digest, has a valid signature
+/// of that manifest.
 ///
 /// `==` and Hash compare the values of extension fields by the equivalence
 /// of the specification, see [`ExtensionValue`]. The fields this crate knows
