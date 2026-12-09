@@ -634,6 +634,14 @@ impl<R: Read, T: Write> Reader<R, T> {
         self.gate.set_flags(flags)
     }
 
+    /// Fails once the reader read, after which it takes no configuration,
+    /// as [`Reader::set_max_signatures`] says. The C API asks it before it
+    /// takes a callback for the signed part.
+    #[cfg(feature = "capi")]
+    pub(crate) fn check_configurable(&self) -> Result<(), Error> {
+        self.gate.check_configurable()
+    }
+
     /// Ends the reading with `error`, and returns it: every later call
     /// fails with an error that says what it said, see
     /// [`Reader::check_ended`]. This is the one way the reading ends, for

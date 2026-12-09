@@ -49,6 +49,10 @@ pub(super) struct uapi16_manifest_writer {
     /// What uapi16_manifest_writer_finish_signed_part() came to, once it was
     /// called, which a call that comes again returns.
     signed_part: Option<Result<ManifestReport, uapi16_error>>,
+    /// The callback of the caller for the signed part, see
+    /// uapi16_manifest_writer_set_signed_part_fn(), until the call that
+    /// writes the signed part takes it.
+    own: SignedPartFn,
     pub(super) process: Process,
 }
 
@@ -138,23 +142,31 @@ impl WriterStage {
     }
 
     /// [`ManifestWriter::finish`], or [`SignedManifestWriter::finish`]
-    /// where the signed part is written. Returns the report. What the
-    /// manifest was written to is done with here: the new file is closed,
-    /// and the descriptor of the caller is left open.
-    fn finish(self) -> Result<ManifestReport, Error> {
+    /// where the signed part is written, or where the callback `own` of the
+    /// caller takes it: a writer for a signer finishes only with a signature
+    /// object, which none was added before the signed part. Returns the
+    /// report. What the manifest was written to is done with here: the new
+    /// file is closed, and the descriptor of the caller is left open.
+    fn finish(self, own: SignedPartFn) -> Result<ManifestReport, Error> {
         let finished = match self {
-            WriterStage::Adding(writer) => writer.finish(),
+            WriterStage::Adding(writer) if own.is_none() => writer.finish(),
+            WriterStage::Adding(writer) => writer.finish_signed_part(own)?.0.finish(),
             WriterStage::Signed(writer) => writer.finish(),
         };
         Ok(finished?.1)
     }
 
     /// [`WriterStage::finish`] without a signature object: the same before
-    /// the signed part is written, and
-    /// [`SignedManifestWriter::finish_unsigned`] after.
-    fn finish_unsigned(self) -> Result<ManifestReport, Error> {
+    /// the signed part is written, but for the callback `own` of the
+    /// caller, which takes it, and [`SignedManifestWriter::finish_unsigned`]
+    /// after.
+    fn finish_unsigned(self, own: SignedPartFn) -> Result<ManifestReport, Error> {
         let finished = match self {
-            WriterStage::Adding(writer) => writer.finish(),
+            WriterStage::Adding(writer) if own.is_none() => writer.finish(),
+            WriterStage::Adding(writer) => {
+                let (signed, _) = writer.finish_signed_part(own)?;
+                signed.finish_unsigned().map_err(FinishUnsignedError::into_error)
+            }
             WriterStage::Signed(writer) => writer.finish_unsigned().map_err(FinishUnsignedError::into_error),
         };
         Ok(finished?.1)
@@ -180,6 +192,7 @@ impl uapi16_manifest_writer {
             writer: Finishing::Open(WriterStage::Adding(writer)),
             directory,
             signed_part: None,
+            own: SignedPartFn::none(),
             process: Process::current(),
         }
     }
@@ -236,14 +249,36 @@ impl uapi16_manifest_writer {
         }
     }
 
-    /// What uapi16_manifest_writer_finish_signed_part() does, with
-    /// `callback`. One that comes again returns what the first one came
-    /// to. One that fails finishes the writer with its error.
-    fn finish_signed_part(&mut self, callback: SignedPartFn) -> Result<uapi16_manifest_report, uapi16_error> {
+    /// What uapi16_manifest_writer_set_signed_part_fn() does, with the
+    /// callback `callback`. The checks come in the order of the header: what
+    /// the call is given, the process, and then the writer.
+    pub(super) fn set_signed_part_fn(&mut self, callback: SignedPartFn) -> Result<(), uapi16_error> {
+        if callback.is_none() {
+            return Err(uapi16_error::misuse());
+        }
+        self.process.check()?;
+        if let WriterStage::Signed(_) = self.writer()? {
+            let message = "the writer wrote its signed part, and takes a callback for it before";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()).into());
+        }
+        if !self.own.is_none() {
+            let message = "the writer has a callback for the signed part, and takes one";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()).into());
+        }
+        self.own = callback;
+        Ok(())
+    }
+
+    /// What uapi16_manifest_writer_finish_signed_part() does, with the
+    /// callback of the caller, where it has one. One that comes again
+    /// returns what the first one came to. One that fails finishes the
+    /// writer with its error.
+    fn finish_signed_part(&mut self) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
         if let Some(ended) = &self.signed_part {
             return Ok(uapi16_manifest_report { report: ended.clone()? });
         }
+        let callback = mem::replace(&mut self.own, SignedPartFn::none());
         match self.writer.take()?.finish_signed_part(callback) {
             Ok((writer, report)) => {
                 self.writer = Finishing::Open(WriterStage::Signed(writer));
@@ -286,7 +321,8 @@ impl uapi16_manifest_writer {
     /// uapi16_manifest_writer_finish_signed_part() that failed.
     pub(super) fn finish(&mut self) -> Result<uapi16_manifest_report, uapi16_error> {
         self.process.check()?;
-        let report = self.writer.finish(|writer| Ok(writer.finish()?))?;
+        let own = mem::replace(&mut self.own, SignedPartFn::none());
+        let report = self.writer.finish(|writer| Ok(writer.finish(own)?))?;
         Ok(uapi16_manifest_report { report })
     }
 
@@ -299,7 +335,8 @@ impl uapi16_manifest_writer {
         if let Ok(WriterStage::Signed(writer)) = self.writer.working() {
             writer.check_unsigned()?;
         }
-        let report = self.writer.finish(|writer| Ok(writer.finish_unsigned()?))?;
+        let own = mem::replace(&mut self.own, SignedPartFn::none());
+        let report = self.writer.finish(|writer| Ok(writer.finish_unsigned(own)?))?;
         Ok(uapi16_manifest_report { report })
     }
 }
@@ -595,6 +632,48 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_tree(
     reterr_error.returned(added)
 }
 
+/// Has the writer hand the signed part of the manifest to `fn` with
+/// `userdata` as it writes it: in order, each byte once, in pieces that are
+/// never empty and never larger than UAPI16_RECORD_SIZE_MAX. A signer takes
+/// the signed part in `fn`, makes its signatures over it, and adds their
+/// signature objects with uapi16_manifest_writer_add_signature().
+/// uapi16_manifest_writer_finish() writes them and the trailer. Where
+/// uapi16_manifest_writer_finish() or uapi16_manifest_writer_finish_unsigned()
+/// write the signed part, as uapi16_manifest_writer_finish_signed_part()
+/// never came, `fn` gets it there. `fn` runs inside the call that writes the
+/// signed part only, and returns and fails as
+/// uapi16_reader_set_signed_part_fn() says: a negative errno fails that call
+/// with UAPI16_ERROR_CALLBACK. `userdata` lives until then. `fn` may use the
+/// library on other objects, but not on the writer, its free function
+/// included, as the rules at the top say.
+///
+/// A writer with an `fn` writes for a signer: uapi16_manifest_writer_finish()
+/// fails with UAPI16_ERROR_UNSIGNED where no signature object was added,
+/// also where it wrote the signed part itself, see
+/// uapi16_manifest_writer_finish_unsigned().
+///
+/// A writer takes one, before uapi16_manifest_writer_finish_signed_part():
+/// a signer needs all of the signed part. Fails with -EINVAL for a `writer`
+/// or an `fn` that is NULL, with -ECHILD in a child after fork(), with
+/// -ESTALE for a writer that takes nothing more, and with -EINVAL for one
+/// that has one, and once the signed part was written.
+///
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_manifest_writer_set_signed_part_fn(
+    writer: *mut uapi16_manifest_writer,
+    r#fn: uapi16_signed_part_fn_t,
+    userdata: *mut c_void,
+) -> c_int {
+    // SAFETY: by the rules of the caller `fn` is NULL or a callback as
+    // uapi16_signed_part_fn_t says, which takes `userdata` until the call
+    // that writes the signed part returns.
+    let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
+    // SAFETY: by the rules of the caller `writer` is NULL or a writer that
+    // nothing else uses during the call.
+    unsafe { uapi16_manifest_writer::change(writer, |writer| writer.set_signed_part_fn(callback)) }
+}
+
 /// Writes the signed part of the manifest, the root and the file objects,
 /// after the checks of uapi16_manifest_writer_finish(), and stores a report
 /// of what the manifest lists in `ret_report`, unless that is NULL. A caller
@@ -603,19 +682,14 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_tree(
 /// walk left something out of. The report is the one
 /// uapi16_manifest_writer_finish() gives.
 ///
-/// Unless `fn` is NULL, the writer hands the signed part to `fn` with
-/// `userdata` as it writes it: in order, each byte once, in pieces that are
-/// never empty and never larger than UAPI16_RECORD_SIZE_MAX. A signer takes
-/// the signed part in `fn`, makes its signatures over it, and adds their
-/// signature objects with uapi16_manifest_writer_add_signature().
-/// uapi16_manifest_writer_finish() writes them and the trailer. `fn` runs
-/// inside this call only, and returns and fails as uapi16_reader_open()
-/// says: a negative errno fails this call with UAPI16_ERROR_CALLBACK. It
-/// may use the library on other objects, but not on the writer, its free
-/// function included, as the rules at the top say.
+/// The writer hands the signed part to the callback of the caller, see
+/// uapi16_manifest_writer_set_signed_part_fn(), as it writes it. A signer
+/// takes it there, makes its signatures over it, and adds their signature
+/// objects with uapi16_manifest_writer_add_signature().
+/// uapi16_manifest_writer_finish() writes them and the trailer.
 ///
-/// Adds fail with -EINVAL after this. A second call does nothing, never
-/// calls `fn`, and returns what the first one returned: 0 with a report of
+/// Adds fail with -EINVAL after this. A second call does nothing, never calls
+/// the callback, and returns what the first one returned: 0 with a report of
 /// its own, or the error of the first one. A call that fails finishes the
 /// writer: uapi16_manifest_writer_finish() returns its error too, and
 /// anything else fails with UAPI16_ERROR_ENDED. It gives back the scratch
@@ -640,8 +714,6 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_tree(
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_manifest_writer_finish_signed_part(
     writer: *mut uapi16_manifest_writer,
-    r#fn: uapi16_signed_part_fn_t,
-    userdata: *mut c_void,
     ret_report: *mut *mut uapi16_manifest_report,
     reterr_error: *mut *mut uapi16_error,
 ) -> c_int {
@@ -653,13 +725,7 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_finish_signed_part(
     // nothing else uses during the call.
     let writer = unsafe { writer.as_mut() };
     let ended = match writer {
-        Some(writer) if reterr_error.is_clear() => {
-            // SAFETY: by the rules of the caller `fn` is NULL or a callback
-            // as uapi16_signed_part_fn_t says, which takes `userdata`
-            // during the call.
-            let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
-            writer.finish_signed_part(callback)
-        }
+        Some(writer) if reterr_error.is_clear() => writer.finish_signed_part(),
         _ => Err(uapi16_error::misuse()),
     };
     // SAFETY: by the rules of the caller `ret_report` is NULL or valid for the

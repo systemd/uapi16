@@ -180,7 +180,9 @@ static int read_fed(const char *text, size_t size, size_t piece,
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         int r;
 
-        r = uapi16_reader_new(count_piece, &v.count, &reader);
+        r = uapi16_reader_new(&reader);
+        if (r >= 0)
+                r = uapi16_reader_set_signed_part_fn(reader, count_piece, &v.count);
         if (r < 0)
                 return r;
         v.reader = reader;

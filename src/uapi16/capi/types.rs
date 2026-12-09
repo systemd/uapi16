@@ -437,7 +437,7 @@ pub(super) enum uapi16_read_t {
     UAPI16_READ_FILE = 1,
     /// The file objects have ended, and signature objects follow. The
     /// callback of the reader has had all that they sign, see
-    /// uapi16_reader_open().
+    /// uapi16_reader_set_signed_part_fn().
     UAPI16_READ_SIGNATURES_BEGIN = 2,
     /// One signature object was read, and is in `ret_signature`. Only
     /// uapi16_reader_next_signature() returns this.
@@ -742,7 +742,7 @@ const _: () = assert!(UAPI16_SIGNATURES_MAX_DEFAULT == crate::DEFAULT_MAX_SIGNAT
 
 /// The largest record a reader takes and a writer writes, from its record
 /// separator up to the next one, 4 MiB. No piece of the signed part that a
-/// callback gets is larger, see uapi16_reader_open().
+/// callback gets is larger, see uapi16_reader_set_signed_part_fn().
 // It is for C, and Rust has MAX_RECORD_SIZE, which the assertion below holds
 // it to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
@@ -770,7 +770,7 @@ const _: () = assert!(UAPI16_NAME_MAX == Name::MAX_LEN);
 /// Takes a piece of the signed part of a manifest: the `size` bytes at
 /// `data`, which are there during the call only, with the `userdata` its
 /// caller passed with it. Returns 0, or a negative errno, see
-/// uapi16_reader_open().
+/// uapi16_reader_set_signed_part_fn().
 pub(super) type uapi16_signed_part_fn_t =
     Option<unsafe extern "C-unwind" fn(data: *const c_void, size: usize, userdata: *mut c_void) -> c_int>;
 

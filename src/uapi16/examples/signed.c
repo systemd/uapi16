@@ -162,7 +162,10 @@ static int read_signed(const char *path, uapi16_error **reterr_error) {
                 return -errno;
         /* The reader hands the bytes the signature objects sign to
          * count_piece() as it reads them. Making it reads nothing. */
-        r = uapi16_reader_open(fd, count_piece, &count, &reader, reterr_error);
+        r = uapi16_reader_open(fd, &reader, reterr_error);
+        if (r < 0)
+                return r;
+        r = uapi16_reader_set_signed_part_fn(reader, count_piece, &count);
         if (r < 0)
                 return r;
 

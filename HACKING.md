@@ -119,7 +119,11 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   uapi16_manifest_writer_add_object(). uapi16_manifest_writer_add_tree()
   is the other exception: a writer takes one walk, and a second one fails
   with -EINVAL. In Rust it fails with ErrorKind::InvalidArgument, and its
-  error hands the writer back.
+  error hands the writer back. uapi16_reader_set_signed_part_fn() and
+  uapi16_manifest_writer_set_signed_part_fn() are exceptions as well: an
+  object takes one callback for its signed part, and a second call fails
+  with -EINVAL whatever its arguments, as a second walk does. A call that
+  failed set nothing, so no caller needs to repeat one that succeeded.
 
 ## Objects
 
@@ -225,9 +229,10 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   uapi16_reader_set_max_signatures(), store no error either and fail as
   such a setter does, and also for the state of their object, after the
   checks of what they are given and of their process, as "Calls" has
-  them: a reader with -EINVAL once it read, and a writer with -ESTALE
-  once it takes nothing more and with -EINVAL once it wrote a signature
-  object.
+  them: a reader with -EINVAL once it read, a writer with -ESTALE once
+  it takes nothing more and with -EINVAL once it wrote a signature
+  object, and either with -EINVAL for a second callback of the signed
+  part.
 - A value that a later header can name and this library doesn't know is
   the exception: a feature, an order, a state of validity, a flag or a
   bit of flags of a later library fails with -EOPNOTSUPP instead, so that

@@ -215,7 +215,9 @@ int main(int argc, char *argv[]) {
         /* Making the reader reads nothing, so it is made before anything is
          * there. */
         if (r >= 0)
-                r = uapi16_reader_open(from, count_piece, &v.count, &reader, &error);
+                r = uapi16_reader_open(from, &reader, &error);
+        if (r >= 0)
+                r = uapi16_reader_set_signed_part_fn(reader, count_piece, &v.count);
         epfd = epoll_create1(EPOLL_CLOEXEC);
         if (r >= 0 && (epfd < 0 || epoll_ctl(epfd, EPOLL_CTL_ADD, from, &event) < 0))
                 r = -errno;

@@ -1332,6 +1332,11 @@ fn checks_what_a_caller_passes() {
     // SAFETY: NULL is no object, and nothing is read through it.
     unsafe {
         assert_eq!(uapi16_reader_set_max_signatures(ptr::null_mut(), 1), -libc::EINVAL);
+        // A callback of the signed part takes no NULL either.
+        let reader_fn = uapi16_reader_set_signed_part_fn(ptr::null_mut(), Some(take), ptr::null_mut());
+        assert_eq!(reader_fn, -libc::EINVAL);
+        let manifest_fn = uapi16_manifest_writer_set_signed_part_fn(ptr::null_mut(), Some(take), ptr::null_mut());
+        assert_eq!(manifest_fn, -libc::EINVAL);
         assert_eq!(uapi16_writer_set_max_signatures(ptr::null_mut(), 1), -libc::EINVAL);
         assert_eq!(
             uapi16_manifest_writer_set_max_signatures(ptr::null_mut(), 1),
@@ -2190,7 +2195,7 @@ fn errors_about_the_root() {
         file.write_all(format!("\x1e{}\n", root).as_bytes()).unwrap();
         file.rewind().unwrap();
         // SAFETY: the reader is dropped before the file.
-        let reader = unsafe { uapi16_reader::open(descriptor(&file), SignedPartFn::none()) };
+        let reader = unsafe { uapi16_reader::open(descriptor(&file)) };
         reader.unwrap().next(Kept::new().place()).unwrap_err().into_error()
     };
     let refused = open("{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"size\":1}");
@@ -2405,10 +2410,7 @@ fn extensions_through_pointers() {
 
         let mut reader = ptr::null_mut();
         let (data, size) = (manifest.as_ptr().cast(), manifest.len());
-        assert_eq!(
-            uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
         let (mut object, mut signature) = (ptr::null_mut(), ptr::null_mut());
         assert_eq!(
             uapi16_reader_next(reader, &mut object, ptr::null_mut()),
@@ -2873,6 +2875,15 @@ fn another_process() {
     // The calls that configure an object fail for the process first, also
     // where the object takes no configuration any more.
     child(reader.set_max_signatures(1).unwrap_err());
+    // SAFETY: the callbacks are not called here.
+    let (own, ours) = unsafe {
+        (
+            SignedPartFn::new(Some(take), ptr::null_mut()),
+            SignedPartFn::new(Some(take), ptr::null_mut()),
+        )
+    };
+    child(reader.set_signed_part_fn(own).unwrap_err());
+    child(created.set_signed_part_fn(ours).unwrap_err());
     child(created.set_max_signatures(1).unwrap_err());
     child(created.finish_unsigned().unwrap_err());
     // The root of a reader fails for the process where it is asked its
@@ -3155,6 +3166,25 @@ fn the_functions() {
     assert_eq!(writer.add_object(&objects[0]).unwrap_err().errno, libc::ESTALE);
     assert_eq!(writer.set_max_signatures(0).unwrap_err().errno, libc::ESTALE);
     drop(writer);
+    // A manifest writer with a callback of the signed part writes for a
+    // signer: its finish writes the signed part, which the callback gets,
+    // and fails without a signature object.
+    let signed = tempfile(&out);
+    let taken = Box::into_raw(Box::<Taken>::default());
+    // SAFETY: `signed` is open until the writer was dropped, and the Taken
+    // is there until then, which only the callback uses meanwhile.
+    unsafe {
+        let mut writer = options.open(descriptor(&signed)).unwrap();
+        writer.add_object(&objects[0]).unwrap();
+        assert_eq!(
+            uapi16_manifest_writer_set_signed_part_fn(&mut writer, Some(take), taken.cast()),
+            0
+        );
+        assert_eq!(writer.finish().unwrap_err().errno, libc::ENOKEY);
+        drop(writer);
+        assert!((*taken).calls > 0);
+        drop(Box::from_raw(taken));
+    }
     let built = read(into);
 
     // The record writer takes them in the order of the manifest.
@@ -3187,8 +3217,11 @@ fn the_functions() {
     unsafe {
         let mut reader = ptr::null_mut();
         let (data, size) = (written.as_ptr().cast(), written.len());
-        let opened = uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut());
+        let opened = uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut());
         assert_eq!(opened, 0);
+        // The callback of the signed part gets what the writers wrote.
+        let taken = Box::into_raw(Box::<Taken>::default());
+        assert_eq!(uapi16_reader_set_signed_part_fn(reader, Some(take), taken.cast()), 0);
         assert_eq!(uapi16_reader_set_max_signatures(reader, 0), 0);
         let mut object = ptr::null_mut();
         let end = uapi16_read_t::UAPI16_READ_END as c_int;
@@ -3199,6 +3232,7 @@ fn the_functions() {
         assert_eq!(read, end);
         uapi16_file_object_free(object);
         uapi16_reader_free(reader);
+        drop(Box::from_raw(taken));
     }
     drop(tmp);
 }
@@ -3272,7 +3306,7 @@ unsafe fn reader_of(file: &File) -> uapi16_reader {
 unsafe fn opened(file: &File) -> uapi16_reader {
     // SAFETY: `file` stays open until the reader is dropped, as the
     // caller says.
-    unsafe { uapi16_reader::open(descriptor(file), SignedPartFn::none()) }.unwrap()
+    unsafe { uapi16_reader::open(descriptor(file)) }.unwrap()
 }
 
 impl Unread {
@@ -3310,16 +3344,8 @@ fn readers_of_memory() {
     unsafe {
         let mut reader = ptr::null_mut();
         let lent = manifest.clone();
-        let (null, nothing) = (None, ptr::null_mut());
         assert_eq!(
-            uapi16_reader_open_memory(
-                lent.as_ptr().cast(),
-                lent.len(),
-                null,
-                nothing,
-                &mut reader,
-                ptr::null_mut()
-            ),
+            uapi16_reader_open_memory(lent.as_ptr().cast(), lent.len(), &mut reader, ptr::null_mut()),
             0
         );
         match (*reader).reader.get_ref() {
@@ -3353,10 +3379,7 @@ fn readers_of_memory() {
         // No bytes are no manifest, which the first read finds, and NULL
         // with a size is no bytes.
         let mut error = ptr::null_mut();
-        assert_eq!(
-            uapi16_reader_open_memory(ptr::null(), 0, null, nothing, &mut reader, &mut error),
-            0
-        );
+        assert_eq!(uapi16_reader_open_memory(ptr::null(), 0, &mut reader, &mut error), 0);
         assert!(error.is_null());
         let mut none: *mut uapi16_file_object = ptr::null_mut();
         assert_eq!(uapi16_reader_next(reader, &mut none, &mut error), -libc::EBADMSG);
@@ -3368,12 +3391,12 @@ fn readers_of_memory() {
         assert!(uapi16_error_free(error).is_null());
         reader = uapi16_reader_free(reader);
         assert_eq!(
-            uapi16_reader_open_memory(ptr::null(), 1, null, nothing, &mut reader, ptr::null_mut()),
+            uapi16_reader_open_memory(ptr::null(), 1, &mut reader, ptr::null_mut()),
             -libc::EINVAL
         );
         let (data, size) = (manifest.as_ptr().cast(), manifest.len());
         assert_eq!(
-            uapi16_reader_open_memory(data, size, null, nothing, ptr::null_mut(), ptr::null_mut()),
+            uapi16_reader_open_memory(data, size, ptr::null_mut(), ptr::null_mut()),
             -libc::EINVAL
         );
         assert!(reader.is_null());
@@ -4031,8 +4054,9 @@ fn signed_part_callbacks() {
             let taken = Box::into_raw(Box::<Taken>::default());
             let mut reader = ptr::null_mut();
             let (data, size) = (manifest.as_ptr().cast(), manifest.len());
-            let opened = uapi16_reader_open_memory(data, size, Some(take), taken.cast(), &mut reader, ptr::null_mut());
+            let opened = uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut());
             assert_eq!(opened, 0);
+            assert_eq!(uapi16_reader_set_signed_part_fn(reader, Some(take), taken.cast()), 0);
             assert_eq!((*taken).calls, 0);
             let mut object = ptr::null_mut();
             let mut reads = Vec::new();
@@ -4075,9 +4099,9 @@ fn signed_part_callbacks() {
                 }));
                 let mut reader = ptr::null_mut();
                 let (data, size) = (manifest.as_ptr().cast(), manifest.len());
-                let opened =
-                    uapi16_reader_open_memory(data, size, Some(take), taken.cast(), &mut reader, ptr::null_mut());
+                let opened = uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut());
                 assert_eq!(opened, 0);
+                assert_eq!(uapi16_reader_set_signed_part_fn(reader, Some(take), taken.cast()), 0);
                 let mut object = ptr::null_mut();
                 for _ in 0..before {
                     assert!(uapi16_reader_next(reader, &mut object, ptr::null_mut()) > 0);
@@ -4234,9 +4258,12 @@ fn writers_through_pointers() {
         );
         uapi16_error_free(error);
         let mut reports = [ptr::null_mut(); 2];
+        assert_eq!(
+            uapi16_manifest_writer_set_signed_part_fn(sorting, Some(take), taken.cast()),
+            0
+        );
         for report in &mut reports {
-            let ended =
-                uapi16_manifest_writer_finish_signed_part(sorting, Some(take), taken.cast(), report, ptr::null_mut());
+            let ended = uapi16_manifest_writer_finish_signed_part(sorting, report, ptr::null_mut());
             assert_eq!(ended, 0);
             let mut files = 0;
             assert_eq!(uapi16_manifest_report_files(*report, &mut files), 0);
@@ -4293,6 +4320,19 @@ fn drained(mut from: File) -> Vec<u8> {
         }
         drained.extend_from_slice(&buffer[..n]);
     }
+}
+
+/// What `write` writes to a pipe of its own, whose end it gets: all of it,
+/// read once `write` is done and the end is closed.
+fn written_by(write: impl FnOnce(c_int)) -> Vec<u8> {
+    let mut ends = [0; 2];
+    // SAFETY: `ends` has room for the two descriptors pipe2() makes.
+    assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // SAFETY: the descriptors are new, and nothing else owns them.
+    let (from, into) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+    write(into.as_raw_fd());
+    drop(into);
+    drained(from)
 }
 
 /// The writers of C that wrote their signed part for a signer finish only
@@ -4376,10 +4416,19 @@ fn unsigned_finishes() {
                 uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
                 0
             );
-            let callback: uapi16_signed_part_fn_t = if with_callback { Some(take) } else { None };
+            // A manifest writer takes one callback, never NULL, and only
+            // before its signed part.
+            let set =
+                |r#fn: uapi16_signed_part_fn_t| uapi16_manifest_writer_set_signed_part_fn(sorting, r#fn, taken.cast());
+            if with_callback {
+                assert_eq!(set(None), -libc::EINVAL);
+                assert_eq!(set(Some(take)), 0);
+                assert_eq!(set(Some(take)), -libc::EINVAL);
+            }
             let (no_report, no_error) = (ptr::null_mut(), ptr::null_mut());
-            let ended = uapi16_manifest_writer_finish_signed_part(sorting, callback, taken.cast(), no_report, no_error);
+            let ended = uapi16_manifest_writer_finish_signed_part(sorting, no_report, no_error);
             assert_eq!(ended, 0);
+            assert_eq!(set(Some(take)), -libc::EINVAL);
             let finished = uapi16_manifest_writer_finish(sorting, ptr::null_mut(), &mut error);
             assert_eq!(finished, -libc::ENOKEY);
             assert_eq!(uapi16_error_kind(error), unsigned);
@@ -4388,6 +4437,28 @@ fn unsigned_finishes() {
             assert_eq!(again, -libc::ENOKEY);
             uapi16_manifest_writer_free(sorting);
         }
+        assert_eq!(
+            uapi16_manifest_writer_set_signed_part_fn(ptr::null_mut(), Some(take), taken.cast()),
+            -libc::EINVAL
+        );
+        // Where uapi16_manifest_writer_finish_signed_part() never came, the
+        // finish without a signature hands the signed part to the callback.
+        let before = (*taken).bytes.len();
+        let written = written_by(|fd| {
+            let mut sorting = ptr::null_mut();
+            assert_eq!(
+                uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+                0
+            );
+            let set = uapi16_manifest_writer_set_signed_part_fn(sorting, Some(take), taken.cast());
+            assert_eq!(set, 0);
+            let finished = uapi16_manifest_writer_finish_unsigned(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(finished, 0);
+            uapi16_manifest_writer_free(sorting);
+        });
+        assert_eq!(written, [root, trailer].concat().as_bytes());
+        let bytes = &(*taken).bytes;
+        assert_eq!(&bytes[before..], root.as_bytes());
         let mut sorting = ptr::null_mut();
         assert_eq!(
             uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
@@ -4405,8 +4476,7 @@ fn unsigned_finishes() {
             uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
             0
         );
-        let ended =
-            uapi16_manifest_writer_finish_signed_part(sorting, None, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        let ended = uapi16_manifest_writer_finish_signed_part(sorting, ptr::null_mut(), ptr::null_mut());
         assert_eq!(ended, 0);
         assert_eq!(
             uapi16_manifest_writer_finish_unsigned(sorting, ptr::null_mut(), ptr::null_mut()),
@@ -4417,8 +4487,7 @@ fn unsigned_finishes() {
             uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
             0
         );
-        let ended =
-            uapi16_manifest_writer_finish_signed_part(sorting, None, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        let ended = uapi16_manifest_writer_finish_signed_part(sorting, ptr::null_mut(), ptr::null_mut());
         assert_eq!(ended, 0);
         assert_eq!(uapi16_manifest_writer_add_signature(sorting, pkcs7, ptr::null_mut()), 0);
         let refused = uapi16_manifest_writer_finish_unsigned(sorting, ptr::null_mut(), &mut error);
@@ -4474,10 +4543,7 @@ fn read_signatures(manifest: &str, max: Option<u64>) -> (usize, c_int, u64, Opti
     unsafe {
         let (data, size) = (manifest.as_ptr().cast(), manifest.len());
         let mut reader = ptr::null_mut();
-        assert_eq!(
-            uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
         if let Some(max) = max {
             assert_eq!(uapi16_reader_set_max_signatures(reader, max), 0);
         }
@@ -4547,14 +4613,24 @@ fn signature_objects_past_the_most() {
         // nothing, and neither does a call that is not valid.
         let (mut reader, mut object) = (ptr::null_mut(), ptr::null_mut());
         let (data, size) = (manifest.as_ptr().cast(), manifest.len());
-        let opened = uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut());
+        let opened = uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut());
         assert_eq!(opened, 0);
         assert_eq!(uapi16_reader_set_max_signatures(reader, 1), 0);
         assert_eq!(uapi16_reader_set_max_signatures(reader, 1), 0);
+        // So is the callback of its signed part, which it takes once, and
+        // never NULL.
+        let taken = Box::into_raw(Box::<Taken>::default());
+        let set = |reader: *mut uapi16_reader, r#fn: uapi16_signed_part_fn_t| {
+            uapi16_reader_set_signed_part_fn(reader, r#fn, taken.cast())
+        };
+        assert_eq!(set(ptr::null_mut(), Some(take)), -libc::EINVAL);
+        assert_eq!(set(reader, None), -libc::EINVAL);
+        assert_eq!(set(reader, Some(take)), 0);
+        assert_eq!(set(reader, Some(take)), -libc::EINVAL);
         assert!(uapi16_reader_next(reader, &mut object, ptr::null_mut()) > 0);
         assert_eq!(uapi16_reader_set_max_signatures(reader, 2), -libc::EINVAL);
         uapi16_reader_free(reader);
-        assert_eq!(uapi16_reader_new(None, ptr::null_mut(), &mut reader), 0);
+        assert_eq!(uapi16_reader_new(&mut reader), 0);
         let mut fed = 0;
         assert_eq!(uapi16_reader_feed(reader, data, 1, &mut fed, ptr::null_mut()), 0);
         assert_eq!(
@@ -4564,8 +4640,11 @@ fn signature_objects_past_the_most() {
         assert_eq!(uapi16_reader_set_max_signatures(reader, 1), 0);
         assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::EAGAIN);
         assert_eq!(uapi16_reader_set_max_signatures(reader, 2), -libc::EINVAL);
+        assert_eq!(set(reader, Some(take)), -libc::EINVAL);
         uapi16_reader_free(reader);
         assert!(object.is_null());
+        assert!(!(*taken).bytes.is_empty());
+        drop(Box::from_raw(taken));
 
         // A writer of records refuses the one past the most, about the
         // record it would have been, and goes on: a file object can
@@ -4609,7 +4688,7 @@ fn signature_objects_past_the_most() {
                 assert_eq!(uapi16_manifest_writer_set_max_signatures(sorting, 1), 0);
             }
             let (no_report, no_error) = (ptr::null_mut(), ptr::null_mut());
-            let ended = uapi16_manifest_writer_finish_signed_part(sorting, None, ptr::null_mut(), no_report, no_error);
+            let ended = uapi16_manifest_writer_finish_signed_part(sorting, no_report, no_error);
             assert_eq!(ended, 0);
             if !before {
                 assert_eq!(uapi16_manifest_writer_set_max_signatures(sorting, 1), 0);
@@ -4642,7 +4721,7 @@ fn signature_objects_past_the_most() {
 /// end of the record it reads, and the decoder holds that.
 #[test]
 fn fed_readers_have_no_buffer() {
-    let fed = uapi16_reader::new(SignedPartFn::none());
+    let fed = uapi16_reader::new();
     assert_eq!(fed.reader.buffer_capacity(), 0);
 }
 
@@ -4670,7 +4749,8 @@ fn fed_readers() {
         for size in 1..=manifest.len() {
             let taken = Box::into_raw(Box::<Taken>::default());
             let mut reader = ptr::null_mut();
-            assert_eq!(uapi16_reader_new(Some(take), taken.cast(), &mut reader), 0);
+            assert_eq!(uapi16_reader_new(&mut reader), 0);
+            assert_eq!(uapi16_reader_set_signed_part_fn(reader, Some(take), taken.cast()), 0);
             let (mut object, mut error) = (ptr::null_mut(), ptr::null_mut());
             let mut reads = Vec::new();
             for mut piece in manifest.as_bytes().chunks(size) {
@@ -4713,8 +4793,8 @@ fn fed_readers() {
         // What is not valid.
         let mut reader = ptr::null_mut();
         let mut fed = usize::MAX;
-        assert_eq!(uapi16_reader_new(None, ptr::null_mut(), ptr::null_mut()), -libc::EINVAL);
-        assert_eq!(uapi16_reader_new(None, ptr::null_mut(), &mut reader), 0);
+        assert_eq!(uapi16_reader_new(ptr::null_mut()), -libc::EINVAL);
+        assert_eq!(uapi16_reader_new(&mut reader), 0);
         assert_eq!(
             uapi16_reader_feed(ptr::null_mut(), x, 1, &mut fed, ptr::null_mut()),
             -libc::EINVAL
@@ -4746,10 +4826,7 @@ fn fed_readers() {
         uapi16_reader_free(reader);
         // A reader with an input of its own is not fed.
         let (data, size) = (manifest.as_ptr().cast(), manifest.len());
-        assert_eq!(
-            uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
         assert_eq!(
             uapi16_reader_feed(reader, x, 1, &mut fed, ptr::null_mut()),
             -libc::EINVAL
@@ -4775,7 +4852,7 @@ fn errors_of_fed_readers() {
     // that. The bytes that are fed are there during each call.
     unsafe {
         let mut reader = ptr::null_mut();
-        assert_eq!(uapi16_reader_new(None, ptr::null_mut(), &mut reader), 0);
+        assert_eq!(uapi16_reader_new(&mut reader), 0);
         let (mut fed, mut error) = (usize::MAX, ptr::null_mut());
         assert_eq!(
             uapi16_reader_feed(ptr::null_mut(), x, 1, &mut fed, &mut error),
@@ -4890,11 +4967,7 @@ fn the_root_of_a_reader() {
         drop(into);
 
         let mut reader: *mut uapi16_reader = ptr::null_mut();
-        let (null, nothing) = (None, ptr::null_mut());
-        assert_eq!(
-            uapi16_reader_open(from.as_raw_fd(), null, nothing, &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open(from.as_raw_fd(), &mut reader, ptr::null_mut()), 0);
         // Before the first read the reader has no root.
         assert_eq!(got(uapi16_reader_root, reader), Err(libc::ENODATA));
         let mut kept: *mut uapi16_file_object = ptr::null_mut();
@@ -5935,12 +6008,8 @@ fn lent_contents_objects() {
         // A reader that fills the object again frees what it lent, and the
         // object lends what it was filled with.
         let mut reader = ptr::null_mut();
-        let (null, nothing) = (None, ptr::null_mut());
         let (data, size) = (manifest.as_ptr().cast(), manifest.len());
-        assert_eq!(
-            uapi16_reader_open_memory(data, size, null, nothing, &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
         let mut object = ptr::null_mut();
         let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
         assert_eq!(read, UAPI16_READ_ROOT as c_int);
@@ -6560,11 +6629,7 @@ fn error_messages() {
         // Those of calls that are not valid, which only C has.
         let mut error = ptr::null_mut();
         let mut reader = ptr::null_mut();
-        let (null, nothing) = (None, ptr::null_mut());
-        assert_eq!(
-            uapi16_reader_open(-1, null, nothing, &mut reader, &mut error),
-            -libc::EBADF
-        );
+        assert_eq!(uapi16_reader_open(-1, &mut reader, &mut error), -libc::EBADF);
         assert_eq!(
             CStr::from_ptr(uapi16_error_message(error)),
             c"a descriptor is negative, which is no descriptor"
@@ -6960,11 +7025,8 @@ fn validity_through_pointers() {
         // the root is in none of its own fields. A revoked root revokes
         // it all the same.
         let mut reader = ptr::null_mut();
-        let (data, size, null, nothing) = (bytes.as_ptr().cast(), bytes.len(), None, ptr::null_mut());
-        assert_eq!(
-            uapi16_reader_open_memory(data, size, null, nothing, &mut reader, ptr::null_mut()),
-            0
-        );
+        let (data, size) = (bytes.as_ptr().cast(), bytes.len());
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
         let mut o: *mut uapi16_file_object = ptr::null_mut();
         let read = uapi16_reader_next(reader, &mut o, ptr::null_mut());
         assert_eq!(read, uapi16_read_t::UAPI16_READ_ROOT as c_int);
@@ -7125,11 +7187,7 @@ fn partitions_written_and_read() {
         drop(into);
 
         let mut reader: *mut uapi16_reader = ptr::null_mut();
-        let (null, nothing) = (None, ptr::null_mut());
-        assert_eq!(
-            uapi16_reader_open(from.as_raw_fd(), null, nothing, &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open(from.as_raw_fd(), &mut reader, ptr::null_mut()), 0);
         let mut file: *mut uapi16_file_object = ptr::null_mut();
         assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 4);
         let root = got(uapi16_reader_root, reader).unwrap();
@@ -7175,10 +7233,7 @@ fn partitions_written_and_read() {
         into.write_all(text.as_bytes()).unwrap();
         drop(into);
         let mut reader: *mut uapi16_reader = ptr::null_mut();
-        assert_eq!(
-            uapi16_reader_open(from.as_raw_fd(), null, nothing, &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open(from.as_raw_fd(), &mut reader, ptr::null_mut()), 0);
         assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 4);
         assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 1);
         assert_eq!(named(file), Ok(flags(both, 0)));

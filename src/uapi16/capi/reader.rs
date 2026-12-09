@@ -107,36 +107,53 @@ impl Object for uapi16_reader {}
 
 impl uapi16_reader {
     /// What uapi16_reader_open() does. The reader has `fd` on loan, and
-    /// reads the manifest from it. It hands the signed part to `callback`.
+    /// reads the manifest from it.
     ///
     /// # Safety
     ///
     /// `fd` stays open until the reader this returns is dropped.
-    pub(super) unsafe fn open(fd: Descriptor<'_>, callback: SignedPartFn) -> Result<uapi16_reader, uapi16_error> {
+    pub(super) unsafe fn open(fd: Descriptor<'_>) -> Result<uapi16_reader, uapi16_error> {
         // SAFETY: the reader keeps the `Lent` until it is dropped, and the
         // descriptor stays open for that long, as the caller says.
         let file = unsafe { fd.lend::<File>() }?;
-        Ok(uapi16_reader::of(Input::Lent(file), callback))
+        Ok(uapi16_reader::of(Input::Lent(file)))
     }
 
     /// What uapi16_reader_open_memory() does. The reader reads `bytes` as
     /// it reads a file, through its buffer a piece at a time, and never
-    /// keeps a copy of all of them. It hands the signed part to `callback`
+    /// keeps a copy of all of them. The callbacks of the signed part get it
     /// from that buffer.
     ///
     /// # Safety
     ///
     /// The bytes stay where they are and as they are until the reader this
     /// returns is dropped.
-    unsafe fn open_memory(bytes: &[u8], callback: SignedPartFn) -> uapi16_reader {
+    unsafe fn open_memory(bytes: &[u8]) -> uapi16_reader {
         // SAFETY: the reader keeps them until it is dropped, and they stay
         // where they are and as they are for that long, as the caller says.
-        uapi16_reader::of(Input::Memory(unsafe { LentBytes::new(bytes) }), callback)
+        uapi16_reader::of(Input::Memory(unsafe { LentBytes::new(bytes) }))
     }
 
     /// What uapi16_reader_new() does: a reader that its caller feeds.
-    pub(super) fn new(callback: SignedPartFn) -> uapi16_reader {
-        uapi16_reader::of(Input::Fed(Fed::default()), callback)
+    pub(super) fn new() -> uapi16_reader {
+        uapi16_reader::of(Input::Fed(Fed::default()))
+    }
+
+    /// What uapi16_reader_set_signed_part_fn() does, with the callback
+    /// `callback`. The checks come in the order of the header: what the
+    /// call is given, the process, and then the reader.
+    pub(super) fn set_signed_part_fn(&mut self, callback: SignedPartFn) -> Result<(), uapi16_error> {
+        if callback.is_none() {
+            return Err(uapi16_error::misuse());
+        }
+        self.process.check()?;
+        self.reader.check_configurable()?;
+        if !self.reader.tee_mut().is_none() {
+            let message = "the reader has a callback for the signed part, and takes one";
+            return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()).into());
+        }
+        *self.reader.tee_mut() = callback;
+        Ok(())
     }
 
     /// What uapi16_reader_feed() does: the number of the bytes it took.
@@ -171,13 +188,13 @@ impl uapi16_reader {
         Ok(())
     }
 
-    /// The reader of the manifest that `input` has, which hands its signed
-    /// part to `callback`. It reads nothing yet.
-    fn of(input: Input, callback: SignedPartFn) -> uapi16_reader {
+    /// The reader of the manifest that `input` has. It reads nothing yet,
+    /// and has no callback for the signed part yet.
+    fn of(input: Input) -> uapi16_reader {
         // A fed reader has what it reads fed to it, and needs no buffer.
         let reader = match input {
-            Input::Fed(_) => Reader::unbuffered(input, callback),
-            Input::Lent(_) | Input::Memory(_) => Reader::open_with_tee(input, callback),
+            Input::Fed(_) => Reader::unbuffered(input, SignedPartFn::none()),
+            Input::Lent(_) | Input::Memory(_) => Reader::open_with_tee(input, SignedPartFn::none()),
         };
         uapi16_reader {
             reader,
@@ -328,21 +345,123 @@ impl From<uapi16_error> for Unread {
 /// loop waits on, works as well: where it has nothing right now,
 /// uapi16_reader_next() returns -EAGAIN, and reads on with the next call.
 ///
-/// Unless `fn` is NULL, the reader hands the signed part of the manifest to
-/// `fn` with `userdata` as it reads it. The signed part is what the
-/// signature objects sign: all that comes before the record separator of
-/// the first of them, or in a manifest without one all that comes before
-/// the record separator of the trailer. Those are the bytes as they are,
-/// from the first one on: the record separators, empty records and
-/// whitespace, and the objects of other media types that the reader passes
-/// over. A caller verifies a signature over what `fn` gets, with a
-/// verifier of its own: the library verifies nothing, and which keys to
-/// trust is up to the caller. A real signature is over the signed part
-/// itself, as the signature of CMS that fsmanifest makes, see SIGNING in
-/// fsmanifest(1). A tool that derives the UUID or the volume serial number
-/// of a file system from the manifest, as mkfs.erofs does, takes the
-/// SHA-256 hash of the same bytes, so that the identifier stays when the
-/// manifest is signed.
+/// The reader hands the signed part of the manifest to a callback of the
+/// caller, see uapi16_reader_set_signed_part_fn().
+///
+/// Nothing the reader hands out is checked against a signature, and what
+/// the objects say counts only once a signature checked out over the
+/// signed part and the reader returned UAPI16_READ_END. A manifest that
+/// comes to UAPI16_READ_END without UAPI16_READ_SIGNATURES_BEGIN is not
+/// signed. The reader takes UAPI16_SIGNATURES_MAX_DEFAULT signature
+/// objects at most, see uapi16_reader_set_max_signatures().
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_reader_open(
+    fd: c_int,
+    ret_reader: *mut *mut uapi16_reader,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `fd` is one of its descriptors
+    // unless it is negative.
+    let fd = unsafe { Descriptor::new(fd) };
+    let made = if !ret_reader.is_null() && reterr_error.is_clear() {
+        // SAFETY: by the rules of the caller `fd` stays open until the
+        // reader is freed, which is when it is dropped.
+        unsafe { uapi16_reader::open(fd) }
+    } else {
+        Err(uapi16_error::misuse())
+    };
+    // SAFETY: by the rules of the caller `ret_reader` is NULL or valid for the
+    // write of a pointer.
+    unsafe { uapi16_reader::returned(made, ret_reader, reterr_error) }
+}
+
+/// Makes a reader of the manifest of the `size` bytes at `data`, and stores
+/// it in `ret_reader`. It reads nothing, as uapi16_reader_open() does. The
+/// reader borrows the bytes and reads them a piece at a time, as it reads a
+/// descriptor, and never copies all of them: the caller keeps them alive and
+/// unchanged until uapi16_reader_free() returns, and it is the caller's
+/// bug to free them or change them earlier. Nothing the reader hands out
+/// points into them, so the file objects it read and the errors stay once
+/// the bytes are gone. The reader is a reader as any other, and never
+/// waits for more. A call that fails leaves the bytes with the caller.
+///
+/// The callback of uapi16_reader_set_signed_part_fn() gets the signed part
+/// in the pieces of the buffer of the reader, not in the bytes of the
+/// caller: they are the bytes the reader read.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_reader_open_memory(
+    data: *const c_void,
+    size: usize,
+    ret_reader: *mut *mut uapi16_reader,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
+    // the read and the write of a pointer that nothing else uses now.
+    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    // SAFETY: by the rules of the caller `data` is NULL or valid for the read
+    // of `size` bytes, which do not change until the reader that the call
+    // makes is freed, or until the call returns where it makes none.
+    let bytes = unsafe { Bytes::new(data, size) };
+    let made = if !ret_reader.is_null() && reterr_error.is_clear() {
+        // SAFETY: the reader borrows the bytes, which nothing frees or
+        // changes until it is freed, as the caller says, and the call
+        // frees nothing.
+        let bytes = unsafe { bytes.borrow() };
+        bytes.map(|bytes| {
+            // SAFETY: the bytes stay where they are and as they are until
+            // the reader is freed, which is when it is dropped, as the
+            // caller says.
+            unsafe { uapi16_reader::open_memory(bytes) }
+        })
+    } else {
+        Err(uapi16_error::misuse())
+    };
+    // SAFETY: by the rules of the caller `ret_reader` is NULL or valid for the
+    // write of a pointer.
+    unsafe { uapi16_reader::returned(made, ret_reader, reterr_error) }
+}
+
+/// Makes a reader that has no input of its own, and stores it in
+/// `ret_reader`: its caller feeds it the manifest with uapi16_reader_feed(),
+/// and says that it ended with uapi16_reader_feed_end(). It is for bytes
+/// that come in callbacks of the caller, such as those of a download. Where
+/// the reader needs more of them, uapi16_reader_next() returns -EAGAIN, as
+/// for a descriptor that does not block, and reads on once it was fed. It
+/// returns UAPI16_READ_END only after uapi16_reader_feed_end(): nothing may
+/// follow the trailer, so the trailer is the last record only once the
+/// input ended. It hands the signed part over as uapi16_reader_open() says.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_reader_new(ret_reader: *mut *mut uapi16_reader) -> c_int {
+    let made = if ret_reader.is_null() {
+        Err(uapi16_error::misuse())
+    } else {
+        Ok(uapi16_reader::new())
+    };
+    // SAFETY: by the rules of the caller `ret_reader` is NULL or valid for the
+    // write of a pointer.
+    unsafe { uapi16_reader::returned(made, ret_reader, ErrorPlace::NONE) }
+}
+
+/// Has the reader hand the signed part of the manifest to `fn` with
+/// `userdata` as it reads it. The signed part is what the signature
+/// objects sign: all that comes before the record separator of the first
+/// of them, or in a manifest without one all that comes before the record
+/// separator of the trailer. Those are the bytes as they are, from the
+/// first one on: the record separators, empty records and whitespace, and
+/// the objects of other media types that the reader passes over. A caller
+/// verifies a signature over what `fn` gets, with a verifier of its own:
+/// the library verifies nothing, and which keys to trust is up to the
+/// caller. A real signature is over the signed part itself, as the
+/// signature of CMS that fsmanifest makes, see SIGNING in fsmanifest(1). A
+/// tool that derives the UUID or the volume serial number of a file system
+/// from the manifest, as mkfs.erofs does, takes the SHA-256 hash of the
+/// same bytes, so that the identifier stays when the manifest is signed.
 ///
 /// `fn` gets them in order, each byte once, in pieces that are never empty
 /// and never larger than UAPI16_RECORD_SIZE_MAX, so that an int holds the
@@ -369,130 +488,23 @@ impl From<uapi16_error> for Unread {
 /// It returns as functions do: no longjmp() out of it, and no C++
 /// exception through it, which ends the process.
 ///
-/// Nothing the reader hands out is checked against a signature. What the
-/// objects say counts once a signature checked out over what `fn` got and
-/// the reader returned UAPI16_READ_END: uapi16_reader_next(), or
-/// uapi16_reader_next_signature() for a caller that reads the signature
-/// objects. The reader can still refuse the manifest after
-/// UAPI16_READ_SIGNATURES_BEGIN, such as for a trailer that is none. A
-/// manifest that comes to UAPI16_READ_END without
-/// UAPI16_READ_SIGNATURES_BEGIN is not signed. The reader takes
-/// UAPI16_SIGNATURES_MAX_DEFAULT signature objects at most, see
-/// uapi16_reader_set_max_signatures().
+/// A reader takes one, before its first read. Fails with -EINVAL for a
+/// `reader` or an `fn` that is NULL, with -ECHILD in a child after fork(),
+/// and with -EINVAL for a reader that has one, and once the reader read.
 #[no_mangle]
 #[must_use]
-pub(super) unsafe extern "C" fn uapi16_reader_open(
-    fd: c_int,
+pub(super) unsafe extern "C" fn uapi16_reader_set_signed_part_fn(
+    reader: *mut uapi16_reader,
     r#fn: uapi16_signed_part_fn_t,
     userdata: *mut c_void,
-    ret_reader: *mut *mut uapi16_reader,
-    reterr_error: *mut *mut uapi16_error,
-) -> c_int {
-    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
-    // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `fd` is one of its descriptors
-    // unless it is negative.
-    let fd = unsafe { Descriptor::new(fd) };
-    // SAFETY: by the rules of the caller `fn` is NULL or a callback as
-    // uapi16_signed_part_fn_t says, which takes `userdata` until the reader
-    // is freed or ended, and a reader that ended calls it no more.
-    let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
-    let made = if !ret_reader.is_null() && reterr_error.is_clear() {
-        // SAFETY: by the rules of the caller `fd` stays open until the
-        // reader is freed, which is when it is dropped.
-        unsafe { uapi16_reader::open(fd, callback) }
-    } else {
-        Err(uapi16_error::misuse())
-    };
-    // SAFETY: by the rules of the caller `ret_reader` is NULL or valid for the
-    // write of a pointer.
-    unsafe { uapi16_reader::returned(made, ret_reader, reterr_error) }
-}
-
-/// Makes a reader of the manifest of the `size` bytes at `data`, and stores
-/// it in `ret_reader`. It reads nothing, as uapi16_reader_open() does. The
-/// reader borrows the bytes and reads them a piece at a time, as it reads a
-/// descriptor, and never copies all of them: the caller keeps them alive and
-/// unchanged until uapi16_reader_free() returns, and it is the caller's
-/// bug to free them or change them earlier. Nothing the reader hands out
-/// points into them, so the file objects it read and the errors stay once
-/// the bytes are gone. The reader is a reader as any other, and never
-/// waits for more. A call that fails leaves the bytes with the caller.
-///
-/// Unless `fn` is NULL, the reader hands the signed part of the manifest to
-/// `fn` with `userdata` as uapi16_reader_open() says. The pieces are in the
-/// buffer of the reader, not in the bytes of the caller, so the bytes that
-/// `fn` gets are the bytes the reader read.
-#[no_mangle]
-#[must_use]
-pub(super) unsafe extern "C" fn uapi16_reader_open_memory(
-    data: *const c_void,
-    size: usize,
-    r#fn: uapi16_signed_part_fn_t,
-    userdata: *mut c_void,
-    ret_reader: *mut *mut uapi16_reader,
-    reterr_error: *mut *mut uapi16_error,
-) -> c_int {
-    // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
-    // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
-    // SAFETY: by the rules of the caller `data` is NULL or valid for the read
-    // of `size` bytes, which do not change until the reader that the call
-    // makes is freed, or until the call returns where it makes none.
-    let bytes = unsafe { Bytes::new(data, size) };
-    // SAFETY: by the rules of the caller `fn` is NULL or a callback as
-    // uapi16_signed_part_fn_t says, which takes `userdata` until the reader
-    // is freed or ended, and a reader that ended calls it no more.
-    let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
-    let made = if !ret_reader.is_null() && reterr_error.is_clear() {
-        // SAFETY: the reader borrows the bytes, which nothing frees or
-        // changes until it is freed, as the caller says, and the call
-        // frees nothing.
-        let bytes = unsafe { bytes.borrow() };
-        bytes.map(|bytes| {
-            // SAFETY: the bytes stay where they are and as they are until
-            // the reader is freed, which is when it is dropped, as the
-            // caller says.
-            unsafe { uapi16_reader::open_memory(bytes, callback) }
-        })
-    } else {
-        Err(uapi16_error::misuse())
-    };
-    // SAFETY: by the rules of the caller `ret_reader` is NULL or valid for the
-    // write of a pointer.
-    unsafe { uapi16_reader::returned(made, ret_reader, reterr_error) }
-}
-
-/// Makes a reader that has no input of its own, and stores it in
-/// `ret_reader`: its caller feeds it the manifest with uapi16_reader_feed(),
-/// and says that it ended with uapi16_reader_feed_end(). It is for bytes
-/// that come in callbacks of the caller, such as those of a download. Where
-/// the reader needs more of them, uapi16_reader_next() returns -EAGAIN, as
-/// for a descriptor that does not block, and reads on once it was fed. It
-/// returns UAPI16_READ_END only after uapi16_reader_feed_end(): nothing may
-/// follow the trailer, so the trailer is the last record only once the
-/// input ended. Unless `fn` is NULL, the reader hands the signed part to
-/// `fn` with `userdata`, as uapi16_reader_open() says.
-#[no_mangle]
-#[must_use]
-pub(super) unsafe extern "C" fn uapi16_reader_new(
-    r#fn: uapi16_signed_part_fn_t,
-    userdata: *mut c_void,
-    ret_reader: *mut *mut uapi16_reader,
 ) -> c_int {
     // SAFETY: by the rules of the caller `fn` is NULL or a callback as
     // uapi16_signed_part_fn_t says, which takes `userdata` until the reader
     // is freed or ended, and a reader that ended calls it no more.
     let callback = unsafe { SignedPartFn::new(r#fn, userdata) };
-    let made = if ret_reader.is_null() {
-        Err(uapi16_error::misuse())
-    } else {
-        Ok(uapi16_reader::new(callback))
-    };
-    // SAFETY: by the rules of the caller `ret_reader` is NULL or valid for the
-    // write of a pointer.
-    unsafe { uapi16_reader::returned(made, ret_reader, ErrorPlace::NONE) }
+    // SAFETY: by the rules of the caller `reader` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_reader::change(reader, |reader| reader.set_signed_part_fn(callback)) }
 }
 
 /// Gives a reader of uapi16_reader_new() the `size` bytes at `data`, or as
