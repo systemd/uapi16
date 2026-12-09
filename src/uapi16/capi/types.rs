@@ -1015,21 +1015,23 @@ pub(super) struct uapi16_xattr_t {
     pub(super) size: usize,
 }
 
-/// A header field of the HTTP requests for the data at the URL of a
-/// contents object, as uapi16_contents_object_http_header() hands it out
-/// and uapi16_contents_object_set_http_headers() takes it. The strings that
-/// a contents object hands out belong to it. A value can carry a
-/// credential, so the library overwrites the copies an object keeps with
-/// zeroes before it frees them. Copies elsewhere are not overwritten:
-/// those of the caller, those in the buffers a reader reads a manifest
-/// into and in those of its JSON parser, what a writer writes, and the
-/// records a manifest writer sorts.
+/// uapi16_http_header_t holds a header field of the HTTP requests for the
+/// data at the URL of a contents object, as
+/// uapi16_contents_object_http_header() returns it and
+/// uapi16_contents_object_set_http_headers() takes it. The strings that a
+/// contents object returns belong to it.
+///
+/// Notes: A header value can carry a credential, so a contents object
+/// overwrites its copies of the values with zeros before it frees them. The
+/// library does not overwrite other copies: the caller's, those in the
+/// buffers of a reader and of its JSON parser, the output of a writer, and
+/// the records that a manifest writer sorts.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub(super) struct uapi16_http_header_t {
     /// The name of the field.
     pub(super) name: *const c_char,
-    /// Its value.
+    /// The value of the field.
     pub(super) value: *const c_char,
 }
 

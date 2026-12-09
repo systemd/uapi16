@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_contents_object, uapi16_contents_object_new, uapi16_contents_object_free, uapi16_contents_object_set_file, uapi16_contents_object_file, uapi16_contents_object_set_url, uapi16_contents_object_url, uapi16_contents_object_set_literal, uapi16_contents_object_literal, uapi16_contents_object_set_encoding, uapi16_contents_object_encoding, uapi16_contents_object_set_encoded_size, uapi16_contents_object_encoded_size, uapi16_contents_object_set_encoded_sha256, uapi16_contents_object_encoded_sha256, uapi16_contents_object_set_original_size, uapi16_contents_object_original_size, uapi16_contents_object_set_original_sha256, uapi16_contents_object_original_sha256, uapi16_contents_object_set_offset, uapi16_contents_object_offset, uapi16_contents_object_set_http_headers, uapi16_contents_object_add_http_header, uapi16_contents_object_http_headers, uapi16_contents_object_http_header, uapi16_contents_object_set_extensions, uapi16_contents_object_add_extension, uapi16_contents_object_extensions, uapi16_contents_object_extension, uapi16_contents_object_extension_value, uapi16_contents_object_freep, uapi16_http_header_t \- contents objects: where the data of a file is stored
+uapi16_contents_object, uapi16_contents_object_new, uapi16_contents_object_free, uapi16_contents_object_set_file, uapi16_contents_object_file, uapi16_contents_object_set_url, uapi16_contents_object_url, uapi16_contents_object_set_literal, uapi16_contents_object_literal, uapi16_contents_object_set_encoding, uapi16_contents_object_encoding, uapi16_contents_object_set_encoded_size, uapi16_contents_object_encoded_size, uapi16_contents_object_set_encoded_sha256, uapi16_contents_object_encoded_sha256, uapi16_contents_object_set_original_size, uapi16_contents_object_original_size, uapi16_contents_object_set_original_sha256, uapi16_contents_object_original_sha256, uapi16_contents_object_set_offset, uapi16_contents_object_offset, uapi16_contents_object_set_http_headers, uapi16_contents_object_add_http_header, uapi16_contents_object_http_headers, uapi16_contents_object_http_header, uapi16_contents_object_set_extensions, uapi16_contents_object_add_extension, uapi16_contents_object_extensions, uapi16_contents_object_extension, uapi16_contents_object_extension_value, uapi16_contents_object_freep, uapi16_http_header_t \- create, get and set contents objects
 .SH LIBRARY
 C library for UAPI.16 file manifests
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -128,286 +128,290 @@ C library for UAPI.16 file manifests
 .BI "void uapi16_contents_object_freep(uapi16_contents_object **" contents );
 .fi
 .SH DESCRIPTION
-A contents object: one place the data of a file object can be taken from,
-and how the data is stored there.
-Made by
-.BR uapi16_contents_object_new (),
-and freed by
-.BR uapi16_contents_object_free ().
-A file object lends its own, see
-.BR uapi16_file_object_contents_object (3).
+A
+.I uapi16_contents_object
+describes one place where the data of a file object is stored, and how it
+is stored there.
+.BR uapi16_contents_object_new ()
+creates one, and
+.BR uapi16_contents_object_free ()
+frees it.
+.BR uapi16_file_object_add_contents_object (3)
+gives a contents object to a file object, and
+.BR uapi16_file_object_contents_object (3)
+returns one of the contents objects of a file object.
 .P
-It names one place at most: a file next to the manifest, a URL, or the data
-itself, which the manifest carries as a literal.
-One that names none has the data in the file of the file object's own name
-next to the manifest.
-The data can be stored in an encoding, such as gzip.
-The encoded size and hash are those of the data as it is stored, and the
-original ones those of all of the decoded data.
+A contents object names one place at most: a file next to the manifest, a
+URL, or a literal, which is the data itself, carried in the manifest.
+A contents object that names none has the data in the file of the file
+object's own name next to the manifest.
+The data can be stored in an encoding, an HTTP content coding such as gzip.
+The encoded size and hash are those of the stored data, and the original
+size and hash are those of all of the decoded data.
 The data of the file object is the part of the decoded data that starts at
 the offset.
 .P
-A setter stores what it is given and checks the call alone, as a setter of
-a file object does, and a writer checks the contents objects with the file
-object they belong to.
-A getter of a field that the object does not have fails with
-.B \-ENODATA
-and stores nothing.
-What a reader filled in reads like any other value: the sizes and the
-hashes that follow from other fields.
-A setter of the place, the encoding, a size or a hash takes those away, as
-they may no longer follow.
-A setter says what takes its field away, where the object can do without
-it.
+A setter stores what it is given, and checks only its arguments.
+A writer checks the contents objects together with their file object.
+A reader fills in the sizes and hashes that follow from other fields, and
+getters return them like any other value.
+A setter of the place, the encoding, a size or a hash removes the values
+that a reader filled in, since they may no longer be correct.
 .P
-The object keeps a copy of every string and of all bytes it is given.
+The object keeps a copy of every string and all bytes that it is given.
 .SS uapi16_contents_object_new()
-Makes a contents object that names no place and says nothing else, and
+.BR uapi16_contents_object_new ()
+creates a contents object that names no place and has no other fields, and
 stores it in
-.IR ret_contents :
-the data is in the file of the file object's own name next to the manifest,
-from its start, as it is stored.
+.IR *ret_contents .
+The data is then in the file of the file object's own name next to the
+manifest, from its start, without an encoding.
 .SS uapi16_contents_object_free()
-Frees a contents object.
-NULL is fine.
-Returns NULL.
-A contents object of
+.BR uapi16_contents_object_free ()
+frees
+.IR contents .
+.I contents
+may be NULL.
+A contents object that
 .BR uapi16_file_object_contents_object (3)
-belongs to its file object and is not freed with this.
+returned belongs to its file object, and must not be freed with
+.BR uapi16_contents_object_free ().
 .SS uapi16_contents_object_set_file()
-Says that the data is in the file
+.BR uapi16_contents_object_set_file ()
+sets the place of the data to the file
 .I file
-next to the manifest, in place of the place the object named.
+next to the manifest.
 .I file
-is a path relative to the directory of the manifest, which follows the
-rules of the name of a file object: UTF\-8 of 1 to
+is a path relative to the directory of the manifest, and follows the rules
+for the name of a file object: UTF\-8 of 1 to
 .B UAPI16_NAME_MAX
-bytes without control characters and without Unicode noncharacters, and
-components separated by single slashes, none of them empty, "."
+bytes without control characters and Unicode noncharacters, and components
+separated by single slashes, none of them empty, "."
 or "..".
-So it never leads out of that directory.
-Its first component can be "Uapi16Manifest" or begin with
+So it cannot lead out of that directory.
+Its first component can be "Uapi16Manifest" or start with
 "Uapi16Manifest.", which no name of a file object can: such a file belongs
 to the manifest, and can hold the data of file objects.
-One that breaks a rule fails with
-.BR UAPI16_ERROR_INVALID_ARGUMENT ,
-and
-.BR uapi16_error_name_problem (3)
-says which.
-A
+If
 .I file
-of NULL names no place: the data is in the file of the file object's own
-name then.
+is NULL, the object names no place, and the data is in the file of the file
+object's own name.
 .SS uapi16_contents_object_file()
-Stores the file next to the manifest that the data is in in
-.IR ret_file .
-.B \-ENODATA
-where the object names none.
-The string belongs to the object.
+.BR uapi16_contents_object_file ()
+stores in
+.I *ret_file
+the path of the file next to the manifest that holds the data.
 .SS uapi16_contents_object_set_url()
-Says that the data is at the URL
-.IR url ,
-in place of the place the object named.
-The specification has http and https URLs alone, but a writer takes a URL
-of any scheme, as a reader does: an absolute URI, a scheme and a colon in
-front of what else it has.
-A consumer refuses what it can't fetch.
-A
+.BR uapi16_contents_object_set_url ()
+sets the place of the data to the URL
+.IR url .
+The specification has only http and https URLs, but a writer accepts any
+absolute URI, as a reader does.
+A consumer refuses what it cannot fetch, see
+.BR uapi16_file_object_next_source (3).
+If
 .I url
-of NULL names no place, as a
-.I file
-of NULL does.
+is NULL, the object names no place, as with a NULL
+.IR file .
 .SS uapi16_contents_object_url()
-Stores the URL the data is at in
-.IR ret_url .
-.B \-ENODATA
-where the object names none.
-The string belongs to the object.
+.BR uapi16_contents_object_url ()
+stores in
+.I *ret_url
+the URL of the data.
 .SS uapi16_contents_object_set_literal()
-Says that the data is the
+.BR uapi16_contents_object_set_literal ()
+sets the data to the
 .I size
 bytes at
 .IR data ,
-which the manifest carries itself, in place of the place the object named.
-The bytes need not be UTF\-8, and no NUL ends them.
-A
+which the manifest carries itself as a literal.
+The bytes need not be UTF\-8, and are not null-terminated.
+If
 .I data
-of NULL names no place, as a
-.I file
-of NULL does, whatever the size is.
-Data of no bytes is any other pointer with the size 0.
+is NULL, the object names no place, as with a NULL
+.IR file ,
+regardless of
+.IR size .
+An empty literal is set with a
+.I data
+pointer that is not NULL and a
+.I size
+of 0.
 .SS uapi16_contents_object_literal()
-Stores the data that the manifest carries itself in
-.IR ret_literal ,
+.BR uapi16_contents_object_literal ()
+stores a pointer to the data that the manifest carries itself in
+.IR *ret_literal ,
 and its size in
-.IR ret_size .
-No NUL ends the bytes.
-.B \-ENODATA
-where the object names no literal.
-The bytes belong to the object.
+.IR *ret_size .
+The bytes are not null-terminated.
 .SS uapi16_contents_object_set_encoding()
-Sets the encoding the data is stored in, an HTTP content coding such as
-"gzip".
-A writer takes a name in lower case, but not an empty one.
-It takes "identity", which stands for no encoding, as a reader does, and a
-consumer refuses it.
-An
+.BR uapi16_contents_object_set_encoding ()
+sets the encoding of the stored data to
+.IR encoding ,
+an HTTP content coding such as "gzip".
+A writer accepts any nonempty lowercase name.
+Like a reader, it also accepts "identity", which stands for no encoding,
+but a consumer refuses it.
+If
 .I encoding
-of NULL takes it away: the data is stored as it is then.
+is NULL, the function removes the encoding, and the data is stored
+unencoded.
 .SS uapi16_contents_object_encoding()
-Stores the encoding the data is stored in in
-.IR ret_encoding .
-.B \-ENODATA
-where it is stored as it is.
-The string belongs to the object.
+.BR uapi16_contents_object_encoding ()
+stores in
+.I *ret_encoding
+the encoding of the stored data.
 .SS uapi16_contents_object_set_encoded_size()
-Sets the size of the data as it is stored, in bytes.
-.BR UAPI16_SIZE_NONE ,
-a size no manifest has, takes it away.
+.BR uapi16_contents_object_set_encoded_size ()
+sets the size of the stored data to
+.I size
+bytes.
+.B UAPI16_SIZE_NONE
+removes the size.
 .SS uapi16_contents_object_encoded_size()
-Stores the size of the data as it is stored in
-.IR ret_encoded_size ,
-in bytes.
+.BR uapi16_contents_object_encoded_size ()
+stores in
+.I *ret_encoded_size
+the size of the stored data, in bytes.
 .SS uapi16_contents_object_set_encoded_sha256()
-Sets the SHA\-256 hash of the data as it is stored to the one at
+.BR uapi16_contents_object_set_encoded_sha256 ()
+sets the SHA\-256 hash of the stored data to the hash at
 .IR sha256 .
-A
+If
 .I sha256
-of NULL takes it away.
+is NULL, it removes the hash.
 .SS uapi16_contents_object_encoded_sha256()
-Stores the SHA\-256 hash of the data as it is stored in
-.IR ret_encoded_sha256 .
+.BR uapi16_contents_object_encoded_sha256 ()
+stores in
+.I *ret_encoded_sha256
+the SHA\-256 hash of the stored data.
 .SS uapi16_contents_object_set_original_size()
-Sets the size of all of the decoded data, in bytes.
+.BR uapi16_contents_object_set_original_size ()
+sets the size of all of the decoded data to
+.I size
+bytes.
 The data of the file object can be a part of it.
-.BR UAPI16_SIZE_NONE ,
-a size no manifest has, takes it away.
+.B UAPI16_SIZE_NONE
+removes the size.
 .SS uapi16_contents_object_original_size()
-Stores the size of all of the decoded data in
-.IR ret_original_size ,
-in bytes.
+.BR uapi16_contents_object_original_size ()
+stores in
+.I *ret_original_size
+the size of all of the decoded data, in bytes.
 .SS uapi16_contents_object_set_original_sha256()
-Sets the SHA\-256 hash of all of the decoded data to the one at
+.BR uapi16_contents_object_set_original_sha256 ()
+sets the SHA\-256 hash of all of the decoded data to the hash at
 .IR sha256 .
-A
+If
 .I sha256
-of NULL takes it away.
+is NULL, it removes the hash.
 .SS uapi16_contents_object_original_sha256()
-Stores the SHA\-256 hash of all of the decoded data in
-.IR ret_original_sha256 .
+.BR uapi16_contents_object_original_sha256 ()
+stores in
+.I *ret_original_sha256
+the SHA\-256 hash of all of the decoded data.
 .SS uapi16_contents_object_set_offset()
-Sets where the data of the file object starts in the decoded data.
-0 is the start, which is where it starts in an object that was given no
-offset, and takes the offset away: a writer writes none then.
-.SS uapi16_contents_object_offset()
-Stores where the data of the file object starts in the decoded data in
-.IR ret_offset .
-An object without an offset stores 0, the start, which
 .BR uapi16_contents_object_set_offset ()
-takes as none.
+sets the offset of the data of the file object within the decoded data to
+.IR offset .
+0 is the start, which is also where the data starts in an object without an
+offset.
+So 0 removes the offset, and a writer then writes none.
+.SS uapi16_contents_object_offset()
+.BR uapi16_contents_object_offset ()
+stores in
+.I *ret_offset
+the offset of the data of the file object within the decoded data.
+For an object without an offset, the function stores 0.
 .SS uapi16_contents_object_set_http_headers()
-Sets the header fields of the HTTP requests for the data to the
+.BR uapi16_contents_object_set_http_headers ()
+replaces the header fields of the HTTP requests for the data with the
 .I n_headers
-at
+fields at
 .IR headers ,
-in their order, in place of those the object has.
-NULL takes them all away, whatever
+in their order.
+If
+.I headers
+is NULL or
 .I n_headers
-is, and so does an
-.I n_headers
-of 0: the requests have none then.
-Each field is checked as
+is 0, the function removes all header fields, and the requests have none.
+The function checks each field as
 .BR uapi16_contents_object_add_http_header ()
-checks its arguments, and a name that comes twice, whatever its case, fails
-with
-.BR \-EINVAL .
-A call that fails changes nothing.
-The object keeps a copy of every name and value, and they can be those it
-handed out.
-A value can carry a credential, so the object overwrites the values it
-replaces with zeroes, and so it does with every value it frees.
+checks its arguments.
+On failure, the object is unchanged.
+.I headers
+may point to names and values that the object itself returned.
 .SS uapi16_contents_object_add_http_header()
-Adds the header field
+.BR uapi16_contents_object_add_http_header ()
+adds the header field
 .I name
 with the value
 .I value
-to the HTTP requests for the data at the URL, or gives the field of that
-name, whatever its case, the name
+to the HTTP requests for the data at the URL.
+If the object already has a field of that name, ignoring case, the function
+sets the name of that field to
 .I name
-and the value
-.I value
-where the object has it already.
-A writer takes header fields only with a URL, with names that HTTP allows
-and values without a line break.
-It writes them in the order of their names, so a reader hands them out in
+and its value to
+.IR value .
+A writer accepts header fields only with a URL, and only names that HTTP
+allows and values without a line break.
+It writes them in the order of their names, so a reader returns them in
 that order.
-A value can carry a credential, so the object overwrites the one it
-replaces with zeroes, and so it does with every value it frees.
 .SS uapi16_contents_object_http_headers()
-Stores in
-.I ret_count
-how many header fields the object has for the HTTP requests for the data.
+.BR uapi16_contents_object_http_headers ()
+stores in
+.I *ret_count
+the number of header fields that the object has for the HTTP requests for
+the data.
 .SS uapi16_contents_object_http_header()
-Stores in
-.I ret_http_header
-header field number
+.BR uapi16_contents_object_http_header ()
+stores in
+.I *ret_http_header
+the header field at
 .IR index ,
 counting from 0 in their order.
-An
-.I index
-that is not below the count of
-.BR uapi16_contents_object_http_headers ()
-fails with
-.BR \-EINVAL .
-The strings belong to the object and live until it is changed or freed.
-The value is overwritten with zeroes then, as the one the object keeps is.
+The strings belong to the object, and stay valid until its header fields
+change or the object is freed.
 .SS uapi16_contents_object_set_extensions()
-Puts the
+.BR uapi16_contents_object_set_extensions ()
+replaces the extension fields of the contents object with the
 .I n_extensions
-extension fields at
-.I extensions
-in place of those of the contents object, as
+fields at
+.IR extensions ,
+as
 .BR uapi16_file_object_set_extensions (3)
 does for a file object.
 .SS uapi16_contents_object_add_extension()
-Adds the extension field
+.BR uapi16_contents_object_add_extension ()
+adds the extension field
 .I name
 with the JSON text
 .I value
-as its value to the contents object, or gives it that value, as
+as its value, or sets the value if the object already has the field, as
 .BR uapi16_file_object_add_extension (3)
-does for a file object, which says what it takes and how it refuses the
-rest.
+does for a file object.
 .SS uapi16_contents_object_extensions()
-Stores in
-.I ret_count
-how many extension fields the contents object has, 0 for none.
-.SS uapi16_contents_object_extension()
-Stores in
-.I ret_extension
-the extension field number
-.I index
-of the contents object, counting from 0 in the order of the names.
-An
-.I index
-that is not below the count of
 .BR uapi16_contents_object_extensions ()
-fails with
-.BR \-EINVAL .
-The name and the value belong to the object and live until it is changed or
-freed.
+stores in
+.I *ret_count
+the number of extension fields of the object.
+.SS uapi16_contents_object_extension()
+.BR uapi16_contents_object_extension ()
+stores in
+.I *ret_extension
+the extension field at
+.IR index ,
+counting from 0 in the order of the names.
+The name and the value belong to the object, and stay valid until its
+extension fields change or the object is freed.
 .SS uapi16_contents_object_extension_value()
-Stores in
-.I ret_value
+.BR uapi16_contents_object_extension_value ()
+stores in
+.I *ret_value
 the value of the extension field
-.I name
-of the contents object.
-.B \-ENODATA
-where it has no field of that name, which is so for every name that is not
-of the form x<Vendor>Foobar, and
-.B \-EINVAL
-for a name that is not UTF\-8.
-The value belongs to the object and lives until it is changed or freed.
+.IR name .
+The value belongs to the object, and stays valid until its extension fields
+change or the object is freed.
 .SS uapi16_contents_object_freep()
 .BR uapi16_contents_object_freep ()
 frees
@@ -421,30 +425,177 @@ See
 for
 .BR UAPI16_NO_FREEP .
 .SS uapi16_http_header_t
-A header field of the HTTP requests for the data at the URL of a contents
-object, as
+.I uapi16_http_header_t
+holds a header field of the HTTP requests for the data at the URL of a
+contents object, as
 .BR uapi16_contents_object_http_header ()
-hands it out and
+returns it and
 .BR uapi16_contents_object_set_http_headers ()
 takes it.
-The strings that a contents object hands out belong to it.
-A value can carry a credential, so the library overwrites the copies an
-object keeps with zeroes before it frees them.
-Copies elsewhere are not overwritten: those of the caller, those in the
-buffers a reader reads a manifest into and in those of its JSON parser,
-what a writer writes, and the records a manifest writer sorts.
+The strings that a contents object returns belong to it.
 .TP
 .I name
 The name of the field.
 .TP
 .I value
-Its value.
+The value of the field.
 .SH "RETURN VALUE"
+.BR uapi16_contents_object_free ()
+returns NULL.
+.P
 .BR uapi16_contents_object_freep ()
 returns no value.
+.P
+The other functions return 0 on success, or a negative errno value on
+failure.
+.P
+On failure, the functions that take
+.I reterr_error
+also store an error in
+.IR *reterr_error ,
+unless
+.I reterr_error
+is NULL.
+Its kind is the one given in parentheses after the errno below.
+The caller frees it with
+.BR uapi16_error_free (3).
+.SH ERRORS
+.TP
+.BR ECHILD " (" UAPI16_ERROR_INVALID_ARGUMENT )
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I contents
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.I reterr_error
+points to a pointer that is not NULL, such as an error that was not freed.
+In that case, the function stores no error.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_contents_object_set_file ())
+.I file
+is not a path that a contents object can name.
+.BR uapi16_error_name_problem (3)
+returns the reason.
+.TP
+.B EINVAL
+.RB ( uapi16_contents_object_set_url (),
+.BR uapi16_contents_object_set_encoding ())
+.I url
+or
+.I encoding
+is not UTF\-8.
+.TP
+.B EINVAL
+.RB ( uapi16_contents_object_set_literal ())
+.I size
+is larger than
+.BR PTRDIFF_MAX .
+.TP
+.B EINVAL
+.RB ( uapi16_contents_object_set_http_headers ())
+A field has a name or a value that is NULL or not UTF\-8.
+.TP
+.B EINVAL
+.RB ( uapi16_contents_object_set_http_headers ())
+Two fields have the same name, ignoring case.
+.TP
+.B EINVAL
+.RB ( uapi16_contents_object_add_http_header ())
+.I name
+or
+.I value
+is NULL or not UTF\-8.
+.TP
+.B EINVAL
+.RB ( uapi16_contents_object_http_header ())
+.I index
+is not smaller than the number that
+.BR uapi16_contents_object_http_headers ()
+stores.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_contents_object_set_extensions ())
+A field has a name or a value that
+.BR uapi16_contents_object_add_extension ()
+refuses, or two fields have the same name.
+.TP
+.BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
+.RB ( uapi16_contents_object_add_extension ())
+.I name
+or
+.I value
+is NULL,
+.I name
+is not the name of an extension field, or
+.I value
+is not a JSON value that a reader accepts, see
+.BR uapi16_file_object_add_extension (3).
+.TP
+.B EINVAL
+.RB ( uapi16_contents_object_extension ())
+.I index
+is not smaller than the number that
+.BR uapi16_contents_object_extensions ()
+stores.
+.TP
+.B EINVAL
+.RB ( uapi16_contents_object_extension_value ())
+.I name
+is NULL or not UTF\-8.
+.TP
+.B ENODATA
+.RB ( uapi16_contents_object_file ())
+The object names no file.
+.TP
+.B ENODATA
+.RB ( uapi16_contents_object_url ())
+The object names no URL.
+.TP
+.B ENODATA
+.RB ( uapi16_contents_object_literal ())
+The object names no literal.
+.TP
+.B ENODATA
+.RB ( uapi16_contents_object_encoding ())
+The data is stored without an encoding.
+.TP
+.B ENODATA
+.RB ( uapi16_contents_object_encoded_size ())
+The object has no encoded size.
+.TP
+.B ENODATA
+.RB ( uapi16_contents_object_encoded_sha256 ())
+The object has no encoded hash.
+.TP
+.B ENODATA
+.RB ( uapi16_contents_object_original_size ())
+The object has no original size.
+.TP
+.B ENODATA
+.RB ( uapi16_contents_object_original_sha256 ())
+The object has no original hash.
+.TP
+.B ENODATA
+.RB ( uapi16_contents_object_extension_value ())
+The object has no extension field of that name.
+.SH NOTES
+A header value can carry a credential, so a contents object overwrites its
+copies of the values with zeros before it frees them.
+The library does not overwrite other copies: the caller's, those in the
+buffers of a reader and of its JSON parser, the output of a writer, and the
+records that a manifest writer sorts.
 .SH "SEE ALSO"
+.BR fork (2),
 .BR libuapi16 (3),
 .BR uapi16_error (3),
 .BR uapi16_file_object (3),
+.BR uapi16_file_object_next_source (3),
 .BR uapi16_file_object_set_contents (3),
 .BR uapi16_file_object_set_extensions (3)
