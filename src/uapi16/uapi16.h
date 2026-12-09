@@ -601,8 +601,7 @@ typedef uint64_t uapi16_order_t;
 #endif // __cplusplus
 
 /**
- * A flag of uapi16_manifest_writer_add_tree(). A set of them is a
- * uapi16_add_flags_t.
+ * uapi16_manifest_writer_add_tree() takes a set of these flags.
  */
 enum uapi16_add_flag_t
 #if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
@@ -614,74 +613,78 @@ enum uapi16_add_flag_t
          */
         UAPI16_ADD_NONE = 0,
         /**
-         * Walk into mount points instead of writing them as empty
-         * directories.
+         * Walk into mount points instead of recording them as empty directories.
          */
         UAPI16_ADD_CROSS_MOUNTS = (1 << 0),
         /**
-         * Leave out what the walk can't list as it is, a directory with
-         * everything below it, and count it in
-         * uapi16_manifest_report_entries_omitted(), instead of failing: a file
-         * whose name a manifest can't hold, a file with an extended attribute
-         * whose name a manifest can't hold, where the manifest records extended
-         * attributes, since a manifest lists all of them or none, an automount
-         * point, which the walk never opens, where the manifest records what is
-         * read from the open file, its inode flags or its DOS attributes, a
-         * file the walk may not open or
-         * take the status of, which fails with EACCES or EPERM, a directory it
-         * may not list, such as lost+found of ext4 for anybody but root, as a
-         * directory is never listed without what is in it, and a file whose
-         * extended attributes, inode flags or DOS attributes it may not read
-         * where the manifest records them. Its object without them would say
-         * that it has none, or that its flags are cleared. The extended
-         * attributes of a regular file whose data is hashed are read through
-         * the file opened for that, so one the walk may not open is left out
-         * where the manifest records them. A regular file whose data the walk
-         * may not read is listed without its hash, which the specification
-         * gives no meaning, and that counts in
-         * uapi16_manifest_report_fields_omitted() where the manifest records
-         * hashes. Any other error fails the walk still, such as EIO or a file
-         * that was removed while the walk read its directory. So does one at
-         * the root of the walk, which is never left out.
+         * Leave out the files that the walk cannot record, and count them in
+         * uapi16_manifest_report_entries_omitted(), instead of failing. A
+         * directory is left out with everything below it, since a manifest never
+         * lists a directory without its entries. The walk leaves out:
+         *
+         * - a file whose name a manifest cannot hold
+         * - a file with an extended attribute whose name a manifest cannot hold,
+         *   if the manifest records extended attributes, since a manifest lists
+         *   all of them or none
+         * - an automount point, if the manifest records inode flags or DOS
+         *   attributes, since the walk would have to open it to read them
+         * - a file that the walk may not open or stat, which fails with EACCES or
+         *   EPERM
+         * - a directory that the walk may not list, such as lost+found of ext4 for
+         *   anybody but root
+         * - a file whose extended attributes, inode flags or DOS attributes the
+         *   walk may not read, if the manifest records them, since its file object
+         *   would state that it has none, or that its flags are cleared
+         *
+         * A regular file whose data the walk may not read is listed without its
+         * hash, which the specification allows, and counted in
+         * uapi16_manifest_report_fields_omitted() if the manifest records hashes.
+         * If the manifest also records extended attributes, which the walk reads
+         * through the same open file, the file is left out instead.
+         *
+         * Any other error still fails the walk, such as EIO, or a file that was
+         * removed while the walk read its directory. So does an error at the root
+         * of the walk, which is never left out.
          */
         UAPI16_ADD_GRACEFUL = (1 << 1),
         /**
-         * Record only the features the file systems of the walk provide.
-         * Without the flag a feature that was asked for and that a file system
-         * can't provide fails the walk with UAPI16_ERROR_FEATURE_UNAVAILABLE.
-         * With it the feature is dropped from the whole manifest, since a
-         * manifest records a feature for all of its files: it is not declared,
-         * and no file object has its fields, not even those collected before it
-         * was dropped, the root's among them. One file system that can't provide
-         * it drops it, also below a mount point the walk crosses. A file system
-         * can't provide the inode flags where it has none, which drops every
-         * inode flag that was asked for, the DOS attributes where it has none,
-         * which drops every one of hidden, system and archive that was asked
-         * for, extended attributes where it has none, or where /proc is not
-         * mounted to read them through, the label of the root where it can't
-         * tell it, or where a manifest can't hold it, since the root is never
-         * left out, and a UUID or a volume serial number of the root where the
-         * kernel doesn't tell it, the UUID of btrfs and of any file system before
-         * Linux 6.9 and the volume serial number of exFAT, which drops
-         * UAPI16_FEATURE_FS_UUID or UAPI16_FEATURE_FAT_SERIAL instead of counting
-         * it in uapi16_manifest_report_fields_omitted(). So a feature is dropped
-         * only where what it records is unknown. One that a file system has none
-         * of says so: the root of a file system without a UUID or a volume serial
-         * number, such as FAT or ext4, has none in the manifest, which declares
-         * its feature all the same, as without the flag. A caller can pass the
-         * flag always, and take a feature it asked for among those dropped for an
-         * error.
-         * uapi16_manifest_report_feature_dropped() says what was dropped.
-         * Nothing else that was asked for is dropped: not what a manifest can't
-         * hold of one file, an extended attribute whose name it can't hold or
-         * what is read from the open file of an automount point, which fails the
-         * walk as before, and which UAPI16_ADD_GRACEFUL leaves out with the
-         * file. An automount point at the root fails the walk for that, and the
-         * UUID and the volume serial number of one count in
-         * uapi16_manifest_report_fields_omitted() as before. The flag is about
-         * what a file system provides and UAPI16_ADD_GRACEFUL about what the walk
-         * may read and what a manifest can hold of one file, and the two are
-         * independent of each other.
+         * Record only the features that the file systems of the walk provide.
+         * Without this flag, the walk fails with EOPNOTSUPP if the options
+         * record a feature that a file system cannot provide. With it, the walk
+         * drops the feature from the whole manifest, since a manifest records a
+         * feature for all of its files: the manifest does not declare it, and no
+         * file object has its fields. A single file system that cannot provide a
+         * feature drops it, including one below a mount point that the walk
+         * crosses. uapi16_manifest_report_feature_dropped() returns whether a
+         * feature was dropped.
+         *
+         * A file system cannot provide:
+         *
+         * - the inode flags if it has none, which drops every inode flag that the
+         *   options record
+         * - the DOS attributes if it has none, which drops every one of hidden,
+         *   system and archive that the options record
+         * - extended attributes if it has none, or if no /proc is mounted to read
+         *   them through
+         * - the label of the root if it cannot report it, or if a manifest cannot
+         *   hold it, since the root is never left out
+         * - the UUID or the volume serial number of the root if the kernel does
+         *   not report it: the UUID of btrfs and of any file system before Linux
+         *   6.9, and the volume serial number of exFAT. The walk then drops
+         *   UAPI16_FEATURE_FS_UUID or UAPI16_FEATURE_FAT_SERIAL, instead of
+         *   counting the field in uapi16_manifest_report_fields_omitted().
+         *
+         * So the walk drops a feature only if what it records is unknown. A file
+         * system that has no such value does not drop the feature: on FAT, which
+         * has no UUID, or on ext4, which has no volume serial number, the root
+         * has no such field, and the manifest still declares the feature. A
+         * caller can always pass this flag, and treat a feature that it asked
+         * for and that was dropped as an error.
+         *
+         * Nothing else is dropped. What a manifest cannot hold of one file, such
+         * as an extended attribute whose name it cannot hold, or what is read
+         * from the open file of an automount point, still fails the walk, and
+         * UAPI16_ADD_GRACEFUL leaves out that file.
          */
         UAPI16_ADD_ONLY_AVAILABLE_FEATURES = (1 << 2),
 };
@@ -1642,57 +1645,120 @@ typedef struct uapi16_error uapi16_error;
 typedef struct uapi16_file_object uapi16_file_object;
 
 /**
- * Summary: options of a manifest writer
+ * Summary: create and set the options of a manifest writer
  *
- * How a manifest writer writes a manifest: the features it records and
- * whether a new file is synced. Made by uapi16_manifest_options_new(),
- * which gives the default features and does not sync, and freed by
- * uapi16_manifest_options_free().
+ * A uapi16_manifest_options holds the options of a manifest writer: the
+ * features that the manifest records, and whether the writer syncs a new
+ * file. uapi16_manifest_options_new() creates options, and
+ * uapi16_manifest_options_free() frees them. A writer copies the options
+ * that it is created with.
+ *
+ * Errors:
+ *
+ * - EINVAL: `options` is NULL, or one of the `ret_` arguments is NULL.
+ * - ECHILD: The function was called in the child of a fork(2) with an
+ *   object that the parent created.
  */
 typedef struct uapi16_manifest_options uapi16_manifest_options;
 
 /**
- * Summary: counts of what a manifest writer wrote
+ * Summary: get the counts of a written manifest
  *
- * What a manifest lists, counted per file object: a file with three names
- * counts three times. Made by uapi16_manifest_writer_finish_signed_part() and
- * uapi16_manifest_writer_finish(), and freed by
- * uapi16_manifest_report_free().
+ * A uapi16_manifest_report counts what a manifest lists, per file object,
+ * so a file with three names counts three times.
+ * uapi16_manifest_writer_finish_signed_part(),
+ * uapi16_manifest_writer_finish() and
+ * uapi16_manifest_writer_finish_unsigned() create one, and
+ * uapi16_manifest_report_free() frees it. Any thread can read a report,
+ * and so can the child of a fork(2).
+ *
+ * Errors:
+ *
+ * - EINVAL: `report` is NULL, or one of the `ret_` arguments is NULL.
  */
 typedef struct uapi16_manifest_report uapi16_manifest_report;
 
 /**
  * Summary: write the manifest of a tree of files
  *
- * Takes the files a manifest lists, and writes the manifest once it has
- * them all. Made by uapi16_manifest_writer_create_at() and
- * uapi16_manifest_writer_open(), and freed by
- * uapi16_manifest_writer_free().
+ * A uapi16_manifest_writer collects the file objects of a manifest, and
+ * writes the manifest once it has them all.
+ * uapi16_manifest_writer_create_at() and uapi16_manifest_writer_open()
+ * create one, and uapi16_manifest_writer_free() frees it.
  *
- * The calls come in an order: the adds, of which the walk of
- * uapi16_manifest_writer_add_tree() comes once, then
- * uapi16_manifest_writer_finish_signed_part() where the manifest is signed,
- * and uapi16_manifest_writer_add_signature() any number of times, then
- * uapi16_manifest_writer_finish(), or uapi16_manifest_writer_finish_unsigned()
- * where it is not signed after all. A call out of that order fails with
- * -EINVAL, and changes nothing. uapi16_manifest_writer_set_max_signatures()
- * comes before the finish.
+ * The functions must be called in this order:
  *
- * The manifest lists its file objects in the code point order, and
- * declares it, whatever order the adds came in. Two equal file objects
- * under one name are listed once. A directory added twice is listed with
- * what the first add said of it. Two other files under one name, also a
- * directory and a file that is none, are UAPI16_ERROR_DUPLICATE, from
- * uapi16_manifest_writer_finish(). Two adds of a name compare the values of
- * extension fields by the equivalence of the specification, where 1 and
- * 1.0 are one value, and keep the text of the first add. They compare the
- * fields of the specification by what they hold: a hash written in either
- * case is one hash, and so is a literal or the value of an extended
- * attribute in either alphabet of Base64, which the specification calls
- * two values.
+ * - uapi16_manifest_writer_add_object() any number of times, and
+ *   uapi16_manifest_writer_add_tree() at most once.
+ * - For a signed manifest, uapi16_manifest_writer_finish_signed_part(),
+ *   then uapi16_manifest_writer_add_signature() for each signature.
+ * - uapi16_manifest_writer_finish(), or
+ *   uapi16_manifest_writer_finish_unsigned() for a manifest that ends up
+ *   unsigned.
  *
- * An add that fails leaves the writer as it was, as if the add had not
- * been.
+ * A call out of order fails with EINVAL and changes nothing.
+ * uapi16_manifest_writer_set_verifier() must be called before the manifest
+ * is finished, and uapi16_manifest_writer_set_max_signatures() before the
+ * first signature object is added.
+ *
+ * The manifest lists its file objects in code point order, whatever the order
+ * in which they were added, and declares that order. A file object that is
+ * equal to one that was added before, field by field, is listed once. If two
+ * different files are added under the same name, such as a directory and a
+ * regular file, uapi16_manifest_writer_finish() fails with EEXIST. A directory
+ * that is added more than once is described by its first file object, see
+ * uapi16_manifest_writer_add_object() below.
+ *
+ * An add that fails leaves the writer unchanged. The exception is a failed
+ * walk, see uapi16_manifest_writer_add_tree() below.
+ *
+ * Return value: On failure, the functions that take `reterr_error` also
+ * store an error in `*reterr_error`, unless `reterr_error` is NULL. Its
+ * kind is the one given in parentheses after the errno below. The caller
+ * frees it with uapi16_error_free().
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `writer` or `options` is NULL,
+ *   or one of the `ret_` arguments is NULL.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `reterr_error` points to a
+ *   pointer that is not NULL, such as an error that was not freed. In that
+ *   case, the function stores no error.
+ * - ECHILD (UAPI16_ERROR_INVALID_ARGUMENT): The function was called in the
+ *   child of a fork(2) with an object that the parent created.
+ * - ESTALE (UAPI16_ERROR_ENDED): The writer is finished, or an earlier
+ *   walk, write or callback failed and ended it. A later call to a finish
+ *   function returns the result of the first instead.
+ * - UAPI16_ERROR_IO: uapi16_manifest_writer_create_at(),
+ *   uapi16_manifest_writer_add_object(), uapi16_manifest_writer_add_tree(),
+ *   uapi16_manifest_writer_finish_signed_part(),
+ *   uapi16_manifest_writer_finish() and
+ *   uapi16_manifest_writer_finish_unsigned() can also fail with any error of
+ *   the system calls that they use to create, read, write, sync and name
+ *   files, such as open(2), read(2), write(2) and fsync(2). The kind of such
+ *   an error is UAPI16_ERROR_IO.
+ * - UAPI16_ERROR_CALLBACK: If a callback of the writer or of its verifier
+ *   fails, the function that ran it fails with the errno that the callback
+ *   returned. The kind of such an error is UAPI16_ERROR_CALLBACK. The writer
+ *   is ended, and the new file of uapi16_manifest_writer_create_at() is
+ *   removed. See uapi16_signed_part_fn_t(3) and uapi16_verify_fn_t(3).
+ *
+ * Notes: While it builds the manifest, the writer keeps its records in a
+ * temporary file. For uapi16_manifest_writer_create_at(), this is an
+ * O_TMPFILE file in the directory of the new file, see open(2). For
+ * uapi16_manifest_writer_open(), and where the file system of the new file
+ * has no O_TMPFILE, such as FAT, exFAT and NFS, it is in the directory that
+ * the environment variable TMPDIR names, or in /var/tmp. That directory
+ * needs room for the manifest, and the caller must trust it, since whoever
+ * controls it can change the manifest. If the file system of that
+ * directory has no O_TMPFILE either, the writer refuses a temporary file
+ * that other users can access, and the add that needs the file fails with
+ * EIO.
+ *
+ * On FAT, a file cannot be larger than 4 GiB. So a manifest file on FAT
+ * holds about 20 million file objects at most, and a temporary file on FAT
+ * about 30 million, fewer if files have several names. Beyond that, the
+ * add or uapi16_manifest_writer_finish() fails with EFBIG.
  */
 typedef struct uapi16_manifest_writer uapi16_manifest_writer;
 
@@ -1904,30 +1970,63 @@ typedef struct uapi16_signature_object uapi16_signature_object;
 /**
  * Summary: write a manifest record by record
  *
- * Writes a manifest record by record, for a caller that has its file
- * objects in the order of the manifest already: every directory before
- * what is in it, and the names of a directory in the order of their bytes.
- * Made by uapi16_writer_open(), which writes nothing, begun by
- * uapi16_writer_begin(), or by uapi16_writer_begin_signatures() behind a
- * signed part that the caller wrote, and freed by uapi16_writer_free(). In
- * between, the writer takes its configuration, such as
- * uapi16_writer_set_max_signatures(), and every call that writes fails with
- * UAPI16_ERROR_INVALID_ARGUMENT and EINVAL.
+ * A uapi16_writer writes a manifest record by record, for a caller that
+ * already has its file objects in manifest order: each directory directly
+ * followed by everything below it, and the entries of a directory sorted
+ * by the bytes of their names.
  *
- * With a root whose order is UAPI16_ORDER_NONE the manifest declares no
- * order, and the file objects are written in the order of the caller. Each
- * still comes right after the object of its directory.
+ * uapi16_writer_open() creates a writer, and uapi16_writer_free() frees it.
+ * uapi16_writer_set_signed_part_fn(), uapi16_writer_set_verifier() and
+ * uapi16_writer_set_max_signatures() configure it. uapi16_writer_begin()
+ * then writes the root, or uapi16_writer_begin_signatures() lets the
+ * writer continue after a signed part that the caller wrote itself.
+ * uapi16_writer_write_file() writes the file objects,
+ * uapi16_writer_write_signature() the signature objects, and
+ * uapi16_writer_finish() the trailer.
  *
- * Every call writes its record before it returns, and nothing is kept on
- * disk. A manifest without its trailer is one a reader takes as
- * incomplete, so a writer that is freed before it finished leaves nothing
- * that passes for a manifest. A write that fails ends the writer, and so
- * does a callback that fails to take what the writer wrote.
+ * With a root whose order is UAPI16_ORDER_NONE, the manifest declares no
+ * order, and the file objects are written in the caller's order.
+ * Everything below a directory must still follow it directly.
+ *
+ * Each function writes its record before it returns. The writer uses no
+ * temporary file. A writer that is freed before it is finished leaves a
+ * manifest without a trailer, which a reader rejects. A write that fails
+ * ends the writer, and so does a callback that fails. Every later call
+ * except uapi16_writer_free() then fails with ESTALE.
+ *
+ * Return value: On failure, the functions that take `reterr_error` also
+ * store an error in `*reterr_error`, unless `reterr_error` is NULL. Its
+ * kind is the one given in parentheses after the errno below. The caller
+ * frees it with uapi16_error_free().
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `writer` is NULL, or one of
+ *   the `ret_` arguments is NULL.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `reterr_error` points to a
+ *   pointer that is not NULL, such as an error that was not freed. In that
+ *   case, the function stores no error.
+ * - ECHILD (UAPI16_ERROR_INVALID_ARGUMENT): The function was called in the
+ *   child of a fork(2) with an object that the parent created.
+ * - ESTALE (UAPI16_ERROR_ENDED): The writer is finished, or an earlier
+ *   write or callback failed and ended it. A later call to a finish
+ *   function returns the result of the first instead. The error of a
+ *   failed write describes that failure, with its record.
+ * - UAPI16_ERROR_IO: uapi16_writer_begin(), uapi16_writer_write_file(),
+ *   uapi16_writer_write_signature(), uapi16_writer_finish() and
+ *   uapi16_writer_finish_unsigned() can also fail with any error of
+ *   write(2). The kind of such an error is UAPI16_ERROR_IO.
+ * - UAPI16_ERROR_CALLBACK: If a callback of the writer or of its verifier
+ *   fails, the function that ran it fails with the errno that the callback
+ *   returned, and the writer is ended. The kind of such an error is
+ *   UAPI16_ERROR_CALLBACK. See uapi16_signed_part_fn_t(3) and
+ *   uapi16_verify_fn_t(3).
  */
 typedef struct uapi16_writer uapi16_writer;
 
 /**
- * A set of uapi16_add_flag_t: their bitwise OR.
+ * uapi16_add_flags_t holds a set of uapi16_add_flag_t flags, combined with
+ * bitwise OR.
  */
 typedef uint64_t uapi16_add_flags_t;
 
@@ -2360,28 +2459,35 @@ extern "C" {
 #endif // __cplusplus
 
 /**
- * Makes options for a manifest writer with the default features and no
- * syncing, and stores them in `ret_options`. The default features are those
- * of a manifest that lists none: UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
- * UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256,
- * UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_DEVICE and
- * UAPI16_FEATURE_HARDLINK. They are freed with
- * uapi16_manifest_options_free().
+ * uapi16_manifest_options_new() creates options with the default features
+ * and with syncing off, and stores them in `*ret_options`. The default
+ * features are those of a manifest that lists none: UAPI16_FEATURE_MODE,
+ * UAPI16_FEATURE_UID, UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE,
+ * UAPI16_FEATURE_SHA256, UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_DEVICE and
+ * UAPI16_FEATURE_HARDLINK.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD int uapi16_manifest_options_new(uapi16_manifest_options **ret_options);
 
 /**
- * Sets the features to record to the `n_features` at `features`, and no
- * others. NULL or a count of 0 is none: the manifest records no features
- * then. A feature that comes twice is recorded once. UAPI16_FEATURE_NONE and
- * a number above INT_MAX are no feature at all, and fail with -EINVAL,
- * wherever they are in the list. If the list has neither, a feature that
- * this library doesn't have fails with -EOPNOTSUPP, as one of a later
- * library. A call that fails changes nothing. The entry it refused is the
- * first one that is UAPI16_FEATURE_NONE or above INT_MAX for -EINVAL, and
- * for -EOPNOTSUPP the first one that uapi16_feature_name() returns NULL
- * for. The features of partitions are taken here, and refused when a
- * manifest writer is made.
+ * uapi16_manifest_options_set_features() sets the features that the
+ * manifest records to the `n_features` features at `features`, and no
+ * others. If `features` is NULL or `n_features` is 0, the manifest records
+ * no features. A feature that is listed twice counts once. On failure, the
+ * options are unchanged. The partition features, see
+ * uapi16_feature_name(3), are accepted here, but
+ * uapi16_manifest_writer_create_at() and uapi16_manifest_writer_open()
+ * refuse options that record them.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: The list contains UAPI16_FEATURE_NONE or a number above
+ *   INT_MAX.
+ * - EOPNOTSUPP: The list contains a feature that this version of the
+ *   library does not define, and no value that fails with EINVAL.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_options_set_features(uapi16_manifest_options *options,
@@ -2389,87 +2495,100 @@ int uapi16_manifest_options_set_features(uapi16_manifest_options *options,
                                          size_t n_features);
 
 /**
- * Adds the feature `feature` to the features to record, the default ones
- * of new options or those of uapi16_manifest_options_set_features(). It
- * fails for a number that is no feature as that call does.
+ * uapi16_manifest_options_add_feature() adds the feature `feature` to the
+ * features that the manifest records.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `feature` is UAPI16_FEATURE_NONE or a number above INT_MAX.
+ * - EOPNOTSUPP: `feature` is a feature that this version of the library
+ *   does not define.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_options_add_feature(uapi16_manifest_options *options,
                                         uapi16_feature_t feature);
 
 /**
- * Takes the feature `feature` out of the features to record. A feature
- * that this library doesn't have is not recorded anyway, and changes
- * nothing. UAPI16_FEATURE_NONE and a number above INT_MAX fail with
- * -EINVAL.
+ * uapi16_manifest_options_remove_feature() removes the feature `feature`
+ * from the features that the manifest records. A feature that this
+ * version of the library does not define cannot be recorded, so removing
+ * it has no effect.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `feature` is UAPI16_FEATURE_NONE or a number above INT_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_options_remove_feature(uapi16_manifest_options *options,
                                            uapi16_feature_t feature);
 
 /**
- * Sets whether the new file of uapi16_manifest_writer_create_at() is
- * written to disk before uapi16_manifest_writer_finish() returns, so that
- * a crash after that does not lose it. It is off unless set.
+ * uapi16_manifest_options_set_sync() sets whether
+ * uapi16_manifest_writer_finish() syncs the new file of
+ * uapi16_manifest_writer_create_at() and its directory before it returns.
+ * By default it does not. The writer never syncs the file descriptor of
+ * uapi16_manifest_writer_open(). Its caller must sync it if needed.
  *
- * The file is synced before it gets its name, so that the name never
- * leads to a manifest that is not all on disk, and once more after it got
- * it, with the directory it is in, so that the name is on disk as well.
- * Nothing else is synced: uapi16_manifest_writer_open() writes to a
- * descriptor of the caller, which the caller syncs.
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD int uapi16_manifest_options_set_sync(uapi16_manifest_options *options, bool sync);
 
 /**
- * Frees options. NULL is fine. Returns NULL, so that
- * `options = uapi16_manifest_options_free(options);` clears the pointer. A
- * writer that was made with them does not need them any more.
+ * uapi16_manifest_options_free() frees `options`. `options` may be NULL.
+ *
+ * Return value: NULL.
  */
 uapi16_manifest_options *uapi16_manifest_options_free(uapi16_manifest_options *options);
 
 /**
- * Makes a writer for a new manifest file `name` in the directory
- * `dir_fd`, and stores it in `ret_writer`. The file appears when
+ * uapi16_manifest_writer_create_at() creates a writer that writes a new
+ * manifest file named `name` in the directory `dir_fd`, with the options in
+ * `options`, and stores it in `*ret_writer`. The file appears when
  * uapi16_manifest_writer_finish() gives it its name, with the whole
- * manifest in it. Until then nothing has the name, and a writer that is
- * freed instead leaves nothing behind. The file holds the signed part from
- * uapi16_manifest_writer_finish_signed_part() on, see there.
+ * manifest in it. Until then no file has the name, and a writer that is
+ * freed instead leaves nothing behind. After
+ * uapi16_manifest_writer_finish_signed_part(), the file holds the signed
+ * part.
  *
- * The writer borrows `dir_fd` until it is freed: the caller keeps it open
- * until then, and closes it itself.
+ * The writer uses `dir_fd` until uapi16_manifest_writer_free() returns,
+ * and never closes it. The caller must keep `dir_fd` open until then. The
+ * options can be freed once the function returns.
  *
- * `name` is a path, and is taken as the bytes it is, which need not be
- * UTF-8. One with more than one component names a file in a directory
- * below `dir_fd`. The components on the way are opened one at a time,
- * each without following a symbolic link, and the file goes into the
- * directory its last component is in. A symbolic link on the way fails
- * with -ELOOP, and anything else on the way that is no directory with
- * -ENOTDIR. A name that names no file below `dir_fd` fails with -EINVAL
- * before anything is looked up: one that is empty or that ends in a
- * slash, "." or "..", an absolute one, and one with "." or ".." on the
- * way. For a file in a directory that is not below `dir_fd`, open that
- * directory and pass it as `dir_fd`.
+ * `name` is a path and need not be UTF-8. A name with more than one
+ * component names a file in a directory below `dir_fd`. The writer opens
+ * the intermediate directories one at a time, without following symbolic
+ * links, and creates the file in the directory of the last component. For
+ * a file in a directory that is not below `dir_fd`, the caller opens that
+ * directory and passes it as `dir_fd`.
  *
- * This never replaces a file: where something has the name already, it
- * fails with UAPI16_ERROR_EXISTS. The name is checked again when the file
- * gets it. To write over a file, open it and use
- * uapi16_manifest_writer_open().
+ * uapi16_manifest_writer_create_at() never replaces a file. The writer
+ * checks again that the name is free when the file gets it. To write over
+ * a file, the caller opens it and uses uapi16_manifest_writer_open().
  *
- * On FAT the new file gets the mode the mount gives every file, and it
- * can't be larger than 4 GiB, so a manifest there holds about 2e7 file
- * objects at most: uapi16_manifest_writer_finish() fails with EFBIG for
- * more.
+ * Return value: 0 on success, or a negative errno value on failure.
  *
- * The manifest of a large tree takes room on disk while it is built, in
- * one file without a name. That file is in the directory the new file goes
- * to where the file system there makes it with O_TMPFILE, and it never has
- * a name there. Where the file system can't make it without a name, as FAT,
- * exFAT and NFS can't, it is in the directory TMPDIR names, or in /var/tmp
- * where it names none, as for uapi16_manifest_writer_open(). That directory
- * needs the room then, and it has to be one the caller trusts, since
- * whoever controls it can change the manifest. On a file system without
- * O_TMPFILE the new file itself is in its directory under a temporary name
- * until uapi16_manifest_writer_finish().
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` is NULL, or names no
+ *   file below `dir_fd`: it is empty or absolute, ends in a slash, "." or
+ *   "..", or has "." or ".." as an intermediate component.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `options` record a partition
+ *   feature, see uapi16_feature_name(3). uapi16_error_feature() returns
+ *   it.
+ * - EBADF (UAPI16_ERROR_INVALID_ARGUMENT): `dir_fd` is negative.
+ * - EEXIST (UAPI16_ERROR_EXISTS): A file named `name` exists.
+ * - ELOOP (UAPI16_ERROR_IO): An intermediate component is a symbolic link.
+ * - ENOTDIR (UAPI16_ERROR_IO): An intermediate component is not a
+ *   directory.
+ *
+ * Notes: On a file system without O_TMPFILE, such as FAT, exFAT and NFS,
+ * the new file has a temporary name in its directory until
+ * uapi16_manifest_writer_finish() gives it its name. If the process dies
+ * before then, the file stays behind under that name.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
@@ -2479,30 +2598,27 @@ int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
                                      uapi16_error **reterr_error);
 
 /**
- * Makes a writer for a manifest that is written to the descriptor `fd`, and
- * stores it in `ret_writer`. Nothing is written before
- * uapi16_manifest_writer_finish(), or before
- * uapi16_manifest_writer_finish_signed_part(), which writes the signed part,
- * and what that wrote stays on `fd` whatever comes after. The manifest is
- * complete once uapi16_manifest_writer_finish() returns 0. The writer borrows
- * `fd` until it is freed: the caller keeps it open until then, and closes it
- * itself.
+ * uapi16_manifest_writer_open() creates a writer that writes a manifest to
+ * the file descriptor `fd`, with the options in `options`, and stores it in
+ * `*ret_writer`. The writer writes nothing to `fd` before
+ * uapi16_manifest_writer_finish_signed_part(),
+ * uapi16_manifest_writer_finish() or
+ * uapi16_manifest_writer_finish_unsigned(), and never removes what it has
+ * written. The manifest is complete once uapi16_manifest_writer_finish()
+ * returns 0.
  *
- * The manifest of a large tree takes room on disk while it is built, in one
- * file in the directory TMPDIR names, or in /var/tmp where it names none.
- * Where that is on FAT, which can't hold a file of more than 4 GiB, the
- * file holds about 3e7 file objects, and fewer where files have several
- * names, which take room of their own: about 5e6 files with two names each
- * fill it. An add that finds no room fails with EFBIG. A TMPDIR that is
- * set is used as it is. It has to be a directory the caller trusts, since
- * whoever controls it can change the manifest.
+ * The writer uses `fd` until uapi16_manifest_writer_free() returns, and
+ * never closes it. The caller must keep `fd` open until then. The options
+ * can be freed once the function returns.
  *
- * Where the file system of that directory has no O_TMPFILE, as FAT has
- * none, the file has a name there for a moment, and gets it only where the
- * file system keeps it to its owner: the file has to be the caller's, and
- * its mode may give nobody else anything. On one that doesn't, such as FAT
- * mounted with a mask that lets others in, the add that needs the file
- * fails with UAPI16_ERROR_IO and EIO.
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `options` record a partition
+ *   feature, see uapi16_feature_name(3). uapi16_error_feature() returns
+ *   it.
+ * - EBADF (UAPI16_ERROR_INVALID_ARGUMENT): `fd` is negative.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
@@ -2511,38 +2627,49 @@ int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
                                 uapi16_error **reterr_error);
 
 /**
- * Adds the file object `object`. It is checked as a writer of records checks
- * a file object, but for where it comes, which
- * uapi16_manifest_writer_finish() checks. An object that is refused is not
- * added, and the writer is as it was. The writer keeps a copy: the caller
+ * uapi16_manifest_writer_add_object() adds the file object `object`. The
+ * writer checks it as uapi16_writer_write_file(3) does, except for its
+ * position, which uapi16_manifest_writer_finish() checks. An object that
+ * the writer refuses is not added. The writer keeps a copy, so the caller
  * can change the object, add it again under another name, or free it.
  *
- * The objects can come in any order. The object with the empty name is the
- * root, and says what the root directory and its file system are like, and
- * when the manifest may be used: the window of the root is that of the
- * whole manifest. The manifest records the features of the options and
- * declares the code point order, whatever order the root declares. A root
- * with other features than those of the options or the default ones, which
- * a root that lists none has, is refused with UAPI16_ERROR_MANIFEST, and so
- * is one with a GPT disk UUID, as a tree has none: uapi16_writer_begin()
- * writes one. So the root of a reader goes in as it is where the options
- * record its features. The first object of a directory says what the
- * directory is like, but for its window and its extension fields, which
- * come from the object that has them: the walk of
- * uapi16_manifest_writer_add_tree() reads neither, so a root or a directory
- * with a window or with extension fields that is added after the walk keeps
- * what the walk read of it. Two equal objects of one name are listed once,
- * and two that differ and are not both directories are
- * UAPI16_ERROR_DUPLICATE, from uapi16_manifest_writer_finish(), as are two
- * objects of a directory with different windows or with different extension
- * fields. Their extension fields compare as the writer has them compared,
- * see uapi16_manifest_writer, and the first object keeps the text of its
- * own.
+ * The file object with the empty name is the root. It describes the root
+ * directory and its file system, and when the manifest may be used: the
+ * window of validity of the root applies to the whole manifest. The
+ * manifest records the features of the options, and declares the code
+ * point order, whatever order the root declares. The writer refuses a root
+ * whose features are neither those of the options nor the default ones (a
+ * root that lists no features has the default ones), and a root with a GPT
+ * disk UUID. So the root of a reader can be added unchanged if the options
+ * record its features.
  *
- * Objects with the same token are names of one file, and say the same
- * about it. One that does not fails the add with
- * UAPI16_ERROR_HARDLINK_MISMATCH, and uapi16_error_hardlink_path() names the
- * first of them.
+ * When a directory is added more than once, the first file object
+ * describes it, except for the window of validity and the extension
+ * fields, which can come from a later one. So adding the root or a
+ * directory again after the walk of uapi16_manifest_writer_add_tree() can
+ * only give it a window of validity or extension fields. If two file
+ * objects of a directory have different windows or different extension
+ * fields, uapi16_manifest_writer_finish() fails with EEXIST.
+ *
+ * File objects with the same inode token are names of one file, and must
+ * describe it the same way.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The signed part has already
+ *   been written.
+ * - EBADMSG (UAPI16_ERROR_MANIFEST): `object` breaks a rule of the
+ *   specification, or is a root that the writer refuses.
+ *   uapi16_error_manifest_problem() and uapi16_error_field() return the
+ *   rule and the field.
+ * - ESTALE (UAPI16_ERROR_HARDLINK_MISMATCH): `object` has the inode token
+ *   of an object that was added before, but describes the file
+ *   differently. uapi16_error_hardlink_path() returns the name of the
+ *   earlier object.
+ * - EFBIG (UAPI16_ERROR_IO): The temporary file has reached the maximum
+ *   file size of its file system, see NOTES.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
@@ -2550,70 +2677,79 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
                                       uapi16_error **reterr_error);
 
 /**
- * Walks the directory `top_fd` and everything below it as the root, and
- * adds what it finds. `flags` is a set of uapi16_add_flag_t, and a bit that
- * is no flag of this library fails with -EOPNOTSUPP, as a flag of a later
- * one, after a `top_fd` that is negative fails with -EBADF.
- * uapi16_manifest_writer_add_object() may come before and after, and a
- * writer takes one walk: a second one fails with -EINVAL, as does one after
- * uapi16_manifest_writer_finish_signed_part(). The writer reads `top_fd`
- * during the call only.
+ * uapi16_manifest_writer_add_tree() walks the directory `top_fd` and
+ * everything below it as the root of the manifest, and adds what it finds.
+ * `flags` is a set of uapi16_add_flag_t flags.
+ * uapi16_manifest_writer_add_object() can be called before and after the
+ * walk. A writer allows one walk. `top_fd` is used only during the call.
  *
- * Symbolic links are recorded and never followed. Mount points are not
- * crossed unless UAPI16_ADD_CROSS_MOUNTS is given: one that is a
- * directory is written as an empty directory. The walk mounts nothing: an
- * automount point that nothing is mounted on yet is written as an empty
- * directory with its own attributes, with any flags. There is one known
- * limit. The walk looks at a directory before it opens it, and a
- * directory that becomes an automount point in between has its file
- * system mounted by that open. The walk fails with UAPI16_ERROR_CHANGED
- * then. That takes someone who can mount in the mount namespace of the
- * caller, or an automount unit that is started at that moment.
+ * The walk records symbolic links and never follows them. It does not
+ * cross mount points unless `flags` has UAPI16_ADD_CROSS_MOUNTS, and
+ * records a directory that is a mount point as an empty directory. It
+ * mounts nothing. An automount point that nothing is mounted on yet is
+ * recorded as an empty directory with its own attributes, regardless of
+ * the flags.
  *
- * A file that changes while it is read fails with UAPI16_ERROR_CHANGED,
- * where its size, its times or its number of links show the change. Not
- * every change shows in those. A write through a shared writable mapping
- * to a page that is already dirty, as a database or a log can make, moves
- * no time at all, and changes neither the size nor the number of links.
- * Such a change goes unnoticed: a file can be recorded with the hash of
- * data it never held as a whole.
+ * If a file changes while the walk reads it, and its size, its times or
+ * its number of links show the change, the walk fails with ESTALE. A
+ * change that leaves the size, the times and the number of links alone,
+ * such as a write through a shared mapping, goes unnoticed.
  *
- * Where the features record UAPI16_FEATURE_FLAG_HIDDEN,
- * UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, a tree on a
- * file system without DOS attributes fails before anything is read, unless
- * `flags` has UAPI16_ADD_ONLY_AVAILABLE_FEATURES, which drops them.
+ * If the options record UAPI16_FEATURE_FLAG_HIDDEN,
+ * UAPI16_FEATURE_FLAG_SYSTEM or UAPI16_FEATURE_FLAG_ARCHIVE, the walk of a
+ * tree on a file system without DOS attributes fails before it reads
+ * anything, unless `flags` has UAPI16_ADD_ONLY_AVAILABLE_FEATURES, which
+ * drops them.
  *
- * A regular file whose data is hashed, or that is opened for its inode
- * flags or its DOS attributes, is opened again through its handle: with
- * O_EMPTYPATH where the kernel has it, and through the link /proc has for
- * the handle where it does not, which has to lead to the file. Without
- * either, the walk fails at the file with UAPI16_ERROR_IO and ENOSYS. A
- * directory is opened by its name, and `top_fd` as "." in itself, which
- * takes no /proc.
+ * To hash a regular file or read its flags, the walk opens it again, which
+ * needs O_EMPTYPATH or a mounted /proc. The walk reads the extended
+ * attributes of some files through /proc, which must be the proc file
+ * system of the kernel. The walk skips the files that the writer itself
+ * created.
  *
- * The data of a regular file of more than 1 TiB is not hashed. Where the
- * manifest records hashes, or hard links and the file has more than one
- * name, the walk fails at such a file with UAPI16_ERROR_IO and EFBIG,
- * before anything is read of it.
+ * A walk that fails ends the writer, unlike any other add, since a walk
+ * cannot be undone. The writer removes its temporary file and the new file
+ * of uapi16_manifest_writer_create_at(), so that no manifest of part of a
+ * tree is written or signed. Every later call except
+ * uapi16_manifest_writer_free() fails with ESTALE. If the walk cannot
+ * start at `top_fd`, the writer is unchanged.
  *
- * A walk passes over what the manifest keeps on disk, and over the new file
- * of uapi16_manifest_writer_create_at() under its temporary name, wherever
- * it comes to them in the tree. Where the directory for temporary files is
- * in the tree, on a file system without O_TMPFILE, such as FAT, the file
- * the manifest keeps there has a name for a moment, which changes that
- * directory, and the walk of a large tree can fail with
- * UAPI16_ERROR_CHANGED.
+ * Return value: 0 on success, or a negative errno value on failure.
  *
- * A `top_fd` that is not a directory fails with UAPI16_ERROR_NOT_DIRECTORY
- * before the walk, and one whose status can't be read with UAPI16_ERROR_IO.
- * Both are about the root, the empty name, and the writer is as it was:
- * nothing was walked. A walk that fails ends the writer, the one add that
- * does not leave it as it was: a walk can't be undone. It gives back what it
- * kept of the tree in its scratch file, which empties the file, and gives up
- * the new file of uapi16_manifest_writer_create_at(), at once, so that
- * nothing of a manifest of half a tree is written or signed. Every later call
- * but uapi16_manifest_writer_free() fails with UAPI16_ERROR_ENDED,
- * uapi16_manifest_writer_finish() included.
+ * Errors:
+ *
+ * - EBADF (UAPI16_ERROR_INVALID_ARGUMENT): `top_fd` is negative.
+ * - EOPNOTSUPP (UAPI16_ERROR_INVALID_ARGUMENT): `flags` contains a bit that
+ *   this version of the library does not define.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has already walked
+ *   a tree, or the signed part has already been written.
+ * - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): `top_fd` is not a directory. The
+ *   writer is not changed.
+ * - ESTALE (UAPI16_ERROR_CHANGED): A file changed while the walk read it,
+ *   or was removed after its directory listed it.
+ * - ESTALE (UAPI16_ERROR_HARDLINK_MISMATCH): Two names of one inode do not
+ *   describe the same file, see uapi16_manifest_writer_add_object().
+ * - ELOOP (UAPI16_ERROR_LOOP): A directory contains itself through a
+ *   mount, such as a bind mount of one of its parents.
+ * - EILSEQ (UAPI16_ERROR_UNWRITABLE_NAME): A name is not UTF-8, and `flags`
+ *   does not have UAPI16_ADD_GRACEFUL.
+ * - ENAMETOOLONG (UAPI16_ERROR_UNWRITABLE_NAME): A name is longer than
+ *   UAPI16_NAME_MAX, and `flags` does not have UAPI16_ADD_GRACEFUL.
+ * - EINVAL (UAPI16_ERROR_UNWRITABLE_NAME): A name has a control character
+ *   or a Unicode noncharacter, or is otherwise a name that a manifest
+ *   cannot hold, and `flags` does not have UAPI16_ADD_GRACEFUL.
+ *   uapi16_error_name_problem() returns the reason.
+ * - EOPNOTSUPP (UAPI16_ERROR_FEATURE_UNAVAILABLE): A file system of the
+ *   walk cannot provide a feature that the options record, and `flags` does
+ *   not have UAPI16_ADD_ONLY_AVAILABLE_FEATURES. uapi16_error_feature()
+ *   returns the feature.
+ * - EFBIG (UAPI16_ERROR_IO): A regular file is larger than 1 TiB, and the
+ *   manifest records hashes, or records hard links and the file has more
+ *   than one name.
+ * - ENOSYS (UAPI16_ERROR_IO): The kernel has no O_EMPTYPATH and no /proc
+ *   is mounted, so the walk cannot open a regular file again.
+ * - EACCES (UAPI16_ERROR_IO): The walk may not open, list or read a file,
+ *   and `flags` does not have UAPI16_ADD_GRACEFUL.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_add_tree(uapi16_manifest_writer *writer,
@@ -2622,32 +2758,36 @@ int uapi16_manifest_writer_add_tree(uapi16_manifest_writer *writer,
                                     uapi16_error **reterr_error);
 
 /**
- * Has the writer hand the signed part of the manifest to `fn` with
- * `userdata` as it writes it: in order, each byte once, in pieces that are
- * never empty and never larger than UAPI16_RECORD_SIZE_MAX. A signer takes
- * the signed part in `fn`, makes its signatures over it, and adds their
- * signature objects with uapi16_manifest_writer_add_signature().
- * uapi16_manifest_writer_finish() writes them and the trailer. Where
- * uapi16_manifest_writer_finish() or uapi16_manifest_writer_finish_unsigned()
- * write the signed part, as uapi16_manifest_writer_finish_signed_part()
- * never came, `fn` gets it there. `fn` runs inside the call that writes the
- * signed part only, and returns and fails as
- * uapi16_reader_set_signed_part_fn() says: a negative errno fails that call
- * with UAPI16_ERROR_CALLBACK. `userdata` lives until then. `fn` may use the
- * library on other objects, but not on the writer, its free function
- * included, as the rules at the top say.
+ * uapi16_manifest_writer_set_signed_part_fn() sets `fn` as the callback
+ * that receives the signed part of the manifest as the writer writes it,
+ * with `userdata` as its last argument. `fn` receives the bytes in order,
+ * each byte once, in nonempty pieces of at most UAPI16_RECORD_SIZE_MAX
+ * bytes. A signer signs the signed part in `fn`, and adds its signature
+ * objects with uapi16_manifest_writer_add_signature(), which
+ * uapi16_manifest_writer_finish() writes with the trailer. If
+ * uapi16_manifest_writer_finish_signed_part() is not called,
+ * uapi16_manifest_writer_finish() or
+ * uapi16_manifest_writer_finish_unsigned() writes the signed part, and
+ * `fn` receives it there.
  *
- * A writer with an `fn` writes for a signer: uapi16_manifest_writer_finish()
- * fails with UAPI16_ERROR_UNSIGNED where no signature object was added,
- * also where it wrote the signed part itself, see
+ * `fn` runs only inside the function that writes the signed part, and
+ * returns and fails as uapi16_signed_part_fn_t(3) describes. If `fn`
+ * fails, that function fails with an error of the kind
+ * UAPI16_ERROR_CALLBACK. `userdata` must stay valid until that function
+ * returns. `fn` must not use the writer, see uapi16_verifier_ops_t(3).
+ *
+ * A writer with such a callback expects a signature.
+ * uapi16_manifest_writer_finish() then fails with ENOKEY if no signature
+ * object was added, even if it wrote the signed part itself, see
  * uapi16_manifest_writer_finish_unsigned().
  *
- * A writer takes one, before uapi16_manifest_writer_finish_signed_part():
- * a signer needs all of the signed part. Fails with -EINVAL for a `writer`
- * or an `fn` that is NULL, with -ECHILD in a child after fork(), with
- * -ESTALE for a writer that takes nothing more, and with -EINVAL for one
- * that has one, and once the signed part was written.
+ * Return value: 0 on success, or a negative errno value on failure.
  *
+ * Errors:
+ *
+ * - EINVAL: `fn` is NULL.
+ * - EINVAL: The writer already has a callback.
+ * - EINVAL: The signed part has already been written.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_set_signed_part_fn(uapi16_manifest_writer *writer,
@@ -2655,42 +2795,48 @@ int uapi16_manifest_writer_set_signed_part_fn(uapi16_manifest_writer *writer,
                                               void *userdata);
 
 /**
- * Writes the signed part of the manifest, the root and the file objects,
- * after the checks of uapi16_manifest_writer_finish(), and stores a report
- * of what the manifest lists in `ret_report`, unless that is NULL. A caller
- * can refuse an incomplete manifest by its counts before it signs it, such
- * as one that uapi16_manifest_report_entries_omitted() says a graceful
- * walk left something out of. The report is the one
- * uapi16_manifest_writer_finish() gives.
+ * uapi16_manifest_writer_finish_signed_part() writes the signed part of
+ * the manifest, the root and the file objects, after the same checks as
+ * uapi16_manifest_writer_finish(), and stores a report of what the
+ * manifest lists in `*ret_report`, unless `ret_report` is NULL. The report
+ * is the one that uapi16_manifest_writer_finish() stores. A caller can
+ * refuse an incomplete manifest by its counts before it signs it, for
+ * example one from which a walk with UAPI16_ADD_GRACEFUL left files out,
+ * see uapi16_manifest_report_entries_omitted().
  *
- * The writer hands the signed part to the callback of the caller, see
- * uapi16_manifest_writer_set_signed_part_fn(), as it writes it, and to its
- * verifier. A signer takes it there, makes its signatures over it, and
- * adds their signature objects with uapi16_manifest_writer_add_signature().
- * uapi16_manifest_writer_finish() writes them and the trailer.
+ * The writer passes the signed part to the callback of
+ * uapi16_manifest_writer_set_signed_part_fn() and to its verifier as it
+ * writes it.
  *
- * Adds fail with -EINVAL after this. A second call does nothing, never calls
- * the callback, and returns what the first one returned: 0 with a report of
- * its own, or the error of the first one. A call that fails finishes the
- * writer: uapi16_manifest_writer_finish() returns its error too, and
- * anything else fails with UAPI16_ERROR_ENDED. It gives back the scratch
- * files, as a successful call does, and gives up the new file of
+ * After this, uapi16_manifest_writer_finish() needs a signature object,
+ * and uapi16_manifest_writer_finish_unsigned() writes the manifest without
+ * one. This also holds for a writer without a callback. A second call
+ * writes nothing and runs no callback. It returns the same result as the
+ * first, and stores a new report. uapi16_manifest_writer_add_object() and
+ * uapi16_manifest_writer_add_tree() fail with EINVAL afterwards.
+ *
+ * A failure ends the writer. uapi16_manifest_writer_finish(),
+ * uapi16_manifest_writer_finish_unsigned() and a second call to this
+ * function then return the same error, and every other later call fails
+ * with ESTALE. The writer removes its temporary file and the new file of
  * uapi16_manifest_writer_create_at().
  *
- * After this, uapi16_manifest_writer_finish() needs a signature object, see
- * there, and uapi16_manifest_writer_finish_unsigned() writes the manifest
- * without one, for a caller that wanted the report first and signs nothing
- * after all. That holds for a writer without a callback as well: this is
- * the step for a signer.
+ * Return value: 0 on success, or a negative errno value on failure.
  *
- * The signed part is in the new file of uapi16_manifest_writer_create_at()
- * now, which still has no name until uapi16_manifest_writer_finish():
- * where the file system has O_TMPFILE, the file goes away if the process
- * dies in between. Where it has not, as on FAT, the file has a temporary
- * name until then, which stays behind if the process dies. The signer, and
- * any prompt for a PIN it shows, run in between. The signed part is on the
- * descriptor of uapi16_manifest_writer_open() now as well, and stays there
- * whatever comes after.
+ * Errors:
+ *
+ * - EEXIST (UAPI16_ERROR_DUPLICATE): Two different files were added under
+ *   the same name, or two file objects of a directory differ in their
+ *   windows of validity or their extension fields.
+ * - ENOENT (UAPI16_ERROR_MISSING_PARENT): Files were added below a
+ *   directory that was not added itself, and the features of the manifest
+ *   need its file object.
+ * - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): Files were added below a file
+ *   that is not a directory.
+ * - EBADMSG (UAPI16_ERROR_MANIFEST): A file object is out of place in the
+ *   manifest.
+ * - E2BIG (UAPI16_ERROR_TOO_LARGE): A record would be larger than
+ *   UAPI16_RECORD_SIZE_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_finish_signed_part(uapi16_manifest_writer *writer,
@@ -2698,21 +2844,36 @@ int uapi16_manifest_writer_finish_signed_part(uapi16_manifest_writer *writer,
                                               uapi16_error **reterr_error);
 
 /**
- * Adds the signature object `signature`, which
- * uapi16_manifest_writer_finish() writes behind the signed part. It is
- * encoded now, so one that makes a record too large fails here with
- * UAPI16_ERROR_TOO_LARGE, naming the record it would have been, and one that
- * is refused is not added. One that is the same as one added before is not
- * added again, and the first one stays: the values of their extension fields
- * compare by the equivalence of the specification, and their keys and their
- * data by their bytes. The writer keeps a copy: the caller can change the
- * signature object, or free it. Fails with -EINVAL before
- * uapi16_manifest_writer_finish_signed_part().
+ * uapi16_manifest_writer_add_signature() adds the signature object
+ * `signature`, which uapi16_manifest_writer_finish() writes after the
+ * signed part. The writer encodes it now, so a signature object whose
+ * record is too large fails here. A signature object that is the same as
+ * one that was added before is not added again, and the first one stays.
+ * The writer keeps a copy, so the caller can change the signature object,
+ * or free it.
  *
- * The writer adds UAPI16_SIGNATURES_MAX_DEFAULT of them at most, see
- * uapi16_manifest_writer_set_max_signatures(), and refuses one more with
- * UAPI16_ERROR_TOO_MANY_SIGNATURES. A refused object is not added and
- * doesn't count, and neither does one that is not added again.
+ * If the writer has a verifier, see uapi16_manifest_writer_set_verifier(),
+ * the writer adds only signature objects for which the verifier returns
+ * UAPI16_VERDICT_VERIFIED. The writer adds at most the number of signature
+ * objects that uapi16_manifest_writer_set_max_signatures() sets. A
+ * duplicate is not passed to the verifier. Neither a duplicate nor a
+ * refused object counts toward the maximum.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT):
+ *   uapi16_manifest_writer_finish_signed_part() has not been called.
+ * - EBADMSG (UAPI16_ERROR_MANIFEST): `signature` breaks a rule of the
+ *   specification.
+ * - EKEYREJECTED (UAPI16_ERROR_NOT_VERIFIED): The writer has a verifier, and
+ *   the verifier did not return UAPI16_VERDICT_VERIFIED for `signature`, or
+ *   `signature` has a mechanism that is not one of the verifier's.
+ * - E2BIG (UAPI16_ERROR_TOO_MANY_SIGNATURES): The writer has already added
+ *   the maximum number of signature objects.
+ * - E2BIG (UAPI16_ERROR_TOO_LARGE): The record would be larger than
+ *   UAPI16_RECORD_SIZE_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_add_signature(uapi16_manifest_writer *writer,
@@ -2720,30 +2881,42 @@ int uapi16_manifest_writer_add_signature(uapi16_manifest_writer *writer,
                                          uapi16_error **reterr_error);
 
 /**
- * Has a verifier judge every signature object that
- * uapi16_manifest_writer_add_signature() is given from now on, before it is
- * added, as uapi16_writer_set_verifier() says for a writer of records: one
- * that ops->verify doesn't judge UAPI16_VERDICT_VERIFIED is refused with
- * UAPI16_ERROR_NOT_VERIFIED, and so is one of another mechanism. A
- * signature object that the writer doesn't add again, as it added it
- * before, reaches no verifier. A callback that fails ends the writer: every
- * later call fails with UAPI16_ERROR_ENDED, which says what the callback
- * failed with, about the record of the signature object, and the new file
- * of uapi16_manifest_writer_create_at() goes.
+ * uapi16_manifest_writer_set_verifier() sets a verifier, the callbacks in
+ * `ops`, for every signature object that
+ * uapi16_manifest_writer_add_signature() is given from then on, as
+ * uapi16_writer_set_verifier(3) does for a uapi16_writer. The writer
+ * refuses a signature object for which `ops->verify` does not return
+ * UAPI16_VERDICT_VERIFIED, and a signature object whose mechanism is not
+ * among the `n_mechanisms` in `mechanisms`. A callback that fails ends the
+ * writer, and the new file of uapi16_manifest_writer_create_at() is
+ * removed.
  *
- * A verifier that comes before uapi16_manifest_writer_finish_signed_part()
- * gets the signed part there, through ops->signed_part, after the callback
- * of uapi16_manifest_writer_set_signed_part_fn(), or, with an
- * ops->signed_part that is NULL, judges against what that callback took.
- * One that comes after it gets none of it, and its ops->signed_part is
- * NULL. Where the writer finishes without that call,
+ * A verifier that is set before uapi16_manifest_writer_finish_signed_part()
+ * receives the signed part there, through `ops->signed_part`, after the
+ * callback of uapi16_manifest_writer_set_signed_part_fn(). If
+ * `ops->signed_part` is NULL, the verifier must check signatures against
+ * the data that the callback of uapi16_manifest_writer_set_signed_part_fn()
+ * received. A verifier that is set later receives none of the signed part,
+ * and its `ops->signed_part` must be NULL. If the writer finishes without
+ * uapi16_manifest_writer_finish_signed_part(),
  * uapi16_manifest_writer_finish() or uapi16_manifest_writer_finish_unsigned()
- * writes the signed part, and the verifier gets it there: a callback that
- * fails then fails that finish with UAPI16_ERROR_CALLBACK.
+ * writes the signed part, and the verifier receives it there.
  *
- * A writer takes one verifier, at any time before it takes nothing more.
- * Fails as uapi16_writer_set_verifier() does, with -EINVAL for an
- * ops->signed_part that is not NULL once the signed part is written.
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `mechanisms` or `ops` is NULL, or `n_mechanisms` is 0.
+ * - EINVAL: A mechanism is NULL, is not UTF-8, or contains a Unicode
+ *   noncharacter.
+ * - EINVAL: `ops->verify` is NULL.
+ * - EINVAL: `size` is smaller than the first version of
+ *   uapi16_verifier_ops_t, or larger than PTRDIFF_MAX.
+ * - E2BIG: `size` is larger than the uapi16_verifier_ops_t of this library,
+ *   and `*ops` sets a field that this library does not know.
+ * - EINVAL: The writer already has a verifier.
+ * - EINVAL: `ops->signed_part` is not NULL, and the signed part has already
+ *   been written.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_set_verifier(uapi16_manifest_writer *writer,
@@ -2754,45 +2927,65 @@ int uapi16_manifest_writer_set_verifier(uapi16_manifest_writer *writer,
                                         void *userdata);
 
 /**
- * Sets how many signature objects the writer adds at most to `max`, as
- * uapi16_writer_set_max_signatures() says for a writer of records. Fails
- * with -EINVAL for NULL, with -ECHILD in a child after fork(), with -ESTALE
- * for a writer that takes nothing more, and with -EINVAL once a signature
- * object was added.
+ * uapi16_manifest_writer_set_max_signatures() limits to `max` the number
+ * of signature objects that the writer adds, as
+ * uapi16_writer_set_max_signatures(3) does for a uapi16_writer.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: A signature object has already been added.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_set_max_signatures(uapi16_manifest_writer *writer,
                                               uint64_t max);
 
 /**
- * Writes the manifest, and stores a report of what it lists in `ret_report`,
- * unless that is NULL: the signed part, where
- * uapi16_manifest_writer_finish_signed_part() did not write it, then the
- * signature objects of uapi16_manifest_writer_add_signature() and the
- * trailer. With uapi16_manifest_writer_create_at() the file gets its name
- * now, unless something took the name since, which is
- * UAPI16_ERROR_EXISTS. Where something fails once the file has its name,
- * such as the sync of its directory, the file keeps the name, and the
- * call fails all the same.
+ * uapi16_manifest_writer_finish() writes the rest of the manifest: the
+ * signed part, unless uapi16_manifest_writer_finish_signed_part() wrote
+ * it, then the signature objects and the trailer. It stores a report of
+ * what the manifest lists in `*ret_report`, unless `ret_report` is NULL.
+ * The new file of uapi16_manifest_writer_create_at() gets its name now. If
+ * something fails once the file has its name, such as the sync of its
+ * directory, the file keeps the name, and the function fails anyway.
  *
- * What the adds left open fails here: two different files under one
- * name, a directory that was not added where the features need it, a file
- * that is not a directory and that files were added below, and a record
- * that is too large.
+ * After uapi16_manifest_writer_finish_signed_part(), or for a writer with
+ * a callback of uapi16_manifest_writer_set_signed_part_fn(),
+ * uapi16_manifest_writer_finish() fails with ENOKEY if no signature object
+ * was added. It then writes no trailer, and removes the new file of
+ * uapi16_manifest_writer_create_at(). To finish without a signature
+ * object, call uapi16_manifest_writer_finish_unsigned() instead.
  *
- * After uapi16_manifest_writer_finish_signed_part(), a writer to which no
- * signature object was added fails with UAPI16_ERROR_UNSIGNED and writes
- * nothing more: no reader takes what that wrote, and the new file of
- * uapi16_manifest_writer_create_at() goes.
- * uapi16_manifest_writer_finish_unsigned() writes such a manifest without a
- * signature object.
+ * The writer is finished afterwards, whether the function succeeded or
+ * failed. A later call to uapi16_manifest_writer_finish() or
+ * uapi16_manifest_writer_finish_unsigned() writes nothing and returns the
+ * same result, with a new report, and every other later call except
+ * uapi16_manifest_writer_free() fails with ESTALE. After a failed
+ * uapi16_manifest_writer_finish_signed_part(), this function returns the
+ * error of that call, and after a failed walk ESTALE.
  *
- * The writer is finished after this, whether it succeeded or failed. A
- * later finish writes nothing and returns what this one returned, with a
- * report of its own in `ret_report`. Every later add fails with
- * UAPI16_ERROR_ENDED, and uapi16_manifest_writer_free() frees it. After
- * uapi16_manifest_writer_finish_signed_part() that failed, this returns its
- * error, and after a walk that failed, UAPI16_ERROR_ENDED.
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EEXIST (UAPI16_ERROR_DUPLICATE): Two different files were added under
+ *   the same name, or two file objects of a directory differ in their
+ *   windows of validity or their extension fields.
+ * - EEXIST (UAPI16_ERROR_EXISTS): Another file with the name given to
+ *   uapi16_manifest_writer_create_at() was created in the meantime.
+ * - ENOENT (UAPI16_ERROR_MISSING_PARENT): Files were added below a
+ *   directory that was not added itself, and the features of the manifest
+ *   need its file object.
+ * - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): Files were added below a file
+ *   that is not a directory.
+ * - EBADMSG (UAPI16_ERROR_MANIFEST): A file object is out of place in the
+ *   manifest.
+ * - E2BIG (UAPI16_ERROR_TOO_LARGE): A record would be larger than
+ *   UAPI16_RECORD_SIZE_MAX.
+ * - ENOKEY (UAPI16_ERROR_UNSIGNED): The writer expects a signature, or
+ *   uapi16_manifest_writer_finish_signed_part() was called, and no
+ *   signature object was added.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_finish(uapi16_manifest_writer *writer,
@@ -2800,17 +2993,38 @@ int uapi16_manifest_writer_finish(uapi16_manifest_writer *writer,
                                   uapi16_error **reterr_error);
 
 /**
- * Writes the manifest without a signature object, as
- * uapi16_manifest_writer_finish() does, and stores a report of what it
- * lists in `ret_report`, unless that is NULL. It is for a writer that wrote
- * its signed part with uapi16_manifest_writer_finish_signed_part(), such as
- * for its report, and signs nothing after all: then
- * uapi16_manifest_writer_finish() fails without a signature object. Before
- * uapi16_manifest_writer_finish_signed_part() it is
- * uapi16_manifest_writer_finish(). Fails with -EINVAL after
- * uapi16_manifest_writer_add_signature() added one, and changes nothing
- * then. Otherwise the writer is finished after this, as after
- * uapi16_manifest_writer_finish().
+ * uapi16_manifest_writer_finish_unsigned() writes the rest of the manifest
+ * without a signature object, and stores a report of what the manifest
+ * lists in `*ret_report`, unless `ret_report` is NULL. It is for a writer
+ * that wrote its signed part with
+ * uapi16_manifest_writer_finish_signed_part(), or that has a callback of
+ * uapi16_manifest_writer_set_signed_part_fn(), and does not sign after
+ * all. For a writer without such a callback, and before
+ * uapi16_manifest_writer_finish_signed_part(), it is the same as
+ * uapi16_manifest_writer_finish(). The writer is finished afterwards, as
+ * after uapi16_manifest_writer_finish().
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): A signature object was added
+ *   with uapi16_manifest_writer_add_signature(). In that case, the writer
+ *   is not changed.
+ * - EEXIST (UAPI16_ERROR_DUPLICATE): Two different files were added under
+ *   the same name, or two file objects of a directory differ in their
+ *   windows of validity or their extension fields.
+ * - EEXIST (UAPI16_ERROR_EXISTS): Another file with the name given to
+ *   uapi16_manifest_writer_create_at() was created in the meantime.
+ * - ENOENT (UAPI16_ERROR_MISSING_PARENT): Files were added below a
+ *   directory that was not added itself, and the features of the manifest
+ *   need its file object.
+ * - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): Files were added below a file
+ *   that is not a directory.
+ * - EBADMSG (UAPI16_ERROR_MANIFEST): A file object is out of place in the
+ *   manifest.
+ * - E2BIG (UAPI16_ERROR_TOO_LARGE): A record would be larger than
+ *   UAPI16_RECORD_SIZE_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_writer_finish_unsigned(uapi16_manifest_writer *writer,
@@ -2818,85 +3032,113 @@ int uapi16_manifest_writer_finish_unsigned(uapi16_manifest_writer *writer,
                                            uapi16_error **reterr_error);
 
 /**
- * Frees a writer. One that was not finished writes nothing more and leaves
- * no file behind. What uapi16_manifest_writer_finish_signed_part() wrote to
- * the descriptor of uapi16_manifest_writer_open() stays there, and is no
- * manifest: it has no trailer. NULL is fine. Returns NULL. The descriptor
- * of the caller stays open.
+ * uapi16_manifest_writer_free() frees `writer`. `writer` may be NULL. A
+ * writer that is not finished writes nothing more, and leaves no new file
+ * of uapi16_manifest_writer_create_at() behind. What
+ * uapi16_manifest_writer_finish_signed_part() wrote to the file descriptor
+ * of uapi16_manifest_writer_open() stays there, without a trailer. The
+ * function does not close the file descriptor.
+ *
+ * Return value: NULL.
  */
 uapi16_manifest_writer *uapi16_manifest_writer_free(uapi16_manifest_writer *writer);
 
 /**
- * Stores in `ret_files` how many regular files the manifest lists.
+ * uapi16_manifest_report_files() stores the number of regular files that
+ * the manifest lists in `*ret_files`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_report_files(const uapi16_manifest_report *report,
                                  uint64_t *ret_files);
 
 /**
- * Stores in `ret_directories` how many directories the manifest lists, the
- * root among them.
+ * uapi16_manifest_report_directories() stores the number of directories
+ * that the manifest lists, the root included, in `*ret_directories`.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_report_directories(const uapi16_manifest_report *report,
                                        uint64_t *ret_directories);
 
 /**
- * Stores in `ret_others` how many other files the manifest lists: symbolic
- * links, FIFOs, device nodes and sockets.
+ * uapi16_manifest_report_others() stores the number of other files that
+ * the manifest lists in `*ret_others`: symbolic links, FIFOs, device nodes
+ * and sockets.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_report_others(const uapi16_manifest_report *report,
                                   uint64_t *ret_others);
 
 /**
- * Stores in `ret_bytes` the sizes of the regular files, added up. The data of
- * a file with more than one name counts for each.
+ * uapi16_manifest_report_bytes() stores the total size of the regular files
+ * in `*ret_bytes`. The data of a file with several names counts once for
+ * each name.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_report_bytes(const uapi16_manifest_report *report,
                                  uint64_t *ret_bytes);
 
 /**
- * Stores in `ret_entries_omitted` how many files UAPI16_ADD_GRACEFUL left
- * out, a directory with everything below it as one: those a manifest can't
- * hold as they are, with a name or the name of an extended attribute it
- * can't hold, or automount points of which the open file is to be read,
- * those the walk may not open, list or read, and those whose extended
- * attributes, inode flags or DOS attributes it may not read where the
- * manifest records them.
+ * uapi16_manifest_report_entries_omitted() stores in
+ * `*ret_entries_omitted` the number of files that the walk of
+ * uapi16_manifest_writer_add_tree() left out because of
+ * UAPI16_ADD_GRACEFUL, see uapi16_add_flag_t. An omitted directory counts
+ * once, whatever it contains.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_report_entries_omitted(const uapi16_manifest_report *report,
                                            uint64_t *ret_entries_omitted);
 
 /**
- * Stores in `ret_fields_omitted` how many fields were left out of the file
- * objects, which have a value that can't be read or that a manifest can't
- * hold: the names of owners that the user database does not have, the user
- * and group IDs 65535 and 4294967295, modification times before 1970 or
- * after 2554, the hash of the data of a regular file that a walk with
- * UAPI16_ADD_GRACEFUL may not read, and a UUID or a volume serial number of
- * a file system that the kernel doesn't tell, see UAPI16_FEATURE_FS_UUID.
- * One that the file system doesn't have is not counted, and neither is a
- * field of a feature that UAPI16_ADD_ONLY_AVAILABLE_FEATURES dropped.
+ * uapi16_manifest_report_fields_omitted() stores in `*ret_fields_omitted`
+ * the number of fields that the walk of uapi16_manifest_writer_add_tree()
+ * left out of the file objects because it cannot read their value or a
+ * manifest cannot hold it:
+ *
+ * - the names of owners that the user database does not have
+ * - the user and group IDs 65535 and 4294967295
+ * - modification times before 1970 or after 2554
+ * - the hash of the data of a regular file that a walk with
+ *   UAPI16_ADD_GRACEFUL may not read
+ * - a file system UUID or volume serial number that the kernel does not
+ *   report, see UAPI16_ADD_ONLY_AVAILABLE_FEATURES
+ *
+ * A field that the file system does not have is not counted, and neither
+ * is a field of a feature that UAPI16_ADD_ONLY_AVAILABLE_FEATURES dropped.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
  */
 UAPI16_NODISCARD
 int uapi16_manifest_report_fields_omitted(const uapi16_manifest_report *report,
                                           uint64_t *ret_fields_omitted);
 
 /**
- * Whether the feature `feature` was asked for and
- * UAPI16_ADD_ONLY_AVAILABLE_FEATURES dropped it from the manifest, as a file
- * system of the walk can't provide it. The manifest does not declare it then,
- * and no file object has its fields. false without the flag, for a feature
- * this library doesn't have, for UAPI16_FEATURE_NONE and for NULL.
+ * uapi16_manifest_report_feature_dropped() returns whether
+ * UAPI16_ADD_ONLY_AVAILABLE_FEATURES dropped the feature `feature` from the
+ * manifest, because a file system of the walk cannot provide it. The
+ * manifest does not declare a dropped feature, and no file object has its
+ * fields.
+ *
+ * Return value: true if the feature was dropped, and false otherwise,
+ * including when `report` is NULL, or `feature` is UAPI16_FEATURE_NONE or
+ * a feature that this version of the library does not define.
  */
 bool uapi16_manifest_report_feature_dropped(const uapi16_manifest_report *report,
                                             uapi16_feature_t feature);
 
 /**
- * Frees a report. NULL is fine. Returns NULL.
+ * uapi16_manifest_report_free() frees `report`. `report` may be NULL.
+ *
+ * Return value: NULL.
  */
 uapi16_manifest_report *uapi16_manifest_report_free(uapi16_manifest_report *report);
 
@@ -3291,17 +3533,20 @@ int uapi16_reader_next_signature(uapi16_reader *reader,
 uapi16_reader *uapi16_reader_free(uapi16_reader *reader);
 
 /**
- * Makes a writer of records that writes a manifest to the descriptor `fd`,
- * and stores it in `ret_writer`. It writes nothing yet:
- * uapi16_writer_begin() starts the manifest with its root, and
- * uapi16_writer_begin_signatures() behind a signed part that the caller
- * wrote to `fd`. Until then the writer is configured, such as with
- * uapi16_writer_set_max_signatures(), and every call that writes fails with
- * UAPI16_ERROR_INVALID_ARGUMENT and EINVAL. The writer borrows `fd` until it
- * is freed: the caller keeps it open until then, and closes it itself.
+ * uapi16_writer_open() creates a writer that writes a manifest to the file
+ * descriptor `fd`, and stores it in `*ret_writer`. It does not write to
+ * `fd`. Until uapi16_writer_begin() or uapi16_writer_begin_signatures() is
+ * called, the writer can be configured, and the functions that write fail
+ * with EINVAL.
  *
- * A writer hands what it writes of the signed part to a callback of the
- * caller, see uapi16_writer_set_signed_part_fn(), and to its verifier.
+ * The writer uses `fd` until uapi16_writer_free() returns, and never
+ * closes it. The caller must keep `fd` open until then.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EBADF (UAPI16_ERROR_INVALID_ARGUMENT): `fd` is negative.
  */
 UAPI16_NODISCARD
 int uapi16_writer_open(int fd,
@@ -3309,35 +3554,36 @@ int uapi16_writer_open(int fd,
                        uapi16_error **reterr_error);
 
 /**
- * Has the writer hand what it writes of the signed part to `fn` with
- * `userdata`: the record of the root, which uapi16_writer_begin() writes,
- * and the record of each file object, which uapi16_writer_write_file()
- * writes. `fn` gets each record once it went out, whole, and no signature
- * object and no trailer, which are no part of the signed part. So `fn`
- * has all of the signed part before the first
- * uapi16_writer_write_signature(): a signer makes its signature over it
- * then, and passes the signature object to that call. `fn` returns and
- * has `userdata` live as uapi16_reader_set_signed_part_fn() says, here
- * until the writer is freed or ended. It may use the library on other
- * objects, but not on the writer, its free function included, and it does
- * not change the root or the file object of the call that runs it, as the
- * rules at the top say. A negative errno fails the call that handed the
- * record over with UAPI16_ERROR_CALLBACK, and ends the writer as a write
- * that fails does: the record is on the descriptor all the same, and
- * every later call fails with UAPI16_ERROR_ENDED, uapi16_writer_finish()
- * included. A callback that fails in uapi16_writer_begin() fails that
- * call, and the root stays on the descriptor.
+ * uapi16_writer_set_signed_part_fn() sets `fn` as the callback that
+ * receives the signed part of the manifest as the writer writes it, with
+ * `userdata` as its last argument. The signed part is the record of the
+ * root, which uapi16_writer_begin() writes, and the record of each file
+ * object, which uapi16_writer_write_file() writes. `fn` receives each
+ * record whole, once the writer has written it. Signature objects and the
+ * trailer are not part of the signed part. So `fn` has received the whole
+ * signed part before the first call to uapi16_writer_write_signature(). A
+ * signer signs it then, and passes the signature object to that function.
  *
- * A writer with an `fn` writes for a signer: uapi16_writer_finish() fails
- * with UAPI16_ERROR_UNSIGNED where no signature object was written, see
- * uapi16_writer_finish_unsigned(), and uapi16_writer_begin_signatures(),
- * which writes no signed part, refuses it.
+ * `fn` returns and fails as uapi16_signed_part_fn_t(3) describes, and must
+ * not use the writer or change the root or the file object that is being
+ * written. If `fn` fails, the writer ends. The record is written anyway,
+ * and the function that wrote it fails with an error of the kind
+ * UAPI16_ERROR_CALLBACK. `userdata` must stay valid until the writer is
+ * freed or ended.
  *
- * A writer takes one, before uapi16_writer_begin() and
- * uapi16_writer_begin_signatures(): a signer needs all of the signed part.
- * Fails with -EINVAL for a `writer` or an `fn` that is NULL, with -ECHILD
- * in a child after fork(), with -ESTALE for a writer that takes nothing
- * more, and with -EINVAL for one that has one, and once it began.
+ * A writer with such a callback expects a signature. uapi16_writer_finish()
+ * then fails with ENOKEY if no signature object was written, and
+ * uapi16_writer_finish_unsigned() finishes the manifest without one.
+ * uapi16_writer_begin_signatures() fails with EINVAL on such a writer,
+ * since it writes no signed part.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `fn` is NULL.
+ * - EINVAL: The writer already has a callback.
+ * - EINVAL: The writer has already begun, see uapi16_writer_begin().
  */
 UAPI16_NODISCARD
 int uapi16_writer_set_signed_part_fn(uapi16_writer *writer,
@@ -3345,20 +3591,29 @@ int uapi16_writer_set_signed_part_fn(uapi16_writer *writer,
                                      void *userdata);
 
 /**
- * Starts the manifest of `writer` with the root `root`, and writes its
- * record. `root` is an object with the empty name, and says what the
- * manifest records and the order it lists its file objects in, see
- * uapi16_file_object_has_feature() and uapi16_file_object_order(). A root
- * whose order is UAPI16_ORDER_NONE makes a manifest that declares no order.
- * NULL is a new root, see uapi16_file_object_new(), which says nothing
- * else: the manifest records the default features and declares the code
- * point order. So the root of a reader starts a manifest that records and
- * declares what the one it read does. A root that the writer refuses is
- * not written, and the writer stays as it was: it begins with another one.
- * A write or a callback that fails ends the writer.
+ * uapi16_writer_begin() starts the manifest with the root `root`, and
+ * writes its record. `root` is a file object with the empty name. It
+ * states what the manifest records and the order in which it lists its
+ * file objects, see uapi16_file_object_has_feature() and
+ * uapi16_file_object_order(). If `root` is NULL, the writer writes the
+ * root that uapi16_file_object_new() creates for the empty name, which
+ * records the default features and declares the code point order. With the
+ * root of a reader, the new manifest records the same features and
+ * declares the same order as the one that was read. A root that the writer
+ * refuses is not written, and the writer is not changed.
  *
- * A writer begins once: fails with UAPI16_ERROR_INVALID_ARGUMENT and EINVAL
- * for one that began, with uapi16_writer_begin_signatures() as well.
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `root` is not a root: its name
+ *   is not empty.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has already begun.
+ * - EBADMSG (UAPI16_ERROR_MANIFEST): The root breaks a rule of the
+ *   specification. uapi16_error_manifest_problem() and uapi16_error_field()
+ *   return the rule and the field.
+ * - E2BIG (UAPI16_ERROR_TOO_LARGE): The record would be larger than
+ *   UAPI16_RECORD_SIZE_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_writer_begin(uapi16_writer *writer,
@@ -3366,39 +3621,59 @@ int uapi16_writer_begin(uapi16_writer *writer,
                         uapi16_error **reterr_error);
 
 /**
- * Starts `writer` behind a signed part that the caller wrote to its
- * descriptor itself, byte for byte as the callback of a reader got it. It
- * is for a signer that adds a signature to a manifest that another program
- * wrote, or that was signed before: the callback of its reader writes the
- * signed part to the descriptor, and once the reader read the trailer,
- * which says that the manifest is whole, the writer writes the signature
- * objects that the reader read and the one of the signer, then the
- * trailer. It writes signature objects and the trailer only:
- * uapi16_writer_write_file() fails on it as after a signature object. This
- * call writes nothing. The writer does not know how many records the
- * signed part has, so its errors name no record. Its uapi16_writer_finish()
- * needs a signature object as well, as for a writer with an `fn`.
+ * uapi16_writer_begin_signatures() tells the writer that the caller has
+ * already written the signed part to the file descriptor, byte for byte
+ * as a reader passed it to its callback. The writer continues after it.
+ * This is for a signer that adds a signature to a manifest that another
+ * program wrote, or that was signed before. The caller's
+ * uapi16_reader_set_signed_part_fn() callback writes the signed part to the
+ * file descriptor, and once the reader has read the trailer, the writer
+ * writes the signature objects that the reader read, the signature object
+ * of the signer, and then the trailer.
  *
- * A writer begins once: fails with UAPI16_ERROR_INVALID_ARGUMENT and EINVAL
- * for one that began, and for one with a callback, see
- * uapi16_writer_set_signed_part_fn(), or a verifier with an
- * ops->signed_part, see uapi16_writer_set_verifier(), which would get
- * nothing.
+ * Such a writer writes only signature objects and the trailer, and
+ * uapi16_writer_write_file() fails on it with EBADMSG, as after a
+ * signature object. uapi16_writer_begin_signatures() itself writes
+ * nothing. uapi16_writer_finish() then needs a signature object.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has already begun.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has a callback, see
+ *   uapi16_writer_set_signed_part_fn(), or a verifier with an
+ *   `ops->signed_part` callback, see uapi16_writer_set_verifier(). Neither
+ *   would receive the signed part.
  */
 UAPI16_NODISCARD
 int uapi16_writer_begin_signatures(uapi16_writer *writer,
                                    uapi16_error **reterr_error);
 
 /**
- * Writes the file object `object`. The writer checks it as a reader does: it
- * has no field of a feature the manifest does not record, it comes right
- * after the object of its directory, and it keeps to the order. An object
- * that is refused is not written, and the writer goes on as if it had not
- * been given it.
+ * uapi16_writer_write_file() writes the file object `object`. The writer
+ * checks it as a reader does: it has no field of a feature that the
+ * manifest does not record, it follows its directory with nothing from
+ * outside that directory in between, and it is in the order that the
+ * manifest declares. A refused object is not written, and the writer is
+ * not changed.
  *
- * In a manifest that declares no order, the order of the names is not
- * checked. A name that comes again right after the entries of the directory
- * it names is still refused. One that comes again later is not found.
+ * In a manifest that declares no order, the writer does not check the
+ * order of the names. It still refuses a name that repeats the name
+ * directly before it, or the name of the directory whose entries it
+ * follows, but no other duplicate.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has not begun.
+ * - EBADMSG (UAPI16_ERROR_MANIFEST): `object` breaks a rule of the
+ *   specification, or is out of place in the manifest, such as after a
+ *   signature object. uapi16_error_manifest_problem() and
+ *   uapi16_error_field() return the rule and the field.
+ * - E2BIG (UAPI16_ERROR_TOO_LARGE): The record would be larger than
+ *   UAPI16_RECORD_SIZE_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_writer_write_file(uapi16_writer *writer,
@@ -3406,21 +3681,32 @@ int uapi16_writer_write_file(uapi16_writer *writer,
                              uapi16_error **reterr_error);
 
 /**
- * Writes the signature object `signature`. No file object can follow it: it
- * would be one the signature does not cover. The signature objects of a
- * manifest sign the manifest up to the first of them, which is all that the
- * writer wrote to its descriptor before the first call of this.
+ * uapi16_writer_write_signature() writes the signature object `signature`.
+ * No file object can follow it, since the signature would not cover it.
  *
- * Where the writer has a verifier, see uapi16_writer_set_verifier(), the
- * verifier judges it first: one that it doesn't judge
- * UAPI16_VERDICT_VERIFIED is refused with UAPI16_ERROR_NOT_VERIFIED, and so
- * is one of a mechanism that is none of the verifier's. The writer writes
- * UAPI16_SIGNATURES_MAX_DEFAULT of them at most, see
- * uapi16_writer_set_max_signatures(), and refuses one more with
- * UAPI16_ERROR_TOO_MANY_SIGNATURES. A refused object is not written and
- * doesn't count, and the writer goes on as if it had not been given it: a
- * file object can still follow, and the next record has the number this
- * one would have had.
+ * If the writer has a verifier, see uapi16_writer_set_verifier(), the
+ * writer first passes `signature` to the verifier, and refuses it unless
+ * the verifier returns UAPI16_VERDICT_VERIFIED. It also refuses a
+ * signature object of a mechanism that is not one of the verifier's. A
+ * refused object is not written and does not count, and the writer is not
+ * changed. A file object can still follow.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has not begun.
+ * - EBADMSG (UAPI16_ERROR_MANIFEST): `signature` breaks a rule of the
+ *   specification. uapi16_error_manifest_problem() and uapi16_error_field()
+ *   return the rule and the field.
+ * - EKEYREJECTED (UAPI16_ERROR_NOT_VERIFIED): The writer has a verifier,
+ *   and the verifier did not return UAPI16_VERDICT_VERIFIED for `signature`,
+ *   or `signature` has a mechanism that is not one of the verifier's.
+ * - E2BIG (UAPI16_ERROR_TOO_MANY_SIGNATURES): The writer has already
+ *   written the maximum number of signature objects, see
+ *   uapi16_writer_set_max_signatures().
+ * - E2BIG (UAPI16_ERROR_TOO_LARGE): The record would be larger than
+ *   UAPI16_RECORD_SIZE_MAX.
  */
 UAPI16_NODISCARD
 int uapi16_writer_write_signature(uapi16_writer *writer,
@@ -3428,40 +3714,46 @@ int uapi16_writer_write_signature(uapi16_writer *writer,
                                   uapi16_error **reterr_error);
 
 /**
- * Has a verifier judge every signature object that
- * uapi16_writer_write_signature() is given from now on, before it is
- * written: the callbacks of `ops`, with `userdata`, for the `n_mechanisms`
- * mechanisms at `mechanisms`. One of them that ops->verify doesn't judge
- * UAPI16_VERDICT_VERIFIED is refused with UAPI16_ERROR_NOT_VERIFIED, and so
- * is one of another mechanism: it is not written and doesn't count, and the
- * writer goes on as if it had not been given it. A writer judges each
- * signature object on its own: its verifier says UAPI16_VERDICT_VERIFIED
- * for every one that holds with a key it trusts, unlike a verifier of a
- * reader that needs several. A callback that fails ends the writer, as the
- * callback of uapi16_writer_set_signed_part_fn() does.
+ * uapi16_writer_set_verifier() sets a verifier, the callbacks in `ops`,
+ * for every signature object that uapi16_writer_write_signature() is given
+ * from then on. The callbacks receive `userdata` as their last argument.
+ * The writer writes only the signature objects of the `n_mechanisms`
+ * mechanisms in `mechanisms` for which the verifier returns
+ * UAPI16_VERDICT_VERIFIED, see uapi16_writer_write_signature(). Unlike the
+ * verifier of a reader, the verifier of a writer should check each
+ * signature object on its own, and return UAPI16_VERDICT_VERIFIED for each
+ * one that is valid with a key that it trusts.
  *
- * A verifier that comes before uapi16_writer_begin() gets the signed part
- * from its first byte through ops->signed_part, after the callback of
- * uapi16_writer_set_signed_part_fn(), or, with an ops->signed_part that is
- * NULL, judges against what that callback took. One that comes after it,
- * or that comes before uapi16_writer_begin_signatures(), which writes no
- * signed part, gets none of it, and its ops->signed_part is NULL.
- * ops->verify is needed: it reads the signature object of the call, which
- * the call holds, with the getters of uapi16_signature_object, and neither
- * changes nor frees it. The callbacks return and fail as
- * uapi16_signed_part_fn_t and uapi16_verify_fn_t say, and get `userdata`,
- * which lives until the writer is freed or ended. The call copies `*ops`
- * and the mechanisms, as uapi16_reader_set_verifier() does.
+ * A verifier that is set before uapi16_writer_begin() receives the signed
+ * part from its first byte through `ops->signed_part`, after the callback
+ * of uapi16_writer_set_signed_part_fn(). If `ops->signed_part` is NULL,
+ * the verifier must check signatures against the data that the callback
+ * of uapi16_writer_set_signed_part_fn() received. A verifier that is set
+ * later, or before uapi16_writer_begin_signatures(), which writes no
+ * signed part, receives none of it, and its `ops->signed_part` must be
+ * NULL.
  *
- * A writer takes one verifier, at any time before it takes nothing more.
- * Fails with -EINVAL for a `writer`, a list, a mechanism or `ops` that is
- * NULL, for no mechanism, a mechanism that is not UTF-8 or that no
- * signature object can have, an ops->verify that is NULL, and a `size`
- * below that of the first uapi16_verifier_ops_t; with -E2BIG for a larger
- * uapi16_verifier_ops_t that sets a field this library doesn't know; with
- * -ECHILD in a child after fork(); with -ESTALE for a writer that takes
- * nothing more; and with -EINVAL for a writer that has a verifier, and for
- * an ops->signed_part that is not NULL on a writer that began.
+ * The callbacks return and fail as uapi16_signed_part_fn_t(3) and
+ * uapi16_verify_fn_t(3) describe, and a callback that fails ends the
+ * writer. `userdata` must stay valid until the writer is freed or ended.
+ * The function copies `*ops` and the mechanisms. `size` is sizeof(*ops) as
+ * compiled by the caller, as for uapi16_reader_set_verifier().
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: `mechanisms` or `ops` is NULL, or `n_mechanisms` is 0.
+ * - EINVAL: A mechanism is NULL, is not UTF-8, or contains a Unicode
+ *   noncharacter.
+ * - EINVAL: `ops->verify` is NULL.
+ * - EINVAL: `size` is smaller than the first version of
+ *   uapi16_verifier_ops_t, or larger than PTRDIFF_MAX.
+ * - E2BIG: `size` is larger than the uapi16_verifier_ops_t of this library,
+ *   and `*ops` sets a field that this library does not know.
+ * - EINVAL: The writer already has a verifier.
+ * - EINVAL: `ops->signed_part` is not NULL, and the writer has already
+ *   begun.
  */
 UAPI16_NODISCARD
 int uapi16_writer_set_verifier(uapi16_writer *writer,
@@ -3472,44 +3764,70 @@ int uapi16_writer_set_verifier(uapi16_writer *writer,
                                void *userdata);
 
 /**
- * Sets how many signature objects the writer writes at most to `max`,
- * UAPI16_SIGNATURES_MAX_DEFAULT unless set, as a reader takes that many, see
- * uapi16_reader_set_max_signatures(). Fails with -EINVAL for NULL, with
- * -ECHILD in a child after fork(), with -ESTALE for a writer that takes
- * nothing more, and with -EINVAL once a signature object was written.
+ * uapi16_writer_set_max_signatures() limits to `max` the number of
+ * signature objects that the writer writes. The default is
+ * UAPI16_SIGNATURES_MAX_DEFAULT, which is also the default of a reader,
+ * see uapi16_reader_set_max_signatures().
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL: The writer has already written a signature object.
  */
 UAPI16_NODISCARD int uapi16_writer_set_max_signatures(uapi16_writer *writer, uint64_t max);
 
 /**
- * Ends the manifest with its trailer. The writer is finished after this,
- * whether it succeeded or failed: a later finish writes nothing and
- * returns what this one returned, every other later call fails with
- * UAPI16_ERROR_ENDED, and uapi16_writer_free() frees it. A writer that a
- * write ended takes no finish either: it fails with UAPI16_ERROR_ENDED as
- * every other call does.
+ * uapi16_writer_finish() ends the manifest with its trailer. The writer is
+ * finished afterwards, whether the function succeeded or failed. A later
+ * call to uapi16_writer_finish() or uapi16_writer_finish_unsigned() writes
+ * nothing and returns the same result, and every other later call except
+ * uapi16_writer_free() fails with ESTALE. A writer that was ended by a
+ * failed write cannot be finished, and uapi16_writer_finish() fails on it
+ * with ESTALE like every other function.
  *
- * A writer for a signer, see uapi16_writer_set_signed_part_fn(), that wrote
- * no signature object fails with UAPI16_ERROR_UNSIGNED, and writes no
- * trailer: no reader takes what it wrote. uapi16_writer_finish_unsigned()
- * ends such a manifest without one. A writer that did not begin fails with
- * UAPI16_ERROR_INVALID_ARGUMENT and EINVAL, and is finished all the same.
+ * If the writer expects a signature, see uapi16_writer_set_signed_part_fn()
+ * and uapi16_writer_begin_signatures(), and no signature object was
+ * written, uapi16_writer_finish() fails with ENOKEY and writes no trailer.
+ * To end such a manifest without a signature object, call
+ * uapi16_writer_finish_unsigned() instead.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has not begun. It is
+ *   finished anyway.
+ * - ENOKEY (UAPI16_ERROR_UNSIGNED): The writer expects a signature, and no
+ *   signature object was written.
  */
 UAPI16_NODISCARD int uapi16_writer_finish(uapi16_writer *writer, uapi16_error **reterr_error);
 
 /**
- * Ends the manifest with its trailer and without a signature object, as
- * uapi16_writer_finish() does, also for a writer for a signer, which says
- * so this way that it signs nothing. Fails with -EINVAL where a signature
- * object was written, and changes nothing then. Otherwise the writer is
- * finished after this, as after uapi16_writer_finish().
+ * uapi16_writer_finish_unsigned() ends the manifest with its trailer and
+ * without a signature object. Unlike uapi16_writer_finish(), it also
+ * succeeds on a writer that expects a signature, for a caller that decides
+ * not to sign. The writer is finished afterwards, as after
+ * uapi16_writer_finish().
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has written a
+ *   signature object. In that case, the writer is not changed.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): The writer has not begun. It is
+ *   finished anyway.
  */
 UAPI16_NODISCARD
 int uapi16_writer_finish_unsigned(uapi16_writer *writer,
                                   uapi16_error **reterr_error);
 
 /**
- * Frees a writer of records. NULL is fine. Returns NULL. The descriptor of
- * the caller stays open.
+ * uapi16_writer_free() frees `writer`. `writer` may be NULL. It does not
+ * close the file descriptor of uapi16_writer_open().
+ *
+ * Return value: NULL.
  */
 uapi16_writer *uapi16_writer_free(uapi16_writer *writer);
 

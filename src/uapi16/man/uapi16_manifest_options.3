@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_manifest_options, uapi16_manifest_options_new, uapi16_manifest_options_set_features, uapi16_manifest_options_add_feature, uapi16_manifest_options_remove_feature, uapi16_manifest_options_set_sync, uapi16_manifest_options_free, uapi16_manifest_options_freep \- options of a manifest writer
+uapi16_manifest_options, uapi16_manifest_options_new, uapi16_manifest_options_set_features, uapi16_manifest_options_add_feature, uapi16_manifest_options_remove_feature, uapi16_manifest_options_set_sync, uapi16_manifest_options_free, uapi16_manifest_options_freep \- create and set the options of a manifest writer
 .SH LIBRARY
 C library for UAPI.16 file manifests
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -37,16 +37,20 @@ C library for UAPI.16 file manifests
 .BI "void uapi16_manifest_options_freep(uapi16_manifest_options **" options );
 .fi
 .SH DESCRIPTION
-How a manifest writer writes a manifest: the features it records and
-whether a new file is synced.
-Made by
-.BR uapi16_manifest_options_new (),
-which gives the default features and does not sync, and freed by
-.BR uapi16_manifest_options_free ().
+A
+.I uapi16_manifest_options
+holds the options of a manifest writer: the features that the manifest
+records, and whether the writer syncs a new file.
+.BR uapi16_manifest_options_new ()
+creates options, and
+.BR uapi16_manifest_options_free ()
+frees them.
+A writer copies the options that it is created with.
 .SS uapi16_manifest_options_new()
-Makes options for a manifest writer with the default features and no
-syncing, and stores them in
-.IR ret_options .
+.BR uapi16_manifest_options_new ()
+creates options with the default features and with syncing off, and stores
+them in
+.IR *ret_options .
 The default features are those of a manifest that lists none:
 .BR UAPI16_FEATURE_MODE ,
 .BR UAPI16_FEATURE_UID ,
@@ -57,78 +61,56 @@ The default features are those of a manifest that lists none:
 .B UAPI16_FEATURE_DEVICE
 and
 .BR UAPI16_FEATURE_HARDLINK .
-They are freed with
-.BR uapi16_manifest_options_free ().
 .SS uapi16_manifest_options_set_features()
-Sets the features to record to the
+.BR uapi16_manifest_options_set_features ()
+sets the features that the manifest records to the
 .I n_features
-at
+features at
 .IR features ,
 and no others.
-NULL or a count of 0 is none: the manifest records no features then.
-A feature that comes twice is recorded once.
-.B UAPI16_FEATURE_NONE
-and a number above
-.B INT_MAX
-are no feature at all, and fail with
-.BR \-EINVAL ,
-wherever they are in the list.
-If the list has neither, a feature that this library doesn't have fails
-with
-.BR \-EOPNOTSUPP ,
-as one of a later library.
-A call that fails changes nothing.
-The entry it refused is the first one that is
-.B UAPI16_FEATURE_NONE
-or above
-.B INT_MAX
-for
-.BR \-EINVAL ,
-and for
-.B \-EOPNOTSUPP
-the first one that
-.BR uapi16_feature_name (3)
-returns NULL for.
-The features of partitions are taken here, and refused when a manifest
-writer is made.
-.SS uapi16_manifest_options_add_feature()
-Adds the feature
-.I feature
-to the features to record, the default ones of new options or those of
-.BR uapi16_manifest_options_set_features ().
-It fails for a number that is no feature as that call does.
-.SS uapi16_manifest_options_remove_feature()
-Takes the feature
-.I feature
-out of the features to record.
-A feature that this library doesn't have is not recorded anyway, and
-changes nothing.
-.B UAPI16_FEATURE_NONE
-and a number above
-.B INT_MAX
-fail with
-.BR \-EINVAL .
-.SS uapi16_manifest_options_set_sync()
-Sets whether the new file of
+If
+.I features
+is NULL or
+.I n_features
+is 0, the manifest records no features.
+A feature that is listed twice counts once.
+On failure, the options are unchanged.
+The partition features, see
+.BR uapi16_feature_name (3),
+are accepted here, but
 .BR uapi16_manifest_writer_create_at (3)
-is written to disk before
-.BR uapi16_manifest_writer_finish (3)
-returns, so that a crash after that does not lose it.
-It is off unless set.
-.P
-The file is synced before it gets its name, so that the name never leads to
-a manifest that is not all on disk, and once more after it got it, with the
-directory it is in, so that the name is on disk as well.
-Nothing else is synced:
+and
 .BR uapi16_manifest_writer_open (3)
-writes to a descriptor of the caller, which the caller syncs.
+refuse options that record them.
+.SS uapi16_manifest_options_add_feature()
+.BR uapi16_manifest_options_add_feature ()
+adds the feature
+.I feature
+to the features that the manifest records.
+.SS uapi16_manifest_options_remove_feature()
+.BR uapi16_manifest_options_remove_feature ()
+removes the feature
+.I feature
+from the features that the manifest records.
+A feature that this version of the library does not define cannot be
+recorded, so removing it has no effect.
+.SS uapi16_manifest_options_set_sync()
+.BR uapi16_manifest_options_set_sync ()
+sets whether
+.BR uapi16_manifest_writer_finish (3)
+syncs the new file of
+.BR uapi16_manifest_writer_create_at (3)
+and its directory before it returns.
+By default it does not.
+The writer never syncs the file descriptor of
+.BR uapi16_manifest_writer_open (3).
+Its caller must sync it if needed.
 .SS uapi16_manifest_options_free()
-Frees options.
-NULL is fine.
-Returns NULL, so that
-.I "options = uapi16_manifest_options_free(options);"
-clears the pointer.
-A writer that was made with them does not need them any more.
+.BR uapi16_manifest_options_free ()
+frees
+.IR options .
+.I options
+may be NULL.
 .SS uapi16_manifest_options_freep()
 .BR uapi16_manifest_options_freep ()
 frees
@@ -142,9 +124,55 @@ See
 for
 .BR UAPI16_NO_FREEP .
 .SH "RETURN VALUE"
+.BR uapi16_manifest_options_free ()
+returns NULL.
+.P
 .BR uapi16_manifest_options_freep ()
 returns no value.
+.P
+The other functions return 0 on success, or a negative errno value on
+failure.
+.SH ERRORS
+.TP
+.B ECHILD
+The function was called in the child of a
+.BR fork (2)
+with an object that the parent created.
+.TP
+.B EINVAL
+.I options
+is NULL, or one of the
+.I ret_
+arguments is NULL.
+.TP
+.B EINVAL
+.RB ( uapi16_manifest_options_set_features ())
+The list contains
+.B UAPI16_FEATURE_NONE
+or a number above
+.BR INT_MAX .
+.TP
+.B EINVAL
+.RB ( uapi16_manifest_options_add_feature (),
+.BR uapi16_manifest_options_remove_feature ())
+.I feature
+is
+.B UAPI16_FEATURE_NONE
+or a number above
+.BR INT_MAX .
+.TP
+.B EOPNOTSUPP
+.RB ( uapi16_manifest_options_set_features ())
+The list contains a feature that this version of the library does not
+define, and no value that fails with
+.BR EINVAL .
+.TP
+.B EOPNOTSUPP
+.RB ( uapi16_manifest_options_add_feature ())
+.I feature
+is a feature that this version of the library does not define.
 .SH "SEE ALSO"
+.BR fork (2),
 .BR libuapi16 (3),
 .BR uapi16_feature_name (3),
 .BR uapi16_manifest_writer (3)

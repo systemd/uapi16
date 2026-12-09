@@ -4,12 +4,19 @@
 
 use super::*;
 
-/// Summary: options of a manifest writer
+/// Summary: create and set the options of a manifest writer
 ///
-/// How a manifest writer writes a manifest: the features it records and
-/// whether a new file is synced. Made by uapi16_manifest_options_new(),
-/// which gives the default features and does not sync, and freed by
-/// uapi16_manifest_options_free().
+/// A uapi16_manifest_options holds the options of a manifest writer: the
+/// features that the manifest records, and whether the writer syncs a new
+/// file. uapi16_manifest_options_new() creates options, and
+/// uapi16_manifest_options_free() frees them. A writer copies the options
+/// that it is created with.
+///
+/// Errors:
+///
+/// - EINVAL: `options` is NULL, or one of the `ret_` arguments is NULL.
+/// - ECHILD: The function was called in the child of a fork(2) with an
+///   object that the parent created.
 #[derive(Debug)]
 pub(super) struct uapi16_manifest_options {
     pub(super) options: ManifestOptions,
@@ -112,13 +119,14 @@ impl uapi16_manifest_options {
     }
 }
 
-/// Makes options for a manifest writer with the default features and no
-/// syncing, and stores them in `ret_options`. The default features are those
-/// of a manifest that lists none: UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
-/// UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE, UAPI16_FEATURE_SHA256,
-/// UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_DEVICE and
-/// UAPI16_FEATURE_HARDLINK. They are freed with
-/// uapi16_manifest_options_free().
+/// uapi16_manifest_options_new() creates options with the default features
+/// and with syncing off, and stores them in `*ret_options`. The default
+/// features are those of a manifest that lists none: UAPI16_FEATURE_MODE,
+/// UAPI16_FEATURE_UID, UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE,
+/// UAPI16_FEATURE_SHA256, UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_DEVICE and
+/// UAPI16_FEATURE_HARDLINK.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_manifest_options_new(ret_options: *mut *mut uapi16_manifest_options) -> c_int {
@@ -132,17 +140,23 @@ pub(super) unsafe extern "C" fn uapi16_manifest_options_new(ret_options: *mut *m
     unsafe { uapi16_manifest_options::returned(made, ret_options, ErrorOut::NONE) }
 }
 
-/// Sets the features to record to the `n_features` at `features`, and no
-/// others. NULL or a count of 0 is none: the manifest records no features
-/// then. A feature that comes twice is recorded once. UAPI16_FEATURE_NONE and
-/// a number above INT_MAX are no feature at all, and fail with -EINVAL,
-/// wherever they are in the list. If the list has neither, a feature that
-/// this library doesn't have fails with -EOPNOTSUPP, as one of a later
-/// library. A call that fails changes nothing. The entry it refused is the
-/// first one that is UAPI16_FEATURE_NONE or above INT_MAX for -EINVAL, and
-/// for -EOPNOTSUPP the first one that uapi16_feature_name() returns NULL
-/// for. The features of partitions are taken here, and refused when a
-/// manifest writer is made.
+/// uapi16_manifest_options_set_features() sets the features that the
+/// manifest records to the `n_features` features at `features`, and no
+/// others. If `features` is NULL or `n_features` is 0, the manifest records
+/// no features. A feature that is listed twice counts once. On failure, the
+/// options are unchanged. The partition features, see
+/// uapi16_feature_name(3), are accepted here, but
+/// uapi16_manifest_writer_create_at() and uapi16_manifest_writer_open()
+/// refuse options that record them.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: The list contains UAPI16_FEATURE_NONE or a number above
+///   INT_MAX.
+/// - EOPNOTSUPP: The list contains a feature that this version of the
+///   library does not define, and no value that fails with EINVAL.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_manifest_options_set_features(
@@ -164,9 +178,16 @@ pub(super) unsafe extern "C" fn uapi16_manifest_options_set_features(
     ErrorOut::NONE.returned(set)
 }
 
-/// Adds the feature `feature` to the features to record, the default ones
-/// of new options or those of uapi16_manifest_options_set_features(). It
-/// fails for a number that is no feature as that call does.
+/// uapi16_manifest_options_add_feature() adds the feature `feature` to the
+/// features that the manifest records.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `feature` is UAPI16_FEATURE_NONE or a number above INT_MAX.
+/// - EOPNOTSUPP: `feature` is a feature that this version of the library
+///   does not define.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_manifest_options_add_feature(
@@ -182,10 +203,16 @@ pub(super) unsafe extern "C" fn uapi16_manifest_options_add_feature(
     ErrorOut::NONE.returned(added)
 }
 
-/// Takes the feature `feature` out of the features to record. A feature
-/// that this library doesn't have is not recorded anyway, and changes
-/// nothing. UAPI16_FEATURE_NONE and a number above INT_MAX fail with
-/// -EINVAL.
+/// uapi16_manifest_options_remove_feature() removes the feature `feature`
+/// from the features that the manifest records. A feature that this
+/// version of the library does not define cannot be recorded, so removing
+/// it has no effect.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EINVAL: `feature` is UAPI16_FEATURE_NONE or a number above INT_MAX.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_manifest_options_remove_feature(
@@ -201,15 +228,13 @@ pub(super) unsafe extern "C" fn uapi16_manifest_options_remove_feature(
     ErrorOut::NONE.returned(removed)
 }
 
-/// Sets whether the new file of uapi16_manifest_writer_create_at() is
-/// written to disk before uapi16_manifest_writer_finish() returns, so that
-/// a crash after that does not lose it. It is off unless set.
+/// uapi16_manifest_options_set_sync() sets whether
+/// uapi16_manifest_writer_finish() syncs the new file of
+/// uapi16_manifest_writer_create_at() and its directory before it returns.
+/// By default it does not. The writer never syncs the file descriptor of
+/// uapi16_manifest_writer_open(). Its caller must sync it if needed.
 ///
-/// The file is synced before it gets its name, so that the name never
-/// leads to a manifest that is not all on disk, and once more after it got
-/// it, with the directory it is in, so that the name is on disk as well.
-/// Nothing else is synced: uapi16_manifest_writer_open() writes to a
-/// descriptor of the caller, which the caller syncs.
+/// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
 #[must_use]
 unsafe extern "C" fn uapi16_manifest_options_set_sync(options: *mut uapi16_manifest_options, sync: bool) -> c_int {
@@ -223,9 +248,9 @@ unsafe extern "C" fn uapi16_manifest_options_set_sync(options: *mut uapi16_manif
     ErrorOut::NONE.returned(set)
 }
 
-/// Frees options. NULL is fine. Returns NULL, so that
-/// `options = uapi16_manifest_options_free(options);` clears the pointer. A
-/// writer that was made with them does not need them any more.
+/// uapi16_manifest_options_free() frees `options`. `options` may be NULL.
+///
+/// Return value: NULL.
 #[no_mangle]
 pub(super) unsafe extern "C" fn uapi16_manifest_options_free(
     options: *mut uapi16_manifest_options,

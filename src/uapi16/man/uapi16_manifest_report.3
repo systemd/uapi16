@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_manifest_report, uapi16_manifest_report_files, uapi16_manifest_report_directories, uapi16_manifest_report_others, uapi16_manifest_report_bytes, uapi16_manifest_report_entries_omitted, uapi16_manifest_report_fields_omitted, uapi16_manifest_report_feature_dropped, uapi16_manifest_report_free, uapi16_manifest_report_freep \- counts of what a manifest writer wrote
+uapi16_manifest_report, uapi16_manifest_report_files, uapi16_manifest_report_directories, uapi16_manifest_report_others, uapi16_manifest_report_bytes, uapi16_manifest_report_entries_omitted, uapi16_manifest_report_fields_omitted, uapi16_manifest_report_feature_dropped, uapi16_manifest_report_free, uapi16_manifest_report_freep \- get the counts of a written manifest
 .SH LIBRARY
 C library for UAPI.16 file manifests
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -46,74 +46,91 @@ C library for UAPI.16 file manifests
 .BI "void uapi16_manifest_report_freep(uapi16_manifest_report **" report );
 .fi
 .SH DESCRIPTION
-What a manifest lists, counted per file object: a file with three names
+A
+.I uapi16_manifest_report
+counts what a manifest lists, per file object, so a file with three names
 counts three times.
-Made by
-.BR uapi16_manifest_writer_finish_signed_part (3)
+.BR uapi16_manifest_writer_finish_signed_part (3),
+.BR uapi16_manifest_writer_finish (3)
 and
-.BR uapi16_manifest_writer_finish (3),
-and freed by
-.BR uapi16_manifest_report_free ().
+.BR uapi16_manifest_writer_finish_unsigned (3)
+create one, and
+.BR uapi16_manifest_report_free ()
+frees it.
+Any thread can read a report, and so can the child of a
+.BR fork (2).
 .SS uapi16_manifest_report_files()
-Stores in
-.I ret_files
-how many regular files the manifest lists.
+.BR uapi16_manifest_report_files ()
+stores the number of regular files that the manifest lists in
+.IR *ret_files .
 .SS uapi16_manifest_report_directories()
-Stores in
-.I ret_directories
-how many directories the manifest lists, the root among them.
+.BR uapi16_manifest_report_directories ()
+stores the number of directories that the manifest lists, the root
+included, in
+.IR *ret_directories .
 .SS uapi16_manifest_report_others()
-Stores in
-.I ret_others
-how many other files the manifest lists: symbolic links, FIFOs, device
-nodes and sockets.
+.BR uapi16_manifest_report_others ()
+stores the number of other files that the manifest lists in
+.IR *ret_others :
+symbolic links, FIFOs, device nodes and sockets.
 .SS uapi16_manifest_report_bytes()
-Stores in
-.I ret_bytes
-the sizes of the regular files, added up.
-The data of a file with more than one name counts for each.
+.BR uapi16_manifest_report_bytes ()
+stores the total size of the regular files in
+.IR *ret_bytes .
+The data of a file with several names counts once for each name.
 .SS uapi16_manifest_report_entries_omitted()
-Stores in
-.I ret_entries_omitted
-how many files
-.B UAPI16_ADD_GRACEFUL
-left out, a directory with everything below it as one: those a manifest
-can't hold as they are, with a name or the name of an extended attribute it
-can't hold, or automount points of which the open file is to be read, those
-the walk may not open, list or read, and those whose extended attributes,
-inode flags or DOS attributes it may not read where the manifest records
-them.
+.BR uapi16_manifest_report_entries_omitted ()
+stores in
+.I *ret_entries_omitted
+the number of files that the walk of
+.BR uapi16_manifest_writer_add_tree (3)
+left out because of
+.BR UAPI16_ADD_GRACEFUL ,
+see
+.IR uapi16_add_flag_t .
+An omitted directory counts once, whatever it contains.
 .SS uapi16_manifest_report_fields_omitted()
-Stores in
-.I ret_fields_omitted
-how many fields were left out of the file objects, which have a value that
-can't be read or that a manifest can't hold: the names of owners that the
-user database does not have, the user and group IDs 65535 and 4294967295,
-modification times before 1970 or after 2554, the hash of the data of a
-regular file that a walk with
+.BR uapi16_manifest_report_fields_omitted ()
+stores in
+.I *ret_fields_omitted
+the number of fields that the walk of
+.BR uapi16_manifest_writer_add_tree (3)
+left out of the file objects because it cannot read their value or a
+manifest cannot hold it:
+.IP \[bu] 3
+the names of owners that the user database does not have
+.IP \[bu] 3
+the user and group IDs 65535 and 4294967295
+.IP \[bu] 3
+modification times before 1970 or after 2554
+.IP \[bu] 3
+the hash of the data of a regular file that a walk with
 .B UAPI16_ADD_GRACEFUL
-may not read, and a UUID or a volume serial number of a file system that
-the kernel doesn't tell, see
-.BR UAPI16_FEATURE_FS_UUID .
-One that the file system doesn't have is not counted, and neither is a
+may not read
+.IP \[bu] 3
+a file system UUID or volume serial number that the kernel does not report,
+see
+.B UAPI16_ADD_ONLY_AVAILABLE_FEATURES
+.P
+A field that the file system does not have is not counted, and neither is a
 field of a feature that
 .B UAPI16_ADD_ONLY_AVAILABLE_FEATURES
 dropped.
 .SS uapi16_manifest_report_feature_dropped()
-Whether the feature
-.I feature
-was asked for and
+.BR uapi16_manifest_report_feature_dropped ()
+returns whether
 .B UAPI16_ADD_ONLY_AVAILABLE_FEATURES
-dropped it from the manifest, as a file system of the walk can't provide
-it.
-The manifest does not declare it then, and no file object has its fields.
-false without the flag, for a feature this library doesn't have, for
-.B UAPI16_FEATURE_NONE
-and for NULL.
+dropped the feature
+.I feature
+from the manifest, because a file system of the walk cannot provide it.
+The manifest does not declare a dropped feature, and no file object has its
+fields.
 .SS uapi16_manifest_report_free()
-Frees a report.
-NULL is fine.
-Returns NULL.
+.BR uapi16_manifest_report_free ()
+frees
+.IR report .
+.I report
+may be NULL.
 .SS uapi16_manifest_report_freep()
 .BR uapi16_manifest_report_freep ()
 frees
@@ -127,9 +144,33 @@ See
 for
 .BR UAPI16_NO_FREEP .
 .SH "RETURN VALUE"
+.BR uapi16_manifest_report_feature_dropped ()
+returns true if the feature was dropped, and false otherwise, including
+when
+.I report
+is NULL, or
+.I feature
+is
+.B UAPI16_FEATURE_NONE
+or a feature that this version of the library does not define.
+.P
+.BR uapi16_manifest_report_free ()
+returns NULL.
+.P
 .BR uapi16_manifest_report_freep ()
 returns no value.
+.P
+The other functions return 0 on success, or a negative errno value on
+failure.
+.SH ERRORS
+.TP
+.B EINVAL
+.I report
+is NULL, or one of the
+.I ret_
+arguments is NULL.
 .SH "SEE ALSO"
+.BR fork (2),
 .BR libuapi16 (3),
 .BR uapi16_feature_name (3),
 .BR uapi16_manifest_writer (3)

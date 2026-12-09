@@ -122,8 +122,7 @@ pub(super) enum uapi16_order_t {
     UAPI16_ORDER_CODEPOINT = 1,
 }
 
-/// A flag of uapi16_manifest_writer_add_tree(). A set of them is a
-/// uapi16_add_flags_t.
+/// uapi16_manifest_writer_add_tree() takes a set of these flags.
 #[derive(Clone, Copy, Debug)]
 #[repr(u64)]
 pub(super) enum uapi16_add_flag_t {
@@ -131,70 +130,74 @@ pub(super) enum uapi16_add_flag_t {
     // Only C names it: a set without a flag is 0 here.
     #[allow(dead_code)]
     UAPI16_ADD_NONE = 0,
-    /// Walk into mount points instead of writing them as empty
-    /// directories.
+    /// Walk into mount points instead of recording them as empty directories.
     UAPI16_ADD_CROSS_MOUNTS = 1 << 0,
-    /// Leave out what the walk can't list as it is, a directory with
-    /// everything below it, and count it in
-    /// uapi16_manifest_report_entries_omitted(), instead of failing: a file
-    /// whose name a manifest can't hold, a file with an extended attribute
-    /// whose name a manifest can't hold, where the manifest records extended
-    /// attributes, since a manifest lists all of them or none, an automount
-    /// point, which the walk never opens, where the manifest records what is
-    /// read from the open file, its inode flags or its DOS attributes, a
-    /// file the walk may not open or
-    /// take the status of, which fails with EACCES or EPERM, a directory it
-    /// may not list, such as lost+found of ext4 for anybody but root, as a
-    /// directory is never listed without what is in it, and a file whose
-    /// extended attributes, inode flags or DOS attributes it may not read
-    /// where the manifest records them. Its object without them would say
-    /// that it has none, or that its flags are cleared. The extended
-    /// attributes of a regular file whose data is hashed are read through
-    /// the file opened for that, so one the walk may not open is left out
-    /// where the manifest records them. A regular file whose data the walk
-    /// may not read is listed without its hash, which the specification
-    /// gives no meaning, and that counts in
-    /// uapi16_manifest_report_fields_omitted() where the manifest records
-    /// hashes. Any other error fails the walk still, such as EIO or a file
-    /// that was removed while the walk read its directory. So does one at
-    /// the root of the walk, which is never left out.
+    /// Leave out the files that the walk cannot record, and count them in
+    /// uapi16_manifest_report_entries_omitted(), instead of failing. A
+    /// directory is left out with everything below it, since a manifest never
+    /// lists a directory without its entries. The walk leaves out:
+    ///
+    /// - a file whose name a manifest cannot hold
+    /// - a file with an extended attribute whose name a manifest cannot hold,
+    ///   if the manifest records extended attributes, since a manifest lists
+    ///   all of them or none
+    /// - an automount point, if the manifest records inode flags or DOS
+    ///   attributes, since the walk would have to open it to read them
+    /// - a file that the walk may not open or stat, which fails with EACCES or
+    ///   EPERM
+    /// - a directory that the walk may not list, such as lost+found of ext4 for
+    ///   anybody but root
+    /// - a file whose extended attributes, inode flags or DOS attributes the
+    ///   walk may not read, if the manifest records them, since its file object
+    ///   would state that it has none, or that its flags are cleared
+    ///
+    /// A regular file whose data the walk may not read is listed without its
+    /// hash, which the specification allows, and counted in
+    /// uapi16_manifest_report_fields_omitted() if the manifest records hashes.
+    /// If the manifest also records extended attributes, which the walk reads
+    /// through the same open file, the file is left out instead.
+    ///
+    /// Any other error still fails the walk, such as EIO, or a file that was
+    /// removed while the walk read its directory. So does an error at the root
+    /// of the walk, which is never left out.
     UAPI16_ADD_GRACEFUL = 1 << 1,
-    /// Record only the features the file systems of the walk provide.
-    /// Without the flag a feature that was asked for and that a file system
-    /// can't provide fails the walk with UAPI16_ERROR_FEATURE_UNAVAILABLE.
-    /// With it the feature is dropped from the whole manifest, since a
-    /// manifest records a feature for all of its files: it is not declared,
-    /// and no file object has its fields, not even those collected before it
-    /// was dropped, the root's among them. One file system that can't provide
-    /// it drops it, also below a mount point the walk crosses. A file system
-    /// can't provide the inode flags where it has none, which drops every
-    /// inode flag that was asked for, the DOS attributes where it has none,
-    /// which drops every one of hidden, system and archive that was asked
-    /// for, extended attributes where it has none, or where /proc is not
-    /// mounted to read them through, the label of the root where it can't
-    /// tell it, or where a manifest can't hold it, since the root is never
-    /// left out, and a UUID or a volume serial number of the root where the
-    /// kernel doesn't tell it, the UUID of btrfs and of any file system before
-    /// Linux 6.9 and the volume serial number of exFAT, which drops
-    /// UAPI16_FEATURE_FS_UUID or UAPI16_FEATURE_FAT_SERIAL instead of counting
-    /// it in uapi16_manifest_report_fields_omitted(). So a feature is dropped
-    /// only where what it records is unknown. One that a file system has none
-    /// of says so: the root of a file system without a UUID or a volume serial
-    /// number, such as FAT or ext4, has none in the manifest, which declares
-    /// its feature all the same, as without the flag. A caller can pass the
-    /// flag always, and take a feature it asked for among those dropped for an
-    /// error.
-    /// uapi16_manifest_report_feature_dropped() says what was dropped.
-    /// Nothing else that was asked for is dropped: not what a manifest can't
-    /// hold of one file, an extended attribute whose name it can't hold or
-    /// what is read from the open file of an automount point, which fails the
-    /// walk as before, and which UAPI16_ADD_GRACEFUL leaves out with the
-    /// file. An automount point at the root fails the walk for that, and the
-    /// UUID and the volume serial number of one count in
-    /// uapi16_manifest_report_fields_omitted() as before. The flag is about
-    /// what a file system provides and UAPI16_ADD_GRACEFUL about what the walk
-    /// may read and what a manifest can hold of one file, and the two are
-    /// independent of each other.
+    /// Record only the features that the file systems of the walk provide.
+    /// Without this flag, the walk fails with EOPNOTSUPP if the options
+    /// record a feature that a file system cannot provide. With it, the walk
+    /// drops the feature from the whole manifest, since a manifest records a
+    /// feature for all of its files: the manifest does not declare it, and no
+    /// file object has its fields. A single file system that cannot provide a
+    /// feature drops it, including one below a mount point that the walk
+    /// crosses. uapi16_manifest_report_feature_dropped() returns whether a
+    /// feature was dropped.
+    ///
+    /// A file system cannot provide:
+    ///
+    /// - the inode flags if it has none, which drops every inode flag that the
+    ///   options record
+    /// - the DOS attributes if it has none, which drops every one of hidden,
+    ///   system and archive that the options record
+    /// - extended attributes if it has none, or if no /proc is mounted to read
+    ///   them through
+    /// - the label of the root if it cannot report it, or if a manifest cannot
+    ///   hold it, since the root is never left out
+    /// - the UUID or the volume serial number of the root if the kernel does
+    ///   not report it: the UUID of btrfs and of any file system before Linux
+    ///   6.9, and the volume serial number of exFAT. The walk then drops
+    ///   UAPI16_FEATURE_FS_UUID or UAPI16_FEATURE_FAT_SERIAL, instead of
+    ///   counting the field in uapi16_manifest_report_fields_omitted().
+    ///
+    /// So the walk drops a feature only if what it records is unknown. A file
+    /// system that has no such value does not drop the feature: on FAT, which
+    /// has no UUID, or on ext4, which has no volume serial number, the root
+    /// has no such field, and the manifest still declares the feature. A
+    /// caller can always pass this flag, and treat a feature that it asked
+    /// for and that was dropped as an error.
+    ///
+    /// Nothing else is dropped. What a manifest cannot hold of one file, such
+    /// as an extended attribute whose name it cannot hold, or what is read
+    /// from the open file of an automount point, still fails the walk, and
+    /// UAPI16_ADD_GRACEFUL leaves out that file.
     UAPI16_ADD_ONLY_AVAILABLE_FEATURES = 1 << 2,
 }
 
@@ -674,7 +677,8 @@ const _: () = {
     assert!(uapi16_gpt_flag_t::UAPI16_GPT_FLAG_NO_AUTO as u64 == GptPartition::FLAG_NO_AUTO);
 };
 
-/// A set of uapi16_add_flag_t: their bitwise OR.
+/// uapi16_add_flags_t holds a set of uapi16_add_flag_t flags, combined with
+/// bitwise OR.
 pub(super) type uapi16_add_flags_t = u64;
 
 /// uapi16_reader_set_verify_flags() takes a set of these flags.
