@@ -1,0 +1,102 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_SHA256_CONTEXT 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_sha256_context, uapi16_sha256_context_new, uapi16_sha256_context_update, uapi16_sha256_context_finish, uapi16_sha256_context_free, uapi16_sha256_context_freep, uapi16_sha256_digest_t \- compute SHA-256 hashes
+.SH LIBRARY
+C library for UAPI.16 file manifests
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef struct uapi16_sha256_context uapi16_sha256_context;"
+.P
+.B "typedef union {"
+.BI "        uint8_t " bytes [UAPI16_SHA256_SIZE];
+.BI "        uint64_t " qwords [UAPI16_SHA256_QWORDS];
+.B "} uapi16_sha256_digest_t;"
+.P
+.B "#define UAPI16_SHA256_SIZE 32"
+.B "#define UAPI16_SHA256_QWORDS 4"
+.P
+.BI "int uapi16_sha256_context_new(uapi16_sha256_context **" ret_sha256 );
+.P
+.BI "int uapi16_sha256_context_update(uapi16_sha256_context *" sha256 ,
+.BI "                                 const void *" data ", size_t " size );
+.P
+.BI "int uapi16_sha256_context_finish(uapi16_sha256_context *" sha256 ,
+.BI "                                 uapi16_sha256_digest_t *" ret_digest );
+.P
+.B "uapi16_sha256_context *uapi16_sha256_context_free("
+.BI "        uapi16_sha256_context *" sha256 );
+.P
+.BI "void uapi16_sha256_context_freep(uapi16_sha256_context **" sha256 );
+.fi
+.SH DESCRIPTION
+Computes the SHA\-256 hash of data that comes in pieces, such as the data
+of a file while it is copied into an image.
+Made by
+.BR uapi16_sha256_context_new (),
+and freed by
+.BR uapi16_sha256_context_free ().
+.P
+It is for the hashes a manifest records, of the data of files, and for what
+a caller checks against them.
+It is no digest to sign or to verify a signature with: a signer signs the
+signed part itself, see
+.BR uapi16_reader_set_signed_part_fn (3).
+.SS uapi16_sha256_context_new()
+Makes a computation that has taken no data yet, and stores it in
+.IR ret_sha256 .
+It is freed with
+.BR uapi16_sha256_context_free ().
+.SS uapi16_sha256_context_update()
+Takes the
+.I size
+bytes at
+.I data
+as more of the data.
+.SS uapi16_sha256_context_finish()
+Ends the computation and stores the hash of all the data in
+.IR ret_digest .
+A later finish stores the same hash, and a later update fails with
+.BR \-ESTALE .
+.SS uapi16_sha256_context_free()
+Frees a computation.
+NULL is fine.
+Returns NULL.
+.SS uapi16_sha256_context_freep()
+.BR uapi16_sha256_context_freep ()
+frees
+.I *sha256
+with
+.BR uapi16_sha256_context_free ()
+unless it is NULL, and sets it to NULL, for variables declared with
+.IR __attribute__((cleanup(uapi16_sha256_context_freep))) .
+See
+.BR libuapi16 (3)
+for
+.BR UAPI16_NO_FREEP .
+.SS uapi16_sha256_digest_t
+A SHA\-256 hash.
+.SS Constants
+.TP
+.B UAPI16_SHA256_SIZE
+The size of a SHA\-256 hash in bytes: the length of
+.IR uapi16_sha256_digest_t 's
+bytes.
+.TP
+.B UAPI16_SHA256_QWORDS
+The number of 64-bit words of a SHA\-256 hash: the length of
+.IR uapi16_sha256_digest_t 's
+qwords.
+.SH "RETURN VALUE"
+.BR uapi16_sha256_context_freep ()
+returns no value.
+.SH "SEE ALSO"
+.BR libuapi16 (3),
+.BR uapi16_reader (3)

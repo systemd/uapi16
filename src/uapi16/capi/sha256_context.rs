@@ -4,6 +4,8 @@
 
 use super::*;
 
+/// Summary: compute SHA-256 hashes
+///
 /// Computes the SHA-256 hash of data that comes in pieces, such as the data
 /// of a file while it is copied into an image. Made by
 /// uapi16_sha256_context_new(), and freed by uapi16_sha256_context_free().

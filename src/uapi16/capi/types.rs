@@ -870,6 +870,8 @@ pub(super) type uapi16_verify_fn_t = Option<
     ) -> c_int,
 >;
 
+/// Summary: callbacks that receive the signed part and verify signature objects
+///
 /// The callbacks of a verifier, see uapi16_reader_set_verifier(),
 /// uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier().
 /// They get the `userdata` of the call that set the verifier, which the
@@ -1846,6 +1848,8 @@ impl InodeType {
     }
 }
 
+/// Summary: compare names in the order of a manifest
+///
 /// Compares two names the way a manifest in code point order lists its file
 /// objects: component by component, each by its bytes, so that the name of
 /// a directory comes right before the names below it. Returns one of
@@ -1872,6 +1876,8 @@ pub(super) unsafe extern "C" fn uapi16_name_compare(name: *const c_char, other: 
     uapi16_name_order_t::from(NamePair::new(&name, &other).ordering()) as c_int
 }
 
+/// Summary: features of a manifest
+///
 /// The name the specification has for the feature `feature`, such as
 /// "user-xattr" for UAPI16_FEATURE_USER_XATTR. NULL for a number that is not
 /// one feature of this library. The string is a constant of the library.

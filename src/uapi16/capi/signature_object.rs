@@ -3,6 +3,8 @@
 
 use super::*;
 
+/// Summary: signature objects of a manifest
+///
 /// A signature object: a signature over the manifest up to the first
 /// signature object. Made by uapi16_signature_object_new() and by
 /// uapi16_reader_next_signature(), and freed by

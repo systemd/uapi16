@@ -15,6 +15,8 @@
 #include <stdint.h>
 
 /*
+ * Summary: C library for UAPI.16 file manifests
+ *
  * The C API of uapi16: building UAPI.16 file manifests of trees of files,
  * and reading and writing them record by record.
  * https://uapi-group.org/specifications/specs/file_manifest/
@@ -1571,6 +1573,8 @@ typedef uint64_t uapi16_verify_flag_t;
 #endif // __cplusplus
 
 /**
+ * Summary: contents objects: where the data of a file is stored
+ *
  * A contents object: one place the data of a file object can be taken
  * from, and how the data is stored there. Made by
  * uapi16_contents_object_new(), and freed by uapi16_contents_object_free().
@@ -1598,6 +1602,8 @@ typedef uint64_t uapi16_verify_flag_t;
 typedef struct uapi16_contents_object uapi16_contents_object;
 
 /**
+ * Summary: errors of the C library
+ *
  * Why a call failed. A call that fails stores one where its `reterr_error`
  * points to, unless `reterr_error` is NULL, and uapi16_error_free() frees it.
  * `reterr_error` has to point to NULL: a call that finds anything else there,
@@ -1607,6 +1613,8 @@ typedef struct uapi16_contents_object uapi16_contents_object;
 typedef struct uapi16_error uapi16_error;
 
 /**
+ * Summary: file objects of a manifest
+ *
  * A file object: what a manifest says about one file, or about the root
  * directory of the tree it describes. Made by uapi16_file_object_new() and
  * by uapi16_reader_next(), handed out by uapi16_reader_root(), and freed by
@@ -1638,6 +1646,8 @@ typedef struct uapi16_error uapi16_error;
 typedef struct uapi16_file_object uapi16_file_object;
 
 /**
+ * Summary: options of a manifest writer
+ *
  * How a manifest writer writes a manifest: the features it records and
  * whether a new file is synced. Made by uapi16_manifest_options_new(),
  * which gives the default features and does not sync, and freed by
@@ -1646,6 +1656,8 @@ typedef struct uapi16_file_object uapi16_file_object;
 typedef struct uapi16_manifest_options uapi16_manifest_options;
 
 /**
+ * Summary: counts of what a manifest writer wrote
+ *
  * What a manifest lists, counted per file object: a file with three names
  * counts three times. Made by uapi16_manifest_writer_finish_signed_part() and
  * uapi16_manifest_writer_finish(), and freed by
@@ -1654,6 +1666,8 @@ typedef struct uapi16_manifest_options uapi16_manifest_options;
 typedef struct uapi16_manifest_report uapi16_manifest_report;
 
 /**
+ * Summary: write the manifest of a tree of files
+ *
  * Takes the files a manifest lists, and writes the manifest once it has
  * them all. Made by uapi16_manifest_writer_create_at() and
  * uapi16_manifest_writer_open(), and freed by
@@ -1687,6 +1701,8 @@ typedef struct uapi16_manifest_report uapi16_manifest_report;
 typedef struct uapi16_manifest_writer uapi16_manifest_writer;
 
 /**
+ * Summary: read a manifest record by record
+ *
  * Reads a manifest record by record, and checks it. Made by
  * uapi16_reader_open(), uapi16_reader_open_memory() and
  * uapi16_reader_new(), and freed by uapi16_reader_free().
@@ -1743,6 +1759,8 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
 typedef struct uapi16_reader uapi16_reader;
 
 /**
+ * Summary: compute SHA-256 hashes
+ *
  * Computes the SHA-256 hash of data that comes in pieces, such as the data
  * of a file while it is copied into an image. Made by
  * uapi16_sha256_context_new(), and freed by uapi16_sha256_context_free().
@@ -1755,6 +1773,8 @@ typedef struct uapi16_reader uapi16_reader;
 typedef struct uapi16_sha256_context uapi16_sha256_context;
 
 /**
+ * Summary: signature objects of a manifest
+ *
  * A signature object: a signature over the manifest up to the first
  * signature object. Made by uapi16_signature_object_new() and by
  * uapi16_reader_next_signature(), and freed by
@@ -1780,6 +1800,8 @@ typedef struct uapi16_sha256_context uapi16_sha256_context;
 typedef struct uapi16_signature_object uapi16_signature_object;
 
 /**
+ * Summary: write a manifest record by record
+ *
  * Writes a manifest record by record, for a caller that has its file
  * objects in the order of the manifest already: every directory before
  * what is in it, and the names of a directory in the order of their bytes.
@@ -1832,6 +1854,8 @@ typedef int (*uapi16_verify_fn_t)(const uapi16_signature_object *signature,
                                   uapi16_verdict_t *ret_verdict);
 
 /**
+ * Summary: callbacks that receive the signed part and verify signature objects
+ *
  * The callbacks of a verifier, see uapi16_reader_set_verifier(),
  * uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier().
  * They get the `userdata` of the call that set the verifier, which the
@@ -3628,6 +3652,12 @@ int uapi16_file_object_inode_token(const uapi16_file_object *object,
                                    uapi16_inode_token_t *ret_inode_token);
 
 /**
+ * Summary: extended attributes of a file object
+ *
+ * Page: These functions get and set the extended attributes of a
+ * uapi16_file_object(3). A manifest holds only those of the user
+ * namespace.
+ *
  * Sets the extended attributes of the user namespace that the object lists
  * to the `n_xattrs` at `xattrs`, in place of those it listed. NULL takes
  * them away, whatever `n_xattrs` is: the object says nothing about them
@@ -3676,6 +3706,11 @@ int uapi16_file_object_user_xattr(const uapi16_file_object *object,
                                   uapi16_xattr_t *ret_user_xattr);
 
 /**
+ * Summary: extension fields of a file object
+ *
+ * Page: These functions get and set the extension fields of a
+ * uapi16_file_object(3), the fields that a vendor adds to it.
+ *
  * Puts the `n_extensions` extension fields at `extensions` in place of
  * those of the object. NULL or a count of 0 leaves it none. Each field is
  * checked as uapi16_file_object_add_extension() checks its arguments, and
@@ -3753,6 +3788,11 @@ int uapi16_file_object_extension_value(const uapi16_file_object *object,
                                        const char **ret_value);
 
 /**
+ * Summary: read-only state, inode flags and DOS attributes of a file object
+ *
+ * Page: These functions get and set the read-only state, the inode flags
+ * and the DOS attributes of a uapi16_file_object(3).
+ *
  * Sets whether the file is read-only: UAPI16_READ_ONLY_YES or
  * UAPI16_READ_ONLY_NO. UAPI16_READ_ONLY_UNSTATED takes the field away. Any
  * other number fails with -EINVAL, and not with -EOPNOTSUPP: readOnly is
@@ -3871,6 +3911,12 @@ int uapi16_file_object_symlink_target(const uapi16_file_object *object,
                                       size_t *ret_size);
 
 /**
+ * Summary: list the sources of the data of a file object
+ *
+ * Page: These functions list the sources of the data of a
+ * uapi16_file_object(3): where a consumer can get the data of the file,
+ * and how to check it.
+ *
  * Hands out the sources of `object` in the order of the manifest: stores
  * in `ret_source` the first source at `*cursor` or after it whose kind is
  * in `accept`, with `refused` judged by the rest of `accept`, and moves
@@ -3936,6 +3982,12 @@ int uapi16_accept_from_encoding(const char *name,
 const char *uapi16_refused_name(uapi16_refused_t refused);
 
 /**
+ * Summary: contents objects of a file object
+ *
+ * Page: These functions get and set the contents objects of a
+ * uapi16_file_object(3), which describe where the data of the file is
+ * stored, see uapi16_contents_object(3).
+ *
  * Sets the contents objects of `object` to the `n_contents` at `contents`,
  * in their order, in place of those it has, and takes them: the file
  * object frees them, and each pointer at `contents` is NULL after the
@@ -4002,6 +4054,12 @@ int uapi16_file_object_contents_object(const uapi16_file_object *object,
                                        const uapi16_contents_object **ret_contents);
 
 /**
+ * Summary: label, UUID and FAT serial number of the file system of the root
+ *
+ * Page: These functions get and set the label, the UUID and the volume
+ * serial number of the file system of the root, the
+ * uapi16_file_object(3) with the empty name.
+ *
  * Sets the label of the file system. NULL takes it away. Only the root has
  * one.
  */
@@ -4058,6 +4116,12 @@ int uapi16_fat_serial_from_uuid(const uapi16_uuid_t *uuid,
                                 uint32_t *ret_fat_serial);
 
 /**
+ * Summary: GPT partition fields of a file object
+ *
+ * Page: These functions get and set the fields of a uapi16_file_object(3)
+ * that describe a GPT partition: its label, UUID, type UUID and attribute
+ * flags, and the disk UUID of the partition table.
+ *
  * Sets gptLabel, the label of the partition, to `label`. NULL takes it
  * away. The empty string is a label, which a writer writes as
  * "gptLabel":"", and not the same as none: a consumer that writes a
@@ -4170,6 +4234,12 @@ int uapi16_file_object_gpt_disk_uuid(const uapi16_file_object *object,
                                      uapi16_uuid_t *ret_gpt_disk_uuid);
 
 /**
+ * Summary: features and order of the root of a manifest
+ *
+ * Page: These functions get and set the features that a manifest records
+ * and the order of its file objects. The root of the manifest, the
+ * uapi16_file_object(3) with the empty name, holds them.
+ *
  * Sets features, what the manifest records, to the `n_features` at
  * `features`, and no others. NULL or a count of 0 is none: the manifest
  * records no features then. It fails for a number that is no feature as
@@ -4336,6 +4406,12 @@ int uapi16_file_object_validity(const uapi16_file_object *object,
                                 uapi16_validity_t *ret_validity);
 
 /**
+ * Summary: validity of a file object
+ *
+ * Page: These functions get, set and check the validity of a
+ * uapi16_file_object(3): the window of time in which the file may be used,
+ * and whether it is revoked.
+ *
  * Checks that the object may be used at the time `now_usec`, in
  * microseconds since 1970: that it is not revoked, that the time is inside
  * its validity window, and that it is inside the windows of the
@@ -4675,6 +4751,8 @@ int uapi16_sha256_context_finish(uapi16_sha256_context *sha256,
 uapi16_sha256_context *uapi16_sha256_context_free(uapi16_sha256_context *sha256);
 
 /**
+ * Summary: compare names in the order of a manifest
+ *
  * Compares two names the way a manifest in code point order lists its file
  * objects: component by component, each by its bytes, so that the name of
  * a directory comes right before the names below it. Returns one of
@@ -4688,6 +4766,8 @@ uapi16_sha256_context *uapi16_sha256_context_free(uapi16_sha256_context *sha256)
 UAPI16_NODISCARD int uapi16_name_compare(const char *name, const char *other);
 
 /**
+ * Summary: features of a manifest
+ *
  * The name the specification has for the feature `feature`, such as
  * "user-xattr" for UAPI16_FEATURE_USER_XATTR. NULL for a number that is not
  * one feature of this library. The string is a constant of the library.

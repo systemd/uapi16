@@ -1,0 +1,70 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_NAME_COMPARE 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_name_compare, uapi16_name_order_t \- compare names in the order of a manifest
+.SH LIBRARY
+C library for UAPI.16 file manifests
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "enum uapi16_name_order_t {"
+.B "        UAPI16_NAME_BEFORE = -1,"
+.B "        UAPI16_NAME_SAME = 0,"
+.B "        UAPI16_NAME_AFTER = 1,"
+.B };
+.B "typedef int64_t uapi16_name_order_t;  /* enum in C23 and C++ */"
+.P
+.BI "int uapi16_name_compare(const char *" name ", const char *" other );
+.fi
+.SH DESCRIPTION
+Compares two names the way a manifest in code point order lists its file
+objects: component by component, each by its bytes, so that the name of a
+directory comes right before the names below it.
+Returns one of
+.I uapi16_name_order_t
+as an int:
+.B UAPI16_NAME_BEFORE
+where
+.I name
+comes before
+.IR other ,
+.B UAPI16_NAME_SAME
+where they are the same, and
+.B UAPI16_NAME_AFTER
+where
+.I name
+comes after
+.IR other .
+A comparison function of
+.BR qsort ()
+returns that as it is.
+This is not the order of
+.BR strcmp ():
+"a/x" comes before "a-b".
+NULL is the empty name, which comes first.
+Strings that are not UTF\-8 are no names, and they compare after the
+replacement.
+.SS uapi16_name_order_t
+Where one name comes to another in the code point order, as
+.BR uapi16_name_compare ()
+returns it.
+This is the one signed enum: its numbers are those a comparison function of
+.BR qsort ()
+returns.
+.TP
+.B UAPI16_NAME_BEFORE
+The first name comes before the second.
+.TP
+.B UAPI16_NAME_SAME
+The two names are the same.
+.TP
+.B UAPI16_NAME_AFTER
+The first name comes after the second.
+.SH "SEE ALSO"
+.BR libuapi16 (3)

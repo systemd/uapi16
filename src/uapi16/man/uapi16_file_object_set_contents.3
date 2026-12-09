@@ -1,0 +1,139 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_FILE_OBJECT_SET_CONTENTS 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_file_object_set_contents, uapi16_file_object_add_contents_object, uapi16_file_object_contents, uapi16_file_object_contents_object \- contents objects of a file object
+.SH LIBRARY
+C library for UAPI.16 file manifests
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "#define UAPI16_CONTENTS_MAX 256"
+.P
+.BI "int uapi16_file_object_set_contents(uapi16_file_object *" object ,
+.BI "                                    uapi16_contents_object **" contents ,
+.BI "                                    size_t " n_contents );
+.P
+.BI "int uapi16_file_object_add_contents_object(uapi16_file_object *" object ,
+.BI "        uapi16_contents_object **" contents );
+.P
+.BI "int uapi16_file_object_contents(const uapi16_file_object *" object ,
+.BI "                                size_t *" ret_count );
+.P
+.B "int uapi16_file_object_contents_object("
+.BI "        const uapi16_file_object *" object ", size_t " index ,
+.BI "        const uapi16_contents_object **" ret_contents );
+.fi
+.SH DESCRIPTION
+These functions get and set the contents objects of a
+.BR uapi16_file_object (3),
+which describe where the data of the file is stored, see
+.BR uapi16_contents_object (3).
+.SS uapi16_file_object_set_contents()
+Sets the contents objects of
+.I object
+to the
+.I n_contents
+at
+.IR contents ,
+in their order, in place of those it has, and takes them: the file object
+frees them, and each pointer at
+.I contents
+is NULL after the call, as the
+.BR set_contents ()
+of the Rust API moves what it is given.
+NULL takes all contents objects away, whatever
+.I n_contents
+is, and so does an
+.I n_contents
+of 0: a regular file then has its data in the file of its own name next to
+the manifest again, as the specification implies.
+NULL in place of a contents object and a contents object that comes twice
+fail with
+.BR \-EINVAL ,
+and a contents object of another process with
+.BR \-ECHILD .
+Where the call fails, nothing changes, and the caller keeps every contents
+object.
+What a reader filled in from the contents objects the object had goes with
+them, and what follows from the new ones is filled in as
+.BR uapi16_file_object_add_contents_object ()
+fills it in.
+A writer takes
+.B UAPI16_CONTENTS_MAX
+of them at most.
+.SS uapi16_file_object_add_contents_object()
+Adds the contents object
+.I *contents
+after the contents objects of
+.IR object ,
+as one more place the data of the file can be taken from, and takes it: the
+file object frees it, and
+.I *contents
+is NULL after the call, as the
+.BR add_contents_object ()
+of the Rust API moves what it is given.
+Where the call fails, nothing changes, and the caller keeps the contents
+object.
+What follows from the contents objects is filled in as a reader fills it
+in, such as the size of the data where a contents object gives the size of
+all of it.
+A writer takes
+.B UAPI16_CONTENTS_MAX
+of them at most.
+.SS uapi16_file_object_contents()
+Stores in
+.I ret_count
+how many contents objects the object has.
+A regular file without any has its data in the file of its own name next to
+the manifest.
+.SS uapi16_file_object_contents_object()
+Stores in
+.I ret_contents
+contents object number
+.I index
+of
+.IR object ,
+counting from 0 in their order.
+It belongs to
+.IR object ,
+which lends it, as it lends its strings: the caller reads it with the
+getters of a contents object, and does not change it, free it or hand it to
+a call that takes a contents object.
+It lives until
+.I object
+is freed, or until a call changes the contents objects of
+.IR object :
+.BR uapi16_file_object_set_contents ()
+and
+.BR uapi16_file_object_add_contents_object (),
+which may move them,
+.BR uapi16_file_object_set_symlink_target (3),
+.BR uapi16_file_object_set_type (3),
+which can fill in what follows from them, and
+.BR uapi16_file_object_retain_features (3)
+where it takes the target of a symbolic link away.
+A reader that fills
+.I object
+again ends it as well.
+An
+.I index
+that is not below the count of
+.BR uapi16_file_object_contents ()
+fails with
+.BR \-EINVAL .
+.SS Constants
+.TP
+.B UAPI16_CONTENTS_MAX
+The most contents objects a writer takes for a file object, see
+.BR uapi16_file_object_add_contents_object ().
+.SH "SEE ALSO"
+.BR libuapi16 (3),
+.BR uapi16_contents_object (3),
+.BR uapi16_file_object (3),
+.BR uapi16_file_object_set_features (3)

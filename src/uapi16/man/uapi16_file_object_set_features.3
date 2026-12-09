@@ -1,0 +1,199 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_FILE_OBJECT_SET_FEATURES 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_file_object_set_features, uapi16_file_object_add_feature, uapi16_file_object_remove_feature, uapi16_file_object_has_feature, uapi16_file_object_set_order, uapi16_file_object_order, uapi16_file_object_has_stated_feature, uapi16_file_object_retain_features, uapi16_order_t \- features and order of the root of a manifest
+.SH LIBRARY
+C library for UAPI.16 file manifests
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "enum uapi16_order_t {"
+.B "        UAPI16_ORDER_NONE = 0,"
+.B "        UAPI16_ORDER_CODEPOINT = 1,"
+.B };
+.B "typedef uint64_t uapi16_order_t;  /* enum in C23 and C++ */"
+.P
+.BI "int uapi16_file_object_set_features(uapi16_file_object *" object ,
+.BI "                                    const uapi16_feature_t *" features ,
+.BI "                                    size_t " n_features );
+.P
+.BI "int uapi16_file_object_add_feature(uapi16_file_object *" object ,
+.BI "                                   uapi16_feature_t " feature );
+.P
+.BI "int uapi16_file_object_remove_feature(uapi16_file_object *" object ,
+.BI "                                      uapi16_feature_t " feature );
+.P
+.BI "bool uapi16_file_object_has_feature(const uapi16_file_object *" object ,
+.BI "                                    uapi16_feature_t " feature );
+.P
+.BI "int uapi16_file_object_set_order(uapi16_file_object *" object ,
+.BI "                                 uapi16_order_t " order );
+.P
+.BI "int uapi16_file_object_order(const uapi16_file_object *" object ,
+.BI "                             uapi16_order_t *" ret_order );
+.P
+.B "bool uapi16_file_object_has_stated_feature("
+.BI "        const uapi16_file_object *" object ", uapi16_feature_t " feature );
+.P
+.BI "int uapi16_file_object_retain_features(uapi16_file_object *" object ,
+.BI "        const uapi16_feature_t *" features ", size_t " n_features );
+.fi
+.SH DESCRIPTION
+These functions get and set the features that a manifest records and the
+order of its file objects.
+The root of the manifest, the
+.BR uapi16_file_object (3)
+with the empty name, holds them.
+.SS uapi16_file_object_set_features()
+Sets features, what the manifest records, to the
+.I n_features
+at
+.IR features ,
+and no others.
+NULL or a count of 0 is none: the manifest records no features then.
+It fails for a number that is no feature as
+.BR uapi16_manifest_options_set_features (3)
+does, for the same entry, and changes nothing then.
+Only the root has features: the setters take them on any object, and a
+writer refuses any object other than the root that has them.
+A new root records the default features, as a root that lists none does.
+So the default features take the list away from the root, and no features
+take it away from any other object.
+A writer of records writes what they are, and a manifest writer takes a
+root with the features of its options or the default ones, see
+.BR uapi16_manifest_writer_add_object (3).
+.SS uapi16_file_object_add_feature()
+Adds the feature
+.I feature
+to features, what the manifest records: to the default ones of a root that
+lists none, and to none for any other object.
+It fails for a number that is no feature as
+.BR uapi16_manifest_options_add_feature (3)
+does.
+Only the root has features: the setters take them on any object, and a
+writer refuses any object other than the root that has them.
+.SS uapi16_file_object_remove_feature()
+Takes the feature
+.I feature
+out of features, what the manifest records: out of the default ones of a
+root that lists none, as
+.BR uapi16_file_object_add_feature ()
+adds to them.
+A feature that this library doesn't have is not recorded anyway, and
+changes nothing.
+.B UAPI16_FEATURE_NONE
+and a number above
+.B INT_MAX
+fail with
+.BR \-EINVAL .
+Only the root has features: the setters take them on any object, and a
+writer refuses any object other than the root that has them.
+.SS uapi16_file_object_has_feature()
+Whether the manifest records the feature
+.IR feature :
+whether the root lists it, or where it lists none, whether it is one of the
+default features, see
+.BR uapi16_feature_is_default (3).
+Any other object records a feature only where
+.BR uapi16_file_object_set_features ()
+or
+.BR uapi16_file_object_add_feature ()
+gave it one.
+So a file object that
+.BR uapi16_reader_next (3)
+reads has none: ask the root of its reader, see
+.BR uapi16_reader_root (3).
+false for a feature this library doesn't have, for
+.B UAPI16_FEATURE_NONE
+and for NULL.
+It can't fail, so it answers for an object of the parent in the child of a
+.BR fork ()
+as well.
+.SS uapi16_file_object_set_order()
+Sets order, the order the manifest lists its file objects in, to
+.IR order .
+.B UAPI16_ORDER_CODEPOINT
+is the only one, and
+.B UAPI16_ORDER_NONE
+takes it away, for a manifest whose file objects come in the order of its
+writer.
+Any other number fails with
+.BR \-EOPNOTSUPP ,
+as an order of a later library.
+Only the root has one: the setter takes it on any object, and a writer
+refuses any object other than the root that has one.
+A new root declares the code point order, see
+.BR uapi16_file_object_new (3).
+.SS uapi16_file_object_order()
+Stores the order the manifest lists its file objects in in
+.IR ret_order .
+.B \-ENODATA
+where it declares none.
+.SS uapi16_file_object_has_stated_feature()
+Whether the object has the fields of the feature
+.IR feature .
+A manifest records every such feature, or the object is not one of its file
+objects.
+What a reader filled in does not count.
+false for a feature this library doesn't have, for
+.B UAPI16_FEATURE_NONE
+and for NULL.
+It can't fail, so it answers for an object of the parent in the child of a
+.BR fork ()
+as well.
+.SS uapi16_file_object_retain_features()
+Takes away the fields of every feature that is not among the
+.I n_features
+at
+.IR features .
+So a caller sets all it knows of a file and keeps what its manifest
+records.
+NULL or a count of 0 keeps none.
+The list can have a feature that this library doesn't have: the object has
+no fields of it, so keeping it changes nothing, as
+.BR uapi16_file_object_remove_feature ()
+takes one away.
+.B UAPI16_FEATURE_NONE
+and a number above
+.B INT_MAX
+fail with
+.BR \-EINVAL ,
+wherever they are in the list, and the call changes nothing then.
+The name, the type and what belongs to no feature stay.
+The target of a symbolic link goes without
+.BR UAPI16_FEATURE_SYMLINK .
+The contents objects of a regular file belong to no feature, and stay.
+An object whose data starts at an offset in a file reaches to the end of it
+once its size goes, and a hash that stays no longer fits.
+.SS uapi16_order_t
+The order a manifest lists its file objects in.
+.TP
+.B UAPI16_ORDER_NONE
+No order.
+.BR uapi16_file_object_set_order ()
+takes the order of the root away with it, and
+.BR uapi16_file_object_order ()
+fails with
+.B \-ENODATA
+for a root without one.
+With such a root
+.BR uapi16_writer_begin (3)
+writes a manifest that declares none.
+.TP
+.B UAPI16_ORDER_CODEPOINT
+The order of the code points of the names, component by component:
+codepoint in the specification.
+.SH "SEE ALSO"
+.BR libuapi16 (3),
+.BR uapi16_feature_name (3),
+.BR uapi16_file_object (3),
+.BR uapi16_manifest_options (3),
+.BR uapi16_manifest_writer (3),
+.BR uapi16_reader (3),
+.BR uapi16_writer (3)

@@ -4,6 +4,8 @@
 
 use super::*;
 
+/// Summary: write a manifest record by record
+///
 /// Writes a manifest record by record, for a caller that has its file
 /// objects in the order of the manifest already: every directory before
 /// what is in it, and the names of a directory in the order of their bytes.

@@ -1,0 +1,450 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_CONTENTS_OBJECT 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_contents_object, uapi16_contents_object_new, uapi16_contents_object_free, uapi16_contents_object_set_file, uapi16_contents_object_file, uapi16_contents_object_set_url, uapi16_contents_object_url, uapi16_contents_object_set_literal, uapi16_contents_object_literal, uapi16_contents_object_set_encoding, uapi16_contents_object_encoding, uapi16_contents_object_set_encoded_size, uapi16_contents_object_encoded_size, uapi16_contents_object_set_encoded_sha256, uapi16_contents_object_encoded_sha256, uapi16_contents_object_set_original_size, uapi16_contents_object_original_size, uapi16_contents_object_set_original_sha256, uapi16_contents_object_original_sha256, uapi16_contents_object_set_offset, uapi16_contents_object_offset, uapi16_contents_object_set_http_headers, uapi16_contents_object_add_http_header, uapi16_contents_object_http_headers, uapi16_contents_object_http_header, uapi16_contents_object_set_extensions, uapi16_contents_object_add_extension, uapi16_contents_object_extensions, uapi16_contents_object_extension, uapi16_contents_object_extension_value, uapi16_contents_object_freep, uapi16_http_header_t \- contents objects: where the data of a file is stored
+.SH LIBRARY
+C library for UAPI.16 file manifests
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef struct uapi16_contents_object uapi16_contents_object;"
+.P
+.B "typedef struct {"
+.BI "        const char *" name ;
+.BI "        const char *" value ;
+.B "} uapi16_http_header_t;"
+.P
+.BI "int uapi16_contents_object_new(uapi16_contents_object **" ret_contents );
+.P
+.B "uapi16_contents_object *uapi16_contents_object_free("
+.BI "        uapi16_contents_object *" contents );
+.P
+.BI "int uapi16_contents_object_set_file(uapi16_contents_object *" contents ,
+.BI "                                    const char *" file ,
+.BI "                                    uapi16_error **" reterr_error );
+.P
+.B "int uapi16_contents_object_file("
+.BI "        const uapi16_contents_object *" contents ,
+.BI "        const char **" ret_file );
+.P
+.BI "int uapi16_contents_object_set_url(uapi16_contents_object *" contents ,
+.BI "                                   const char *" url );
+.P
+.BI "int uapi16_contents_object_url(const uapi16_contents_object *" contents ,
+.BI "                               const char **" ret_url );
+.P
+.B "int uapi16_contents_object_set_literal("
+.BI "        uapi16_contents_object *" contents ", const void *" data ,
+.BI "        size_t " size );
+.P
+.B "int uapi16_contents_object_literal("
+.BI "        const uapi16_contents_object *" contents ,
+.BI "        const void **" ret_literal ", size_t *" ret_size );
+.P
+.B "int uapi16_contents_object_set_encoding("
+.BI "        uapi16_contents_object *" contents ", const char *" encoding );
+.P
+.B "int uapi16_contents_object_encoding("
+.BI "        const uapi16_contents_object *" contents ,
+.BI "        const char **" ret_encoding );
+.P
+.B "int uapi16_contents_object_set_encoded_size("
+.BI "        uapi16_contents_object *" contents ", uint64_t " size );
+.P
+.B "int uapi16_contents_object_encoded_size("
+.BI "        const uapi16_contents_object *" contents ,
+.BI "        uint64_t *" ret_encoded_size );
+.P
+.B "int uapi16_contents_object_set_encoded_sha256("
+.BI "        uapi16_contents_object *" contents ,
+.BI "        const uapi16_sha256_digest_t *" sha256 );
+.P
+.B "int uapi16_contents_object_encoded_sha256("
+.BI "        const uapi16_contents_object *" contents ,
+.BI "        uapi16_sha256_digest_t *" ret_encoded_sha256 );
+.P
+.B "int uapi16_contents_object_set_original_size("
+.BI "        uapi16_contents_object *" contents ", uint64_t " size );
+.P
+.B "int uapi16_contents_object_original_size("
+.BI "        const uapi16_contents_object *" contents ,
+.BI "        uint64_t *" ret_original_size );
+.P
+.B "int uapi16_contents_object_set_original_sha256("
+.BI "        uapi16_contents_object *" contents ,
+.BI "        const uapi16_sha256_digest_t *" sha256 );
+.P
+.B "int uapi16_contents_object_original_sha256("
+.BI "        const uapi16_contents_object *" contents ,
+.BI "        uapi16_sha256_digest_t *" ret_original_sha256 );
+.P
+.B "int uapi16_contents_object_set_offset("
+.BI "        uapi16_contents_object *" contents ", uint64_t " offset );
+.P
+.B "int uapi16_contents_object_offset("
+.BI "        const uapi16_contents_object *" contents ", uint64_t *" ret_offset );
+.P
+.B "int uapi16_contents_object_set_http_headers("
+.BI "        uapi16_contents_object *" contents ,
+.BI "        const uapi16_http_header_t *" headers ", size_t " n_headers );
+.P
+.B "int uapi16_contents_object_add_http_header("
+.BI "        uapi16_contents_object *" contents ", const char *" name ,
+.BI "        const char *" value );
+.P
+.B "int uapi16_contents_object_http_headers("
+.BI "        const uapi16_contents_object *" contents ", size_t *" ret_count );
+.P
+.B "int uapi16_contents_object_http_header("
+.BI "        const uapi16_contents_object *" contents ", size_t " index ,
+.BI "        uapi16_http_header_t *" ret_http_header );
+.P
+.B "int uapi16_contents_object_set_extensions("
+.BI "        uapi16_contents_object *" contents ,
+.BI "        const uapi16_extension_t *" extensions ", size_t " n_extensions ,
+.BI "        uapi16_error **" reterr_error );
+.P
+.B "int uapi16_contents_object_add_extension("
+.BI "        uapi16_contents_object *" contents ", const char *" name ,
+.BI "        const char *" value ", uapi16_error **" reterr_error );
+.P
+.B "int uapi16_contents_object_extensions("
+.BI "        const uapi16_contents_object *" contents ", size_t *" ret_count );
+.P
+.B "int uapi16_contents_object_extension("
+.BI "        const uapi16_contents_object *" contents ", size_t " index ,
+.BI "        uapi16_extension_t *" ret_extension );
+.P
+.B "int uapi16_contents_object_extension_value("
+.BI "        const uapi16_contents_object *" contents ", const char *" name ,
+.BI "        const char **" ret_value );
+.P
+.BI "void uapi16_contents_object_freep(uapi16_contents_object **" contents );
+.fi
+.SH DESCRIPTION
+A contents object: one place the data of a file object can be taken from,
+and how the data is stored there.
+Made by
+.BR uapi16_contents_object_new (),
+and freed by
+.BR uapi16_contents_object_free ().
+A file object lends its own, see
+.BR uapi16_file_object_contents_object (3).
+.P
+It names one place at most: a file next to the manifest, a URL, or the data
+itself, which the manifest carries as a literal.
+One that names none has the data in the file of the file object's own name
+next to the manifest.
+The data can be stored in an encoding, such as gzip.
+The encoded size and hash are those of the data as it is stored, and the
+original ones those of all of the decoded data.
+The data of the file object is the part of the decoded data that starts at
+the offset.
+.P
+A setter stores what it is given and checks the call alone, as a setter of
+a file object does, and a writer checks the contents objects with the file
+object they belong to.
+A getter of a field that the object does not have fails with
+.B \-ENODATA
+and stores nothing.
+What a reader filled in reads like any other value: the sizes and the
+hashes that follow from other fields.
+A setter of the place, the encoding, a size or a hash takes those away, as
+they may no longer follow.
+A setter says what takes its field away, where the object can do without
+it.
+.P
+The object keeps a copy of every string and of all bytes it is given.
+.SS uapi16_contents_object_new()
+Makes a contents object that names no place and says nothing else, and
+stores it in
+.IR ret_contents :
+the data is in the file of the file object's own name next to the manifest,
+from its start, as it is stored.
+.SS uapi16_contents_object_free()
+Frees a contents object.
+NULL is fine.
+Returns NULL.
+A contents object of
+.BR uapi16_file_object_contents_object (3)
+belongs to its file object and is not freed with this.
+.SS uapi16_contents_object_set_file()
+Says that the data is in the file
+.I file
+next to the manifest, in place of the place the object named.
+.I file
+is a path relative to the directory of the manifest, which follows the
+rules of the name of a file object: UTF\-8 of 1 to
+.B UAPI16_NAME_MAX
+bytes without control characters and without Unicode noncharacters, and
+components separated by single slashes, none of them empty, "."
+or "..".
+So it never leads out of that directory.
+Its first component can be "Uapi16Manifest" or begin with
+"Uapi16Manifest.", which no name of a file object can: such a file belongs
+to the manifest, and can hold the data of file objects.
+One that breaks a rule fails with
+.BR UAPI16_ERROR_INVALID_ARGUMENT ,
+and
+.BR uapi16_error_name_problem (3)
+says which.
+A
+.I file
+of NULL names no place: the data is in the file of the file object's own
+name then.
+.SS uapi16_contents_object_file()
+Stores the file next to the manifest that the data is in in
+.IR ret_file .
+.B \-ENODATA
+where the object names none.
+The string belongs to the object.
+.SS uapi16_contents_object_set_url()
+Says that the data is at the URL
+.IR url ,
+in place of the place the object named.
+The specification has http and https URLs alone, but a writer takes a URL
+of any scheme, as a reader does: an absolute URI, a scheme and a colon in
+front of what else it has.
+A consumer refuses what it can't fetch.
+A
+.I url
+of NULL names no place, as a
+.I file
+of NULL does.
+.SS uapi16_contents_object_url()
+Stores the URL the data is at in
+.IR ret_url .
+.B \-ENODATA
+where the object names none.
+The string belongs to the object.
+.SS uapi16_contents_object_set_literal()
+Says that the data is the
+.I size
+bytes at
+.IR data ,
+which the manifest carries itself, in place of the place the object named.
+The bytes need not be UTF\-8, and no NUL ends them.
+A
+.I data
+of NULL names no place, as a
+.I file
+of NULL does, whatever the size is.
+Data of no bytes is any other pointer with the size 0.
+.SS uapi16_contents_object_literal()
+Stores the data that the manifest carries itself in
+.IR ret_literal ,
+and its size in
+.IR ret_size .
+No NUL ends the bytes.
+.B \-ENODATA
+where the object names no literal.
+The bytes belong to the object.
+.SS uapi16_contents_object_set_encoding()
+Sets the encoding the data is stored in, an HTTP content coding such as
+"gzip".
+A writer takes a name in lower case, but not an empty one.
+It takes "identity", which stands for no encoding, as a reader does, and a
+consumer refuses it.
+An
+.I encoding
+of NULL takes it away: the data is stored as it is then.
+.SS uapi16_contents_object_encoding()
+Stores the encoding the data is stored in in
+.IR ret_encoding .
+.B \-ENODATA
+where it is stored as it is.
+The string belongs to the object.
+.SS uapi16_contents_object_set_encoded_size()
+Sets the size of the data as it is stored, in bytes.
+.BR UAPI16_SIZE_NONE ,
+a size no manifest has, takes it away.
+.SS uapi16_contents_object_encoded_size()
+Stores the size of the data as it is stored in
+.IR ret_encoded_size ,
+in bytes.
+.SS uapi16_contents_object_set_encoded_sha256()
+Sets the SHA\-256 hash of the data as it is stored to the one at
+.IR sha256 .
+A
+.I sha256
+of NULL takes it away.
+.SS uapi16_contents_object_encoded_sha256()
+Stores the SHA\-256 hash of the data as it is stored in
+.IR ret_encoded_sha256 .
+.SS uapi16_contents_object_set_original_size()
+Sets the size of all of the decoded data, in bytes.
+The data of the file object can be a part of it.
+.BR UAPI16_SIZE_NONE ,
+a size no manifest has, takes it away.
+.SS uapi16_contents_object_original_size()
+Stores the size of all of the decoded data in
+.IR ret_original_size ,
+in bytes.
+.SS uapi16_contents_object_set_original_sha256()
+Sets the SHA\-256 hash of all of the decoded data to the one at
+.IR sha256 .
+A
+.I sha256
+of NULL takes it away.
+.SS uapi16_contents_object_original_sha256()
+Stores the SHA\-256 hash of all of the decoded data in
+.IR ret_original_sha256 .
+.SS uapi16_contents_object_set_offset()
+Sets where the data of the file object starts in the decoded data.
+0 is the start, which is where it starts in an object that was given no
+offset, and takes the offset away: a writer writes none then.
+.SS uapi16_contents_object_offset()
+Stores where the data of the file object starts in the decoded data in
+.IR ret_offset .
+An object without an offset stores 0, the start, which
+.BR uapi16_contents_object_set_offset ()
+takes as none.
+.SS uapi16_contents_object_set_http_headers()
+Sets the header fields of the HTTP requests for the data to the
+.I n_headers
+at
+.IR headers ,
+in their order, in place of those the object has.
+NULL takes them all away, whatever
+.I n_headers
+is, and so does an
+.I n_headers
+of 0: the requests have none then.
+Each field is checked as
+.BR uapi16_contents_object_add_http_header ()
+checks its arguments, and a name that comes twice, whatever its case, fails
+with
+.BR \-EINVAL .
+A call that fails changes nothing.
+The object keeps a copy of every name and value, and they can be those it
+handed out.
+A value can carry a credential, so the object overwrites the values it
+replaces with zeroes, and so it does with every value it frees.
+.SS uapi16_contents_object_add_http_header()
+Adds the header field
+.I name
+with the value
+.I value
+to the HTTP requests for the data at the URL, or gives the field of that
+name, whatever its case, the name
+.I name
+and the value
+.I value
+where the object has it already.
+A writer takes header fields only with a URL, with names that HTTP allows
+and values without a line break.
+It writes them in the order of their names, so a reader hands them out in
+that order.
+A value can carry a credential, so the object overwrites the one it
+replaces with zeroes, and so it does with every value it frees.
+.SS uapi16_contents_object_http_headers()
+Stores in
+.I ret_count
+how many header fields the object has for the HTTP requests for the data.
+.SS uapi16_contents_object_http_header()
+Stores in
+.I ret_http_header
+header field number
+.IR index ,
+counting from 0 in their order.
+An
+.I index
+that is not below the count of
+.BR uapi16_contents_object_http_headers ()
+fails with
+.BR \-EINVAL .
+The strings belong to the object and live until it is changed or freed.
+The value is overwritten with zeroes then, as the one the object keeps is.
+.SS uapi16_contents_object_set_extensions()
+Puts the
+.I n_extensions
+extension fields at
+.I extensions
+in place of those of the contents object, as
+.BR uapi16_file_object_set_extensions (3)
+does for a file object.
+.SS uapi16_contents_object_add_extension()
+Adds the extension field
+.I name
+with the JSON text
+.I value
+as its value to the contents object, or gives it that value, as
+.BR uapi16_file_object_add_extension (3)
+does for a file object, which says what it takes and how it refuses the
+rest.
+.SS uapi16_contents_object_extensions()
+Stores in
+.I ret_count
+how many extension fields the contents object has, 0 for none.
+.SS uapi16_contents_object_extension()
+Stores in
+.I ret_extension
+the extension field number
+.I index
+of the contents object, counting from 0 in the order of the names.
+An
+.I index
+that is not below the count of
+.BR uapi16_contents_object_extensions ()
+fails with
+.BR \-EINVAL .
+The name and the value belong to the object and live until it is changed or
+freed.
+.SS uapi16_contents_object_extension_value()
+Stores in
+.I ret_value
+the value of the extension field
+.I name
+of the contents object.
+.B \-ENODATA
+where it has no field of that name, which is so for every name that is not
+of the form x<Vendor>Foobar, and
+.B \-EINVAL
+for a name that is not UTF\-8.
+The value belongs to the object and lives until it is changed or freed.
+.SS uapi16_contents_object_freep()
+.BR uapi16_contents_object_freep ()
+frees
+.I *contents
+with
+.BR uapi16_contents_object_free ()
+unless it is NULL, and sets it to NULL, for variables declared with
+.IR __attribute__((cleanup(uapi16_contents_object_freep))) .
+See
+.BR libuapi16 (3)
+for
+.BR UAPI16_NO_FREEP .
+.SS uapi16_http_header_t
+A header field of the HTTP requests for the data at the URL of a contents
+object, as
+.BR uapi16_contents_object_http_header ()
+hands it out and
+.BR uapi16_contents_object_set_http_headers ()
+takes it.
+The strings that a contents object hands out belong to it.
+A value can carry a credential, so the library overwrites the copies an
+object keeps with zeroes before it frees them.
+Copies elsewhere are not overwritten: those of the caller, those in the
+buffers a reader reads a manifest into and in those of its JSON parser,
+what a writer writes, and the records a manifest writer sorts.
+.TP
+.I name
+The name of the field.
+.TP
+.I value
+Its value.
+.SH "RETURN VALUE"
+.BR uapi16_contents_object_freep ()
+returns no value.
+.SH "SEE ALSO"
+.BR libuapi16 (3),
+.BR uapi16_error (3),
+.BR uapi16_file_object (3),
+.BR uapi16_file_object_set_contents (3),
+.BR uapi16_file_object_set_extensions (3)

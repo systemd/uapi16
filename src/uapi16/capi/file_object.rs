@@ -165,6 +165,8 @@ impl Texts {
     }
 }
 
+/// Summary: file objects of a manifest
+///
 /// A file object: what a manifest says about one file, or about the root
 /// directory of the tree it describes. Made by uapi16_file_object_new() and
 /// by uapi16_reader_next(), handed out by uapi16_reader_root(), and freed by
@@ -1705,6 +1707,12 @@ pub(super) unsafe extern "C" fn uapi16_file_object_inode_token(
     }
 }
 
+/// Summary: extended attributes of a file object
+///
+/// Page: These functions get and set the extended attributes of a
+/// uapi16_file_object(3). A manifest holds only those of the user
+/// namespace.
+///
 /// Sets the extended attributes of the user namespace that the object lists
 /// to the `n_xattrs` at `xattrs`, in place of those it listed. NULL takes
 /// them away, whatever `n_xattrs` is: the object says nothing about them
@@ -1789,6 +1797,11 @@ pub(super) unsafe extern "C" fn uapi16_file_object_user_xattr(
     unsafe { uapi16_file_object::read(object, ret_user_xattr, |object| object.user_xattr(index)) }
 }
 
+/// Summary: extension fields of a file object
+///
+/// Page: These functions get and set the extension fields of a
+/// uapi16_file_object(3), the fields that a vendor adds to it.
+///
 /// Puts the `n_extensions` extension fields at `extensions` in place of
 /// those of the object. NULL or a count of 0 leaves it none. Each field is
 /// checked as uapi16_file_object_add_extension() checks its arguments, and
@@ -1929,6 +1942,11 @@ pub(super) unsafe extern "C" fn uapi16_file_object_extension_value(
     unsafe { uapi16_file_object::read(object, ret_value, |object| object.extension_value(name?)) }
 }
 
+/// Summary: read-only state, inode flags and DOS attributes of a file object
+///
+/// Page: These functions get and set the read-only state, the inode flags
+/// and the DOS attributes of a uapi16_file_object(3).
+///
 /// Sets whether the file is read-only: UAPI16_READ_ONLY_YES or
 /// UAPI16_READ_ONLY_NO. UAPI16_READ_ONLY_UNSTATED takes the field away. Any
 /// other number fails with -EINVAL, and not with -EOPNOTSUPP: readOnly is
@@ -2104,6 +2122,12 @@ pub(super) unsafe extern "C" fn uapi16_file_object_symlink_target(
     unsafe { uapi16_file_object::read_bytes(object, ret_target, ret_size, uapi16_file_object::symlink_target) }
 }
 
+/// Summary: list the sources of the data of a file object
+///
+/// Page: These functions list the sources of the data of a
+/// uapi16_file_object(3): where a consumer can get the data of the file,
+/// and how to check it.
+///
 /// Hands out the sources of `object` in the order of the manifest: stores
 /// in `ret_source` the first source at `*cursor` or after it whose kind is
 /// in `accept`, with `refused` judged by the rest of `accept`, and moves
@@ -2220,6 +2244,12 @@ pub(super) extern "C" fn uapi16_refused_name(refused: RefusedNumber) -> *const c
     uapi16_refused_t::name_of(refused).as_ptr()
 }
 
+/// Summary: contents objects of a file object
+///
+/// Page: These functions get and set the contents objects of a
+/// uapi16_file_object(3), which describe where the data of the file is
+/// stored, see uapi16_contents_object(3).
+///
 /// Sets the contents objects of `object` to the `n_contents` at `contents`,
 /// in their order, in place of those it has, and takes them: the file
 /// object frees them, and each pointer at `contents` is NULL after the
@@ -2330,6 +2360,12 @@ pub(super) unsafe extern "C" fn uapi16_file_object_contents_object(
     }
 }
 
+/// Summary: label, UUID and FAT serial number of the file system of the root
+///
+/// Page: These functions get and set the label, the UUID and the volume
+/// serial number of the file system of the root, the
+/// uapi16_file_object(3) with the empty name.
+///
 /// Sets the label of the file system. NULL takes it away. Only the root has
 /// one.
 #[no_mangle]
@@ -2474,6 +2510,12 @@ pub(super) unsafe extern "C" fn uapi16_fat_serial_from_uuid(
     ErrorOut::NONE.returned(derived)
 }
 
+/// Summary: GPT partition fields of a file object
+///
+/// Page: These functions get and set the fields of a uapi16_file_object(3)
+/// that describe a GPT partition: its label, UUID, type UUID and attribute
+/// flags, and the disk UUID of the partition table.
+///
 /// Sets gptLabel, the label of the partition, to `label`. NULL takes it
 /// away. The empty string is a label, which a writer writes as
 /// "gptLabel":"", and not the same as none: a consumer that writes a
@@ -2685,6 +2727,12 @@ pub(super) unsafe extern "C" fn uapi16_file_object_gpt_disk_uuid(
     }
 }
 
+/// Summary: features and order of the root of a manifest
+///
+/// Page: These functions get and set the features that a manifest records
+/// and the order of its file objects. The root of the manifest, the
+/// uapi16_file_object(3) with the empty name, holds them.
+///
 /// Sets features, what the manifest records, to the `n_features` at
 /// `features`, and no others. NULL or a count of 0 is none: the manifest
 /// records no features then. It fails for a number that is no feature as
@@ -2970,6 +3018,12 @@ pub(super) unsafe extern "C" fn uapi16_file_object_validity(
     }
 }
 
+/// Summary: validity of a file object
+///
+/// Page: These functions get, set and check the validity of a
+/// uapi16_file_object(3): the window of time in which the file may be used,
+/// and whether it is revoked.
+///
 /// Checks that the object may be used at the time `now_usec`, in
 /// microseconds since 1970: that it is not revoked, that the time is inside
 /// its validity window, and that it is inside the windows of the

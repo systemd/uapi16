@@ -4,6 +4,8 @@
 
 use super::*;
 
+/// Summary: write the manifest of a tree of files
+///
 /// Takes the files a manifest lists, and writes the manifest once it has
 /// them all. Made by uapi16_manifest_writer_create_at() and
 /// uapi16_manifest_writer_open(), and freed by

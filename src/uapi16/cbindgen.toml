@@ -46,6 +46,8 @@ autogen_warning = '''
 after_includes = '''
 
 /*
+ * Summary: C library for UAPI.16 file manifests
+ *
  * The C API of uapi16: building UAPI.16 file manifests of trees of files,
  * and reading and writing them record by record.
  * https://uapi-group.org/specifications/specs/file_manifest/

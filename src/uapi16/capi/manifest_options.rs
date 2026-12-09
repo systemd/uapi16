@@ -4,6 +4,8 @@
 
 use super::*;
 
+/// Summary: options of a manifest writer
+///
 /// How a manifest writer writes a manifest: the features it records and
 /// whether a new file is synced. Made by uapi16_manifest_options_new(),
 /// which gives the default features and does not sync, and freed by

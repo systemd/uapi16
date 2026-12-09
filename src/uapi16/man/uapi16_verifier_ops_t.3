@@ -1,0 +1,135 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_VERIFIER_OPS_T 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_verifier_ops_t, uapi16_signed_part_fn_t, uapi16_verify_fn_t, uapi16_verdict_t \- callbacks that receive the signed part and verify signature objects
+.SH LIBRARY
+C library for UAPI.16 file manifests
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.BI "typedef int (*uapi16_signed_part_fn_t)(const void *" data ", size_t " size ,
+.BI "                                       void *" userdata );
+.P
+.B "typedef int (*uapi16_verify_fn_t)("
+.BI "        const uapi16_signature_object *" signature ", void *" userdata ,
+.BI "        uapi16_verdict_t *" ret_verdict );
+.P
+.B "typedef struct {"
+.BI "        uapi16_signed_part_fn_t " signed_part ;
+.BI "        uapi16_verify_fn_t " verify ;
+.B "} uapi16_verifier_ops_t;"
+.P
+.B "enum uapi16_verdict_t {"
+.B "        UAPI16_VERDICT_BAD = 0,"
+.B "        UAPI16_VERDICT_DECLINED = 1,"
+.B "        UAPI16_VERDICT_VERIFIED = 71959835080050,"
+.B };
+.B "typedef uint64_t uapi16_verdict_t;  /* enum in C23 and C++ */"
+.fi
+.SH DESCRIPTION
+The callbacks of a verifier, see
+.BR uapi16_reader_set_verifier (3),
+.BR uapi16_writer_set_verifier (3)
+and
+.BR uapi16_manifest_writer_set_verifier (3).
+They get the
+.I userdata
+of the call that set the verifier, which the struct doesn't hold: so one
+static const table of them serves every reader and writer, each with a
+verifier of its own, as one file_operations serves every open file.
+The call copies the struct.
+.P
+The struct only grows, at its end, and each field it gets later is a
+callback that NULL leaves unused.
+A call takes its size, and reads it as
+.BR copy_struct_from_user ()
+does: a smaller struct, of an earlier header, has the fields it lacks NULL,
+and a larger one, of a later header, fails with
+.B \-E2BIG
+where a field this library doesn't know is set, rather than have that
+callback go unused.
+.TP
+.I signed_part
+Takes the signed part of the manifest, piece by piece, as
+.I uapi16_signed_part_fn_t
+says, such as to hash it.
+A reader needs it.
+A writer calls it only where the verifier was set before the writer wrote
+its signed part.
+.TP
+.I verify
+Judges a signature object, as
+.I uapi16_verify_fn_t
+says.
+A reader and a writer need it.
+.SS uapi16_signed_part_fn_t
+Takes a piece of the signed part of a manifest: the
+.I size
+bytes at
+.IR data ,
+which are there during the call only, with the
+.I userdata
+its caller passed with it.
+Returns 0, or a negative errno, see
+.BR uapi16_reader_set_signed_part_fn (3).
+.SS uapi16_verify_fn_t
+Judges the signature object
+.I signature
+against the signed part of a manifest, which the verifier had in full
+before, and stores its verdict in
+.IR ret_verdict ,
+which holds
+.B UAPI16_VERDICT_BAD
+when the call starts, see
+.IR uapi16_verifier_ops_t .
+Returns 0, or any other number that is not negative, where it judged.
+A negative errno fails the call that runs it with
+.BR UAPI16_ERROR_CALLBACK ,
+and ends the reader or the writer.
+.I signature
+is there during the call only: the callback reads it with the getters of
+.IR uapi16_signature_object ,
+and neither changes nor frees it.
+Its strings are as the manifest has them, see the top of this file, so a
+callback that prints one escapes it.
+.SS uapi16_verdict_t
+The verdict of a verifier on one signature object, see
+.IR uapi16_verify_fn_t .
+Only
+.B UAPI16_VERDICT_VERIFIED
+counts.
+Its number is none of 0, 1 and true, so that no verifier says it by
+accident.
+.TP
+.B UAPI16_VERDICT_BAD
+The verifier checked the signature against the signed part, and it does not
+hold.
+.TP
+.B UAPI16_VERDICT_DECLINED
+The signature decides nothing: it is not the verifier's to judge, as it has
+no key that the signature names or doesn't take its algorithm, or it holds
+but doesn't complete what the verifier needs yet, such as several keys that
+all have to sign.
+It counts no more than
+.B UAPI16_VERDICT_BAD
+does, and an error says which came.
+.TP
+.B UAPI16_VERDICT_VERIFIED
+The verifier checked the signature against the signed part with a key it
+trusts, it holds, and the verifier needs no other: where it needs several
+signatures, this is the one that completes them.
+A magic number above 32\~bits, which no callback reaches by returning 1 or
+by storing true, an int or nothing.
+.SH "SEE ALSO"
+.BR libuapi16 (3),
+.BR uapi16_error (3),
+.BR uapi16_manifest_writer (3),
+.BR uapi16_reader (3),
+.BR uapi16_signature_object (3),
+.BR uapi16_writer (3)

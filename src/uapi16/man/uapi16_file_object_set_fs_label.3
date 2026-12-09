@@ -1,0 +1,103 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_FILE_OBJECT_SET_FS_LABEL 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_file_object_set_fs_label, uapi16_file_object_fs_label, uapi16_file_object_set_fs_uuid, uapi16_file_object_fs_uuid, uapi16_file_object_set_fat_serial, uapi16_file_object_fat_serial, uapi16_fat_serial_from_uuid, uapi16_uuid_t \- label, UUID and FAT serial number of the file system of the root
+.SH LIBRARY
+C library for UAPI.16 file manifests
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef union {"
+.BI "        uint8_t " bytes [UAPI16_UUID_SIZE];
+.BI "        uint64_t " qwords [UAPI16_UUID_QWORDS];
+.B "} uapi16_uuid_t;"
+.P
+.B "#define UAPI16_UUID_SIZE 16"
+.B "#define UAPI16_UUID_QWORDS 2"
+.P
+.BI "int uapi16_file_object_set_fs_label(uapi16_file_object *" object ,
+.BI "                                    const char *" label );
+.P
+.BI "int uapi16_file_object_fs_label(const uapi16_file_object *" object ,
+.BI "                                const char **" ret_fs_label );
+.P
+.BI "int uapi16_file_object_set_fs_uuid(uapi16_file_object *" object ,
+.BI "                                   const uapi16_uuid_t *" uuid );
+.P
+.BI "int uapi16_file_object_fs_uuid(const uapi16_file_object *" object ,
+.BI "                               uapi16_uuid_t *" ret_fs_uuid );
+.P
+.BI "int uapi16_file_object_set_fat_serial(uapi16_file_object *" object ,
+.BI "                                      const uint32_t *" serial );
+.P
+.BI "int uapi16_file_object_fat_serial(const uapi16_file_object *" object ,
+.BI "                                  uint32_t *" ret_fat_serial );
+.P
+.BI "int uapi16_fat_serial_from_uuid(const uapi16_uuid_t *" uuid ,
+.BI "                                uint32_t *" ret_fat_serial );
+.fi
+.SH DESCRIPTION
+These functions get and set the label, the UUID and the volume serial
+number of the file system of the root, the
+.BR uapi16_file_object (3)
+with the empty name.
+.SS uapi16_file_object_set_fs_label()
+Sets the label of the file system.
+NULL takes it away.
+Only the root has one.
+.SS uapi16_file_object_fs_label()
+Stores the label of the file system in
+.IR ret_fs_label .
+The string belongs to the object.
+.SS uapi16_file_object_set_fs_uuid()
+Sets the UUID of the file system to the one at
+.IR uuid .
+NULL takes it away.
+Only the root has one.
+.SS uapi16_file_object_fs_uuid()
+Stores the UUID of the file system in
+.IR ret_fs_uuid .
+.SS uapi16_file_object_set_fat_serial()
+Sets the volume serial number of a FAT or exFAT file system to the one at
+.IR serial .
+NULL takes it away.
+Only the root has one.
+.SS uapi16_file_object_fat_serial()
+Stores the volume serial number of a FAT or exFAT file system in
+.IR ret_fat_serial .
+.SS uapi16_fat_serial_from_uuid()
+Stores in
+.I ret_fat_serial
+the volume serial number that the specification derives from the file
+system UUID at
+.IR uuid :
+its first four bytes, the first of them the highest.
+A FAT or exFAT file system takes it from fsUUID where the root has no
+fatSerial.
+A
+.I uuid
+of NULL fails with
+.BR \-EINVAL .
+.SS uapi16_uuid_t
+A UUID, as the fields fsUUID, gptUuid, gptTypeUuid and gptDiskUuid carry
+one.
+.SS Constants
+.TP
+.B UAPI16_UUID_SIZE
+The size of a UUID in bytes: the length of
+.IR uapi16_uuid_t 's
+bytes.
+.TP
+.B UAPI16_UUID_QWORDS
+The number of 64-bit words of a UUID: the length of
+.IR uapi16_uuid_t 's
+qwords.
+.SH "SEE ALSO"
+.BR libuapi16 (3),
+.BR uapi16_file_object (3)

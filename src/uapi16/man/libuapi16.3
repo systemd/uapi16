@@ -1,0 +1,546 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH LIBUAPI16 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+libuapi16 \- C library for UAPI.16 file manifests
+.SH LIBRARY
+C library for UAPI.16 file manifests
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "#define UAPI16_MANIFEST_MEDIA_TYPE \(dqapplication/vnd.uapi.16.manifest\(dq"
+.B "#define UAPI16_SIGNATURE_MEDIA_TYPE \(dqapplication/vnd.uapi.16.signature\(dq"
+.B "#define UAPI16_TRAILER_MEDIA_TYPE \(dqapplication/vnd.uapi.16.trailer\(dq"
+.B "#define UAPI16_FILE_NAME \(dqUapi16Manifest\(dq"
+.B "#define UAPI16_FILE_NAME_SUFFIX \(dq.Uapi16Manifest\(dq"
+.B "#define UAPI16_RECORD_SIZE_MAX ((4 * 1024) * 1024)"
+.B "#define UAPI16_RECORD_SEPARATOR 30"
+.P
+.BR pkg\-config " \-\-cflags \-\-libs uapi16"
+.fi
+.SH DESCRIPTION
+The C API of uapi16: building UAPI.16 file manifests of trees of files, and
+reading and writing them record by record.
+.UR https://uapi-group.org/specifications/specs/file_manifest/
+.UE
+.P
+What holds for every function:
+.IP \[bu] 3
+A function that can fail returns 0, or a negative errno if it fails.
+The calls that return what they read are the exception:
+.BR uapi16_reader_next (3)
+and
+.BR uapi16_reader_next_signature (3)
+return a
+.IR uapi16_read_t ,
+and
+.BR uapi16_file_object_next_source (3)
+returns 1 for a source and 0 when there are no more, or each a negative
+errno.
+.BR uapi16_error_errno (3)
+can't fail and returns an errno as a positive number.
+.IP \[bu] 3
+.I reterr_error
+is NULL or points to NULL.
+Unless it is NULL, a call that fails stores a new error there, which the
+caller frees with
+.BR uapi16_error_free (3).
+A call that succeeds does not write to it.
+A call whose
+.I reterr_error
+points to anything but NULL fails with
+.B \-EINVAL
+before it does anything, and leaves what is there as it is.
+.B \-EAGAIN
+of
+.BR uapi16_reader_next (3)
+and
+.BR uapi16_reader_next_signature (3)
+is the one failure that stores no error: the reader lost nothing, and a
+caller in an event loop gets it once a record.
+.IP \[bu] 3
+Every call that makes an object stores it in its
+.I ret_
+argument, such as
+.IR ret_reader ,
+if it succeeds, and does not write to it if it fails.
+.BR uapi16_reader_next (3)
+and
+.BR uapi16_reader_next_signature (3)
+are the one exception:
+.I *ret_object
+and
+.I *ret_signature
+are NULL or an object of the caller, which is cleared and filled again, and
+which stays the caller's whatever the call returns.
+A caller that does not want a report passes NULL for its
+.IR ret_report .
+Every other object needs its
+.I ret_
+argument.
+.IP \[bu] 3
+Descriptors, and the bytes of a reader of memory, are borrowed.
+An object that keeps a descriptor borrows the caller's until its free
+function returns, and never closes it: a reader of a descriptor, a writer
+and a writer of records.
+The caller keeps the descriptor open until then.
+A reader of memory borrows the bytes of the caller the same way, and the
+caller keeps them alive and unchanged until then.
+What a reader hands out owns what it has, and is no part of the borrow.
+A function that makes no object borrows a descriptor for the call.
+A call that fails to make its object leaves the descriptor or the bytes
+with the caller.
+Where the name of
+.BR uapi16_manifest_writer_create_at (3)
+has several components, the library opens the directory of the file itself.
+A negative number is no descriptor,
+.B AT_FDCWD
+included, and fails with
+.BR \-EBADF .
+.IP \[bu] 3
+Strings that go in are NUL-terminated UTF\-8 and are read during the call.
+The name of a new manifest file is the exception:
+.I name
+of
+.BR uapi16_manifest_writer_create_at (3)
+is a path, which is taken as the bytes it is.
+Strings and bytes that come out belong to the object they come from.
+They live until it is freed, or until a call sets their field again, takes
+it away or fills the object again.
+An object that a call lends, the root of
+.BR uapi16_reader_root (3)
+and a contents object of
+.BR uapi16_file_object_contents_object (3),
+belongs to the object it comes from in the same way: the caller only reads
+it, with the getters of its type, and does not change it, free it or hand
+it to a call that takes an object.
+.IP \[bu] 3
+Strings that come out of a manifest are as the manifest has them, and can
+have control characters, which a terminal takes as commands: a name those
+of C1, U+0080 to U+009F, and a string such as a mechanism any but NUL.
+A caller escapes them before it prints them, as the programs of examples/
+do with examples/escape.h.
+.BR uapi16_error_message (3)
+has them escaped, and a writer writes delete and those of C1 as the escapes
+of JSON, besides those of C0.
+.IP \[bu] 3
+.I uapi16_feature_t
+is 32\~bits wide and unsigned: a feature is a number.
+In C++ and from C23 on it is an enum whose underlying type is uint32_t, and
+before C23 it is a uint32_t, so it holds a feature of a later library as
+well.
+Later versions add numbers after the last one, with no gaps, and a number
+keeps its name.
+An enumerator is an int before C23, so
+.B UAPI16_FEATURE_NONE
+and a number above
+.B INT_MAX
+are no feature of any version.
+.BR uapi16_feature_name (3)
+returns NULL for a number this library doesn't have.
+The other enums are 64\~bits wide.
+.IP \[bu] 3
+The numbers of an enum never change and new ones are only added, so a
+switch over one needs a default case.
+A set of flags has a type of its own:
+.IR uapi16_add_flags_t ,
+.I uapi16_accept_flags_t
+and
+.IR uapi16_verify_flags_t .
+.I uapi16_name_order_t
+is the one signed enum: it is 64\~bits wide like the others, and its
+numbers are \-1, 0 and 1.
+.IP \[bu] 3
+An object is used by one thread at a time, and the library takes no locks.
+Reports and errors can be read from any thread.
+No thread of the library runs once a call returned, so a caller can
+.BR fork ()
+between calls.
+.IP \[bu] 3
+A callback of the caller, a
+.I uapi16_signed_part_fn_t
+or a
+.IR uapi16_verify_fn_t ,
+also as a field of
+.IR uapi16_verifier_ops_t ,
+runs inside a call of the library, on the thread that makes it.
+It may use the library on other objects, such as
+.BR uapi16_sha256_context_update (3)
+on a computation.
+It uses neither the object of that call, a reader or a writer, its free
+function included, nor anything that object owns, such as the root of a
+reader.
+It changes nothing the call was given, such as the file object of
+.BR uapi16_writer_write_file (3),
+and touches nothing the call stores something in, such as
+.IR *ret_object .
+The call holds all of them while the callback runs, and such a use is
+undefined, as using an object from two threads at once is.
+The signature object a
+.I uapi16_verify_fn_t
+is given is the exception: it reads it with the getters of
+.I uapi16_signature_object
+during the call.
+A callback that fails ends the reader or the writer that ran it.
+.IP \[bu] 3
+No call makes or verifies a signature.
+A reader counts the verdicts of the caller's verifier, see
+.BR uapi16_reader_set_verifier (3),
+and a writer refuses what the caller's verifier did not take, see
+.BR uapi16_writer_set_verifier (3).
+A verifier judges in its verify, which it needs.
+Who verifies is set by the caller before a reader reads, and nothing in a
+manifest changes it.
+.IP \[bu] 3
+After
+.BR fork (),
+the child can't use the objects of its parent: a function that can fail
+fails with
+.B \-ECHILD
+there.
+Reports and errors are the exception: the child reads them as the parent
+does.
+So are the calls that can't fail, which answer there as in the parent, such
+as
+.BR uapi16_file_object_has_feature (3).
+.IP \[bu] 3
+The library installs no signal handlers and changes no signal masks.
+A system call that a signal interrupts is made again.
+.B SIGPIPE
+behaves as with
+.BR write (2).
+.IP \[bu] 3
+A call that is not valid fails with
+.BR \-EINVAL :
+one with an object or a string that is NULL, with a NULL pointer for what
+it stores, with a
+.I reterr_error
+that points to anything but NULL, with a flag, a bit or a number that is
+never valid there, or with the size of a struct below that of its first
+version.
+A string, bytes, a list or a value that is NULL is valid for a setter,
+which takes its field away with it, and where a call says what NULL does,
+as for a list of features, which is none then.
+The name of a file object and the mechanism of a signature object, which
+every such object has, are the exception.
+A NULL pointer is valid for a report, which the caller does not want then.
+If memory runs out or the library panics, the process aborts.
+.IP \[bu] 3
+A value that this library doesn't know and a later one may, which a later
+version of this header names, fails with
+.BR \-EOPNOTSUPP :
+a feature, an order, a state of validity, a flag or a bit of flags.
+So a program that was built against a later header tells a library that is
+too old for it from a call that is wrong.
+A value that no library takes fails with
+.BR \-EINVAL :
+.B UAPI16_FEATURE_NONE
+and a number above
+.B INT_MAX
+as a feature, a bit past its field, a bit that is none of the field, such
+as the DOS bits for the kind of an entry, and a bit for a field that has a
+setter of its own.
+A call that turns a feature off takes one that this library doesn't have,
+which is off anyway, and so does
+.BR uapi16_file_object_retain_features (3),
+as an object has no fields of it.
+.IP \[bu] 3
+A call is checked in this order: what it is given first, which fails with
+.B \-EINVAL
+or
+.BR \-EBADF ,
+and after those with
+.B \-EOPNOTSUPP
+or
+.BR \-E2BIG ,
+then the process it is made in, which fails with
+.BR \-ECHILD ,
+and then its options, its reader or its writer.
+Options with a feature of partitions fail with
+.B \-EINVAL
+in the calls that make a manifest writer, and a writer fails with
+.B \-ESTALE
+once it takes nothing more.
+So a call that is not valid fails for that in a child and on such a writer
+as well, and a child gets
+.B \-ECHILD
+for options with a feature of partitions.
+.IP \[bu] 3
+Bytes go in as a pointer and a size, and are copied during the call, but
+for those
+.BR uapi16_reader_open_memory (3)
+borrows, see above.
+The pointer is not read where the size is 0.
+Bytes that are there and empty come out as a pointer that is not NULL, with
+the size 0.
+A list, such as the extended attributes that
+.BR uapi16_file_object_set_user_xattrs (3)
+takes, goes in the same way: as a pointer to its first element and how many
+there are.
+.IP \[bu] 3
+A struct that only the library fills,
+.IR uapi16_source_t ,
+carries no size.
+The caller passes
+.BR sizeof ()
+of it to the call, as
+.BR clone3 ()
+and
+.BR openat2 ()
+take theirs, and the call fills it as
+.BR copy_struct_to_user ()
+does: what fits, with the bit of each field it filled in, and the rest
+cleared.
+.IP \[bu] 3
+A struct that only the library reads,
+.IR uapi16_verifier_ops_t ,
+carries no size either.
+The caller passes
+.BR sizeof ()
+of it to the call, and the call reads it as
+.BR copy_struct_from_user ()
+does: the fields that a smaller struct of an earlier header lacks are NULL,
+and a larger struct of a later header fails with
+.B \-E2BIG
+where a field this library doesn't know is set.
+Such a struct grows only at its end, by fields that NULL or 0 leaves
+unused.
+.IP \[bu] 3
+Both end at their last field on every ABI, with no padding after it, so the
+bytes past the struct of the library are those past its last field, and
+where each of its fields is never changes.
+Their pointers and sizes have their own types, as the caller and the
+library share an ABI, and they have no bools: a flag is a bit.
+.IP \[bu] 3
+A getter of a field that an object does not have fails with
+.B \-ENODATA
+and stores nothing.
+A few store the value of an object without the field instead:
+.BR uapi16_file_object_inode_flags (3),
+.BR uapi16_file_object_dos_attributes (3)
+and
+.BR uapi16_file_object_gpt_named_flags (3)
+store 0 in both
+.I stated
+and
+.IR set ,
+.BR uapi16_file_object_valid_since_usec (3)
+stores 0 and
+.BR uapi16_file_object_validity (3)
+.BR UAPI16_VALIDITY_GOOD ,
+.BR uapi16_contents_object_offset (3)
+stores 0, and the counts
+.BR uapi16_file_object_contents (3),
+.BR uapi16_contents_object_http_headers (3),
+.BR uapi16_file_object_extensions (3),
+.BR uapi16_contents_object_extensions (3)
+and
+.BR uapi16_signature_object_extensions (3)
+store 0.
+The features are asked for one at a time, by calls that can't fail and
+return a bool:
+.BR uapi16_file_object_has_feature (3),
+.BR uapi16_file_object_has_stated_feature (3)
+and
+.BR uapi16_manifest_report_feature_dropped (3)
+return false for a feature this library doesn't have, for
+.B UAPI16_FEATURE_NONE
+and for NULL.
+.BR uapi16_file_object_has_feature (3)
+answers for the default features where the root lists none.
+.BR uapi16_file_object_is_dos_read_only (3)
+can't fail and returns a bool as well, false for NULL.
+.IP \[bu] 3
+Every setter takes its field away, with NULL or with the NONE or UNSTATED
+value of its type, such as
+.BR UAPI16_SIZE_NONE ,
+or, where the getter stores a value for an object without the field, see
+above, with that value.
+What every object has is the exception: the name and the type of a file
+object, the mechanism of a signature object, and the features of options
+and of the root.
+NULL or a count of 0 records no features there, and on the root the default
+features take the list away.
+.IP \[bu] 3
+A NONE value is never the value of a field, so whatever a getter stores
+goes back to its setter as it is: a reader refuses a manifest that has it
+and a writer an object that has it, with
+.BR UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE .
+inodeToken 0 reads as no token, as the specification has it.
+.IP \[bu] 3
+A setter of a field fails with
+.B \-EINVAL
+for an argument it can't take, with
+.B \-EOPNOTSUPP
+for a value that only a later library knows, see above, and with
+.B \-ECHILD
+in a child after
+.BR fork (),
+and in no other way.
+The calls that configure a reader or a writer, such as
+.BR uapi16_reader_set_verifier (3)
+and
+.BR uapi16_writer_set_max_signatures (3),
+store no error either and fail as such a setter does, with
+.B \-E2BIG
+for a struct of a later header besides, and also for the state of their
+object: a reader with
+.B \-EINVAL
+once it read, a writer with
+.B \-ESTALE
+once it takes nothing more and with
+.B \-EINVAL
+once it wrote a signature object for how many it writes, and either with
+.B \-EINVAL
+for a second verifier.
+.IP \[bu] 3
+A setter that is called again with the same arguments changes nothing more,
+and returns what it returned before.
+The exceptions are
+.BR uapi16_file_object_set_contents (3),
+which takes the contents objects it is given and sets the caller's pointers
+to them to NULL, so a second call with them fails with
+.BR \-EINVAL ,
+and
+.BR uapi16_reader_set_verifier (3),
+.BR uapi16_writer_set_verifier (3)
+and
+.BR uapi16_manifest_writer_set_verifier (3),
+as an object takes one verifier, so a second call fails with
+.B \-EINVAL
+whatever its arguments.
+.IP \[bu] 3
+A file object that no thread changes can be read from any thread, and so
+can the contents objects it lends.
+.IP \[bu] 3
+A reader that failed to read an object or whose callback failed, a writer
+that failed to write a record or whose callback failed, a manifest writer
+whose walk or whose verifier failed, and a writer and a computation that
+are finished take nothing more: a later call that gives them more fails
+with
+.BR \-ESTALE .
+A finish that comes again returns what the first one returned, and writes
+nothing.
+.SS Pages
+.TP
+.BR uapi16_manifest_options (3)
+options of a manifest writer
+.TP
+.BR uapi16_manifest_writer (3)
+write the manifest of a tree of files
+.TP
+.BR uapi16_manifest_report (3)
+counts of what a manifest writer wrote
+.TP
+.BR uapi16_reader (3)
+read a manifest record by record
+.TP
+.BR uapi16_writer (3)
+write a manifest record by record
+.TP
+.BR uapi16_verifier_ops_t (3)
+callbacks that receive the signed part and verify signature objects
+.TP
+.BR uapi16_signature_object (3)
+signature objects of a manifest
+.TP
+.BR uapi16_file_object (3)
+file objects of a manifest
+.TP
+.BR uapi16_file_object_set_read_only (3)
+read-only state, inode flags and DOS attributes of a file object
+.TP
+.BR uapi16_file_object_set_user_xattrs (3)
+extended attributes of a file object
+.TP
+.BR uapi16_file_object_set_extensions (3)
+extension fields of a file object
+.TP
+.BR uapi16_file_object_set_contents (3)
+contents objects of a file object
+.TP
+.BR uapi16_file_object_next_source (3)
+list the sources of the data of a file object
+.TP
+.BR uapi16_file_object_set_fs_label (3)
+label, UUID and FAT serial number of the file system of the root
+.TP
+.BR uapi16_file_object_set_gpt_label (3)
+GPT partition fields of a file object
+.TP
+.BR uapi16_file_object_set_features (3)
+features and order of the root of a manifest
+.TP
+.BR uapi16_file_object_check_validity (3)
+validity of a file object
+.TP
+.BR uapi16_contents_object (3)
+contents objects: where the data of a file is stored
+.TP
+.BR uapi16_sha256_context (3)
+compute SHA-256 hashes
+.TP
+.BR uapi16_error (3)
+errors of the C library
+.TP
+.BR uapi16_feature_name (3)
+features of a manifest
+.TP
+.BR uapi16_name_compare (3)
+compare names in the order of a manifest
+.SS Constants
+.TP
+.B UAPI16_MANIFEST_MEDIA_TYPE
+The media type of a manifest, which its first object carries.
+.TP
+.B UAPI16_SIGNATURE_MEDIA_TYPE
+The media type of a signature object.
+.TP
+.B UAPI16_TRAILER_MEDIA_TYPE
+The media type of the trailer object.
+.TP
+.B UAPI16_FILE_NAME
+The name of a manifest that is stored in the tree it describes.
+.TP
+.B UAPI16_FILE_NAME_SUFFIX
+What the name of a manifest ends in that is stored next to what it
+describes.
+.TP
+.B UAPI16_RECORD_SIZE_MAX
+The largest record a reader takes and a writer writes, from its record
+separator up to the next one, 4\~MiB.
+No piece of the signed part that a callback gets is larger, see
+.BR uapi16_reader_set_signed_part_fn (3).
+.TP
+.B UAPI16_RECORD_SEPARATOR
+The byte every record starts with, 0x1E, the ASCII record separator.
+.SH "SEE ALSO"
+.BR pkg-config (1),
+.BR write (2),
+.BR uapi16_contents_object (3),
+.BR uapi16_error (3),
+.BR uapi16_feature_name (3),
+.BR uapi16_file_object (3),
+.BR uapi16_file_object_check_validity (3),
+.BR uapi16_file_object_next_source (3),
+.BR uapi16_file_object_set_contents (3),
+.BR uapi16_file_object_set_extensions (3),
+.BR uapi16_file_object_set_features (3),
+.BR uapi16_file_object_set_fs_label (3),
+.BR uapi16_file_object_set_gpt_label (3),
+.BR uapi16_file_object_set_read_only (3),
+.BR uapi16_file_object_set_user_xattrs (3),
+.BR uapi16_manifest_options (3),
+.BR uapi16_manifest_report (3),
+.BR uapi16_manifest_writer (3),
+.BR uapi16_name_compare (3),
+.BR uapi16_reader (3),
+.BR uapi16_sha256_context (3),
+.BR uapi16_signature_object (3),
+.BR uapi16_verifier_ops_t (3),
+.BR uapi16_writer (3)

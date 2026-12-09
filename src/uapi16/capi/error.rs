@@ -3,6 +3,8 @@
 
 use super::*;
 
+/// Summary: errors of the C library
+///
 /// Why a call failed. A call that fails stores one where its `reterr_error`
 /// points to, unless `reterr_error` is NULL, and uapi16_error_free() frees it.
 /// `reterr_error` has to point to NULL: a call that finds anything else there,

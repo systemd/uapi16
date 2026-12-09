@@ -3,6 +3,8 @@
 
 use super::*;
 
+/// Summary: read a manifest record by record
+///
 /// Reads a manifest record by record, and checks it. Made by
 /// uapi16_reader_open(), uapi16_reader_open_memory() and
 /// uapi16_reader_new(), and freed by uapi16_reader_free().

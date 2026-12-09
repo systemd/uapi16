@@ -22,6 +22,7 @@ its own:
 - The tests on FAT, of the crate and of the C library.
 - uapi16.h compiled on its own as C99 to C23 and as C++11 to C++23,
   with UAPI16_NO_FREEP and without.
+- groff renders the man pages of the C library without a warning.
 
 The C library is tested where it is installed:
 
@@ -50,6 +51,10 @@ uapi16.h is what cbindgen 0.29.4 writes from capi/ and cbindgen.toml,
 and CI checks that. Don't edit it by hand. In src/uapi16:
 
     cbindgen --config cbindgen.toml --output uapi16.h capi/mod.rs
+
+The man pages of man/ are generated from the comments of uapi16.h, and
+regenerated when those change. Don't edit them by hand either. Change
+the comments in capi/ and write uapi16.h.
 
 A change to unsafe code in capi/ also runs its tests that hand out
 pointers under Miri:

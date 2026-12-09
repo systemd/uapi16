@@ -1,0 +1,116 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_FILE_OBJECT_SET_USER_XATTRS 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_file_object_set_user_xattrs, uapi16_file_object_add_user_xattr, uapi16_file_object_user_xattrs, uapi16_file_object_user_xattr, uapi16_xattr_t \- extended attributes of a file object
+.SH LIBRARY
+C library for UAPI.16 file manifests
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef struct {"
+.BI "        const char *" name ;
+.BI "        const void *" value ;
+.BI "        size_t " size ;
+.B "} uapi16_xattr_t;"
+.P
+.BI "int uapi16_file_object_set_user_xattrs(uapi16_file_object *" object ,
+.BI "                                       const uapi16_xattr_t *" xattrs ,
+.BI "                                       size_t " n_xattrs );
+.P
+.BI "int uapi16_file_object_add_user_xattr(uapi16_file_object *" object ,
+.BI "                                      const char *" name ,
+.BI "                                      const void *" value ", size_t " size );
+.P
+.BI "int uapi16_file_object_user_xattrs(const uapi16_file_object *" object ,
+.BI "                                   size_t *" ret_count );
+.P
+.BI "int uapi16_file_object_user_xattr(const uapi16_file_object *" object ,
+.BI "                                  size_t " index ,
+.BI "                                  uapi16_xattr_t *" ret_user_xattr );
+.fi
+.SH DESCRIPTION
+These functions get and set the extended attributes of a
+.BR uapi16_file_object (3).
+A manifest holds only those of the user namespace.
+.SS uapi16_file_object_set_user_xattrs()
+Sets the extended attributes of the user namespace that the object lists to
+the
+.I n_xattrs
+at
+.IR xattrs ,
+in place of those it listed.
+NULL takes them away, whatever
+.I n_xattrs
+is: the object says nothing about them then.
+A pointer that is not NULL with an
+.I n_xattrs
+of 0 makes the object list none: the file has none.
+Each name is the name without "user."
+in front.
+Each attribute is checked as
+.BR uapi16_file_object_add_user_xattr ()
+checks its arguments, and a name that comes twice fails with
+.BR \-EINVAL .
+A call that fails changes nothing.
+The names and the values can be those that the object handed out.
+.SS uapi16_file_object_add_user_xattr()
+Adds the extended attribute
+.I name
+of the user namespace with the
+.I size
+bytes at
+.I value
+as its value, or gives it that value where the object lists it already.
+.I name
+is the name without "user."
+in front.
+The object lists its extended attributes after this.
+.SS uapi16_file_object_user_xattrs()
+Stores in
+.I ret_count
+how many extended attributes of the user namespace the object lists.
+.B \-ENODATA
+where it says nothing about them.
+.SS uapi16_file_object_user_xattr()
+Stores in
+.I ret_user_xattr
+the extended attribute number
+.IR index ,
+counting from 0 in the order of the names.
+An
+.I index
+that is not below the count of
+.BR uapi16_file_object_user_xattrs ()
+fails with
+.BR \-EINVAL ,
+and so does every
+.I index
+of an object that does not list them.
+The name and the value belong to the object and live until it is changed or
+freed.
+.SS uapi16_xattr_t
+An extended attribute of the user namespace, as
+.BR uapi16_file_object_user_xattr ()
+hands it out and
+.BR uapi16_file_object_set_user_xattrs ()
+takes it.
+The name and the value that a file object hands out belong to it.
+.TP
+.I name
+The name, without "user."
+in front.
+.TP
+.I value
+The value, which no NUL ends.
+.TP
+.I size
+How many bytes the value has.
+.SH "SEE ALSO"
+.BR libuapi16 (3),
+.BR uapi16_file_object (3)

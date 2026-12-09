@@ -19,6 +19,8 @@ struct ContentsTexts {
     extensions: ExtensionTexts,
 }
 
+/// Summary: contents objects: where the data of a file is stored
+///
 /// A contents object: one place the data of a file object can be taken
 /// from, and how the data is stored there. Made by
 /// uapi16_contents_object_new(), and freed by uapi16_contents_object_free().

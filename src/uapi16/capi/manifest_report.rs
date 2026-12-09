@@ -3,6 +3,8 @@
 
 use super::*;
 
+/// Summary: counts of what a manifest writer wrote
+///
 /// What a manifest lists, counted per file object: a file with three names
 /// counts three times. Made by uapi16_manifest_writer_finish_signed_part() and
 /// uapi16_manifest_writer_finish(), and freed by

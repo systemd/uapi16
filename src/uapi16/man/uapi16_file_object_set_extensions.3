@@ -1,0 +1,148 @@
+.\" SPDX-License-Identifier: LGPL-2.1-or-later
+.\" This page is generated from the comments of uapi16.h, which cbindgen
+.\" writes from the comments in capi/. Change those, not this page.
+.TH UAPI16_FILE_OBJECT_SET_EXTENSIONS 3 "" uapi16
+.ds AD l
+.nr HY 0
+.SH NAME
+uapi16_file_object_set_extensions, uapi16_file_object_add_extension, uapi16_file_object_extensions, uapi16_file_object_extension, uapi16_file_object_extension_value, uapi16_extension_t \- extension fields of a file object
+.SH LIBRARY
+C library for UAPI.16 file manifests
+.RI ( libuapi16 ,\~ \-luapi16 )
+.SH SYNOPSIS
+.nf
+.B #include <uapi16.h>
+.P
+.B "typedef struct {"
+.BI "        const char *" name ;
+.BI "        const char *" value ;
+.B "} uapi16_extension_t;"
+.P
+.BI "int uapi16_file_object_set_extensions(uapi16_file_object *" object ,
+.BI "        const uapi16_extension_t *" extensions ", size_t " n_extensions ,
+.BI "        uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_file_object_add_extension(uapi16_file_object *" object ,
+.BI "                                     const char *" name ,
+.BI "                                     const char *" value ,
+.BI "                                     uapi16_error **" reterr_error );
+.P
+.BI "int uapi16_file_object_extensions(const uapi16_file_object *" object ,
+.BI "                                  size_t *" ret_count );
+.P
+.BI "int uapi16_file_object_extension(const uapi16_file_object *" object ,
+.BI "                                 size_t " index ,
+.BI "                                 uapi16_extension_t *" ret_extension );
+.P
+.B "int uapi16_file_object_extension_value("
+.BI "        const uapi16_file_object *" object ", const char *" name ,
+.BI "        const char **" ret_value );
+.fi
+.SH DESCRIPTION
+These functions get and set the extension fields of a
+.BR uapi16_file_object (3),
+the fields that a vendor adds to it.
+.SS uapi16_file_object_set_extensions()
+Puts the
+.I n_extensions
+extension fields at
+.I extensions
+in place of those of the object.
+NULL or a count of 0 leaves it none.
+Each field is checked as
+.BR uapi16_file_object_add_extension ()
+checks its arguments, and a name that comes twice fails with
+.BR UAPI16_ERROR_INVALID_ARGUMENT .
+The message of an error about a field starts with the field: its name, or
+its number, counting from 0, where its name is refused.
+A call that fails changes nothing.
+The names and the values can be those that the object handed out.
+.SS uapi16_file_object_add_extension()
+Adds the extension field
+.I name
+with the JSON text
+.I value
+as its value, or gives it that value where the object has it already.
+The object keeps the value without the whitespace between its tokens.
+A name that is not of the form x<Vendor>Foobar, an x, an ASCII capital
+letter and then anything a string may hold, fails with
+.BR UAPI16_ERROR_INVALID_ARGUMENT ,
+and
+.BR uapi16_error_name_problem (3)
+says
+.B UAPI16_NAME_PROBLEM_NOT_UTF8
+for one that is not UTF\-8 and
+.B UAPI16_NAME_PROBLEM_NONCHARACTER
+for one of the form that holds a noncharacter.
+So does a value that a reader refuses, and
+.BR uapi16_error_manifest_problem (3)
+says the first rule of a manifest it breaks, at a byte that the message
+names:
+.B UAPI16_MANIFEST_PROBLEM_NOT_UTF8
+for one that is not UTF\-8,
+.B UAPI16_MANIFEST_PROBLEM_NOT_JSON
+for one that is not one JSON value, a lone surrogate, a number beyond the
+range of a double and more than 124 arrays and objects inside each other,
+.B UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY
+for an object with a key twice, and
+.B UAPI16_MANIFEST_PROBLEM_INVALID_STRING
+for a NUL or a noncharacter in a string or a key, raw or escaped.
+A reader names the same byte for a value that is valid JSON, and can name
+another for one that is not.
+A value longer than
+.BR UAPI16_RECORD_SIZE_MAX ,
+which no record holds, is refused before it is read, with
+.BR UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE .
+Null fails as well, and breaks none of them.
+A name or a value of NULL fails with
+.B \-EINVAL
+too: an add takes nothing away,
+.BR uapi16_file_object_set_extensions ()
+does.
+.SS uapi16_file_object_extensions()
+Stores in
+.I ret_count
+how many extension fields the object has, 0 for none.
+.SS uapi16_file_object_extension()
+Stores in
+.I ret_extension
+the extension field number
+.IR index ,
+counting from 0 in the order of the names.
+An
+.I index
+that is not below the count of
+.BR uapi16_file_object_extensions ()
+fails with
+.BR \-EINVAL .
+The name and the value belong to the object and live until it is changed or
+freed.
+.SS uapi16_file_object_extension_value()
+Stores in
+.I ret_value
+the value of the extension field
+.IR name .
+.B \-ENODATA
+where the object has no field of that name, which is so for every name that
+is not of the form x<Vendor>Foobar, and
+.B \-EINVAL
+for a name that is not UTF\-8.
+The value belongs to the object and lives until it is changed or freed.
+.SS uapi16_extension_t
+An extension field of an object: a name of the form x<Vendor>Foobar, such
+as "xAmutableQuarry", and its value, one JSON value as text, as
+.BR uapi16_file_object_extension ()
+hands it out and
+.BR uapi16_file_object_set_extensions ()
+takes it.
+The strings that an object hands out belong to it.
+.TP
+.I name
+The name.
+.TP
+.I value
+The value, JSON text, which a NUL ends.
+.SH "SEE ALSO"
+.BR libuapi16 (3),
+.BR uapi16_error (3),
+.BR uapi16_file_object (3)
