@@ -273,7 +273,7 @@ impl uapi16_reader {
             return Ok(object);
         };
         match verify.judge(&object) {
-            Ok(Some(verdict)) => self.reader.record(at, &verdict),
+            Ok(Some(verdict)) => self.reader.count_verdict(at, &verdict),
             Ok(None) => {}
             Err(e) => {
                 let e = e.in_record(self.reader.record_number());

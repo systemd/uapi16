@@ -425,7 +425,7 @@ impl BitAnd for VerifyFlags {
 #[derive(Debug)]
 struct Mechanism {
     name: String,
-    came: u64,
+    signatures: u64,
     verified: u64,
     declined: u64,
     bad: u64,
@@ -434,7 +434,7 @@ struct Mechanism {
 impl Mechanism {
     /// How many signature objects of it got no verdict.
     fn unjudged(&self) -> u64 {
-        self.came
+        self.signatures
             .saturating_sub(self.verified)
             .saturating_sub(self.declined)
             .saturating_sub(self.bad)
@@ -623,8 +623,9 @@ pub(crate) struct Gate {
     /// reader takes.
     signatures: u64,
     max: u64,
-    /// Whether the reader read, after which it takes no configuration.
-    closed: bool,
+    /// Whether the reader started reading, after which it takes no
+    /// configuration.
+    reading: bool,
 }
 
 impl Gate {
@@ -638,14 +639,14 @@ impl Gate {
             others: 0,
             signatures: 0,
             max: crate::DEFAULT_MAX_SIGNATURES,
-            closed: false,
+            reading: false,
         }
     }
 
     /// Fails once the reader read: it is configured before its first read,
     /// so that nothing it reads chooses or relaxes what it checks.
     pub(crate) fn check_configurable(&self) -> Result<(), Error> {
-        if self.closed {
+        if self.reading {
             let message = "the reader read, and is configured before its first read";
             return Err(Error::new(ErrorKind::InvalidArgument, message.to_string()));
         }
@@ -653,8 +654,8 @@ impl Gate {
     }
 
     /// Notes the first read of the reader.
-    pub(crate) fn close(&mut self) {
-        self.closed = true;
+    pub(crate) fn start_reading(&mut self) {
+        self.reading = true;
     }
 
     /// Sets how many signature objects the reader takes at most.
@@ -685,7 +686,7 @@ impl Gate {
             .into_iter()
             .map(|name| Mechanism {
                 name,
-                came: 0,
+                signatures: 0,
                 verified: 0,
                 declined: 0,
                 bad: 0,
@@ -725,7 +726,7 @@ impl Gate {
     /// before anything else sees it: fails for one past the most the
     /// reader takes, whatever its mechanism. Returns where its mechanism is
     /// among those of the verifier, if it is one of them.
-    pub(crate) fn count(&mut self, signature: &SignatureObject, record: u64) -> Result<Option<usize>, Error> {
+    pub(crate) fn count_signature(&mut self, signature: &SignatureObject, record: u64) -> Result<Option<usize>, Error> {
         self.signatures = self.signatures.saturating_add(1);
         if self.signatures > self.max {
             return Err(Error::too_many_read(self.max).in_record(record));
@@ -735,7 +736,7 @@ impl Gate {
             .iter()
             .position(|mechanism| mechanism.name == signature.mechanism());
         match at {
-            Some(at) => self.mechanisms[at].came += 1,
+            Some(at) => self.mechanisms[at].signatures += 1,
             None => self.others += 1,
         }
         Ok(at)
@@ -761,9 +762,9 @@ impl Gate {
         }
     }
 
-    /// Notes the verdict `verdict` on a signature object of the mechanism
+    /// Counts the verdict `verdict` on a signature object of the mechanism
     /// `at` of the verifier, where it can still change the end.
-    pub(crate) fn record(&mut self, at: usize, verdict: &Verdict) {
+    pub(crate) fn count_verdict(&mut self, at: usize, verdict: &Verdict) {
         if !self.wants(at) {
             return;
         }
@@ -789,7 +790,11 @@ impl Gate {
             return Ok(());
         }
         let every = self.flags.contains(VerifyFlags::EVERY_MECHANISM);
-        let missing: Vec<&Mechanism> = self.mechanisms.iter().filter(|mechanism| mechanism.came == 0).collect();
+        let missing: Vec<&Mechanism> = self
+            .mechanisms
+            .iter()
+            .filter(|mechanism| mechanism.signatures == 0)
+            .collect();
         let unsigned = match every {
             true => !missing.is_empty(),
             false => missing.len() == self.mechanisms.len(),
@@ -832,17 +837,22 @@ impl Gate {
     /// each, and how many got which verdict.
     fn not_verified_message(unverified: &[&Mechanism]) -> String {
         let mut message = format!("no signature object of {} verified: ", Gate::named(unverified));
-        let came: Vec<&&Mechanism> = unverified.iter().filter(|mechanism| mechanism.came > 0).collect();
-        for (i, mechanism) in came.iter().enumerate() {
+        let signed: Vec<&&Mechanism> = unverified.iter().filter(|mechanism| mechanism.signatures > 0).collect();
+        for (i, mechanism) in signed.iter().enumerate() {
             if i > 0 {
                 message.push_str("; ");
             }
             match unverified.len() {
                 1 => {
-                    let _ = write!(message, "{} came", mechanism.came);
+                    let _ = write!(message, "{} came", mechanism.signatures);
                 }
                 _ => {
-                    let _ = write!(message, "{} of {} came", mechanism.came, mechanism.name.escape_debug());
+                    let _ = write!(
+                        message,
+                        "{} of {} came",
+                        mechanism.signatures,
+                        mechanism.name.escape_debug()
+                    );
                 }
             }
             if mechanism.bad > 0 {

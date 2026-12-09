@@ -96,7 +96,7 @@ impl Signing {
             signers.push(Pkcs7Signer::new(private_key, certificate, &pem)?);
             certificates.extend(pkcs7::certificates(certificate, &pem)?);
         }
-        let checks = Verifiers::of(certificates, &self.certificates)?;
+        let checks = Verifiers::from_certificates(certificates, &self.certificates)?;
         let signers = Signers {
             pkcs7: signers,
             failed: None,

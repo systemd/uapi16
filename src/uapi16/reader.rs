@@ -730,11 +730,11 @@ impl<R: Read, T: Write> Reader<R, T> {
         self.gate.mechanism(signature).filter(|&at| self.gate.wants(at))
     }
 
-    /// Notes the verdict `verdict` on a signature object of the mechanism
+    /// Counts the verdict `verdict` on a signature object of the mechanism
     /// `at` of the verifier, see [`Reader::wanted`].
     #[cfg(feature = "capi")]
-    pub(crate) fn record(&mut self, at: usize, verdict: &Verdict) {
-        self.gate.record(at, verdict);
+    pub(crate) fn count_verdict(&mut self, at: usize, verdict: &Verdict) {
+        self.gate.count_verdict(at, verdict);
     }
 
     /// Whether an error ended the reading, after which [`Reader::next`]
@@ -826,7 +826,7 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
     /// tell a manifest that is complete from one that is cut short or
     /// broken by what this returns: [`Reader::is_complete`] says it.
     fn next(&mut self) -> Option<Result<Object, Error>> {
-        self.gate.close();
+        self.gate.start_reading();
         if self.failed.is_some() {
             return None;
         }
@@ -867,12 +867,12 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// where the verifier fails, which ends the reading.
     fn judged(&mut self, signature: &SignatureObject) -> Result<(), Error> {
         let record = self.decoder.record_number();
-        let Some(at) = self.gate.count(signature, record)? else {
+        let Some(at) = self.gate.count_signature(signature, record)? else {
             return Ok(());
         };
         if let Some(judge) = self.judge.filter(|_| self.gate.wants(at)) {
             let verdict = judge(&mut self.tee, signature).map_err(|e| Error::verifier(e).in_record(record))?;
-            self.gate.record(at, &verdict);
+            self.gate.count_verdict(at, &verdict);
         }
         Ok(())
     }

@@ -65,15 +65,15 @@ pub(crate) struct Check {
 /// says where none verified: how many came, and the first mechanism of one
 /// that it doesn't verify, where that can go into a message as it is.
 #[derive(Debug, Default)]
-struct Seen {
+struct SignaturesRead {
     signatures: u64,
     other: Option<String>,
 }
 
-impl Seen {
-    /// Notes the signature object `signature`, of the mechanism `wanted` or
+impl SignaturesRead {
+    /// Adds the signature object `signature`, of the mechanism `wanted` or
     /// of another one.
-    fn note(&mut self, signature: &SignatureObject, wanted: &str) {
+    fn add(&mut self, signature: &SignatureObject, wanted: &str) {
         self.signatures += 1;
         let mechanism = signature.mechanism();
         if self.other.is_none() && mechanism != wanted && verify::is_printable(mechanism) {
@@ -86,7 +86,7 @@ impl Seen {
     /// the keys `against` and the reason `why` where it knows one: none of
     /// the mechanism came, or none of them verified. None for an error of
     /// another kind, which says itself what is wrong.
-    fn said(&self, kind: ErrorKind, wanted: &str, against: &str, why: Option<&str>) -> Option<String> {
+    fn refusal(&self, kind: ErrorKind, wanted: &str, against: &str, why: Option<&str>) -> Option<String> {
         match kind {
             ErrorKind::Unsigned if self.signatures == 0 => Some("not signed".to_string()),
             ErrorKind::Unsigned => {
@@ -222,12 +222,12 @@ manifest can't be read.
             false => Reader::open_with_tee(input, verifiers),
         };
         let mut root = None;
-        let mut seen = Seen::default();
+        let mut seen = SignaturesRead::default();
         while let Some(object) = reader.next() {
             let object = object.map_err(|error| Check::problem(reader.tee_mut(), &seen, error))?;
             match object {
                 Object::Root(read) => root = Some(read),
-                Object::Signature(signature) => seen.note(&signature, pkcs7::MECHANISM),
+                Object::Signature(signature) => seen.add(&signature, pkcs7::MECHANISM),
                 _ => {}
             }
         }
@@ -249,14 +249,14 @@ manifest can't be read.
     /// Why the reader refused the manifest with `error`: what failed in
     /// `verifiers`, where something did, which says it better, what check
     /// says of its signatures, where the error was for them, see
-    /// [`Seen::said`], and what the library says otherwise.
-    fn problem(verifiers: &mut Verifiers, seen: &Seen, error: uapi16::Error) -> Problem {
+    /// [`SignaturesRead::refusal`], and what the library says otherwise.
+    fn problem(verifiers: &mut Verifiers, seen: &SignaturesRead, error: uapi16::Error) -> Problem {
         if let Some(failure) = verifiers.take_failure() {
             return Problem::Failed(failure);
         }
         let why = verifiers.why_unverified();
-        match seen.said(error.kind(), verifiers.wanted(), &verifiers.against(), why.as_deref()) {
-            Some(said) => Problem::Unverified(said),
+        match seen.refusal(error.kind(), verifiers.wanted(), &verifiers.against(), why.as_deref()) {
+            Some(refusal) => Problem::Unverified(refusal),
             None => Problem::Manifest(error),
         }
     }
@@ -295,19 +295,19 @@ mod tests {
     }
 
     /// What the tool says of the arguments `args`, which it refuses.
-    fn refusal(args: &[&str]) -> String {
+    fn argument_refusal(args: &[&str]) -> String {
         parse(args).unwrap_err().to_string()
     }
 
     /// What check says of the signature objects `signatures`, as their
     /// mechanisms, where the reader refused the manifest with an error of
     /// the kind `kind`.
-    fn said(kind: ErrorKind, signatures: &[&str], why: Option<&str>) -> Option<String> {
-        let mut seen = Seen::default();
+    fn refusal(kind: ErrorKind, signatures: &[&str], why: Option<&str>) -> Option<String> {
+        let mut seen = SignaturesRead::default();
         for mechanism in signatures {
-            seen.note(&SignatureObject::new(*mechanism), "pkcs7");
+            seen.add(&SignatureObject::new(*mechanism), "pkcs7");
         }
-        seen.said(kind, "pkcs7", "a.pem", why)
+        seen.refusal(kind, "pkcs7", "a.pem", why)
     }
 
     /// Where none of the signatures verified, check says whether the
@@ -317,7 +317,7 @@ mod tests {
     /// other errors say for themselves what is wrong.
     #[test]
     fn what_is_said_of_the_signatures() {
-        let unsigned = |signatures: &[&str]| said(ErrorKind::Unsigned, signatures, None);
+        let unsigned = |signatures: &[&str]| refusal(ErrorKind::Unsigned, signatures, None);
         assert_eq!(unsigned(&[]).unwrap(), "not signed");
         assert_eq!(unsigned(&["openpgp"]).unwrap(), "no pkcs7 signature, only openpgp");
         // The name is exact.
@@ -337,16 +337,16 @@ mod tests {
             );
         }
         let against = "no pkcs7 signature verifies against the keys of a.pem";
-        assert_eq!(said(ErrorKind::NotVerified, &["pkcs7"], None).unwrap(), against);
+        assert_eq!(refusal(ErrorKind::NotVerified, &["pkcs7"], None).unwrap(), against);
         assert_eq!(
-            said(ErrorKind::NotVerified, &["pkcs7", "openpgp"], Some("a reason")).unwrap(),
+            refusal(ErrorKind::NotVerified, &["pkcs7", "openpgp"], Some("a reason")).unwrap(),
             format!("{} (a reason)", against)
         );
         for kind in [
             ErrorKind::TooManySignatures,
             ErrorKind::Manifest(uapi16::ManifestProblem::NotJson),
         ] {
-            assert_eq!(said(kind, &["pkcs7"], Some("a reason")), None);
+            assert_eq!(refusal(kind, &["pkcs7"], Some("a reason")), None);
         }
     }
 
@@ -356,8 +356,8 @@ mod tests {
         assert_eq!(file(&["-"]), None);
         assert_eq!(file(&["./-"]), Some("./-".into()));
         assert_eq!(file(&["--", "--help"]), Some("--help".into()));
-        assert_eq!(refusal(&[]), "missing argument MANIFEST");
-        assert_eq!(refusal(&["manifest", "dir"]), r#"unexpected argument "dir""#);
+        assert_eq!(argument_refusal(&[]), "missing argument MANIFEST");
+        assert_eq!(argument_refusal(&["manifest", "dir"]), r#"unexpected argument "dir""#);
     }
 
     #[test]
@@ -368,18 +368,27 @@ mod tests {
         assert!(asks_for_help(&["manifest", "--help", "--frob"]));
         assert!(asks_for_help(&["manifest", "-h", "--frob"]));
         assert_eq!(
-            refusal(&["--help=yes"]),
+            argument_refusal(&["--help=yes"]),
             r#"unexpected argument for option '--help': "yes""#
         );
-        assert_eq!(refusal(&["-h=yes"]), r#"unexpected argument for option '-h': "yes""#);
+        assert_eq!(
+            argument_refusal(&["-h=yes"]),
+            r#"unexpected argument for option '-h': "yes""#
+        );
         // The options of generate are none of check.
         assert_eq!(
-            refusal(&["--cross-mounts", "manifest"]),
+            argument_refusal(&["--cross-mounts", "manifest"]),
             "invalid option '--cross-mounts'"
         );
-        assert_eq!(refusal(&["--features=help"]), "invalid option '--features'");
-        assert_eq!(refusal(&["--private-key=k", "m"]), "invalid option '--private-key'");
-        assert_eq!(refusal(&["m", "--verify"]), "missing argument for option '--verify'");
+        assert_eq!(argument_refusal(&["--features=help"]), "invalid option '--features'");
+        assert_eq!(
+            argument_refusal(&["--private-key=k", "m"]),
+            "invalid option '--private-key'"
+        );
+        assert_eq!(
+            argument_refusal(&["m", "--verify"]),
+            "missing argument for option '--verify'"
+        );
     }
 
     #[test]

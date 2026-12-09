@@ -67,7 +67,7 @@ pub(crate) struct Model {
 /// verdict that counted.
 #[derive(Clone, Copy, Debug, Default)]
 struct Tally {
-    came: u64,
+    signatures: u64,
     verified: u64,
     declined: u64,
     bad: u64,
@@ -388,7 +388,7 @@ impl Case {
                 false => tallies.iter().all(|tally| tally.verified == 0),
             };
             let tally = &mut tallies[at];
-            tally.came += 1;
+            tally.signatures += 1;
             match verdict(index).filter(|_| wanted) {
                 Some(VerdictKind::Verified) => tally.verified += 1,
                 Some(VerdictKind::Declined) => tally.declined += 1,
@@ -404,7 +404,7 @@ impl Case {
                 None => String::new(),
             }
         };
-        let missing: Vec<usize> = (0..ours.len()).filter(|&at| tallies[at].came == 0).collect();
+        let missing: Vec<usize> = (0..ours.len()).filter(|&at| tallies[at].signatures == 0).collect();
         let unsigned = match every {
             true => !missing.is_empty(),
             false => missing.len() == ours.len(),
@@ -427,15 +427,19 @@ impl Case {
             return None;
         }
         let mut message = format!("no signature object of {} verified: ", named(&unverified));
-        let came: Vec<usize> = unverified.iter().copied().filter(|&at| tallies[at].came > 0).collect();
-        for (i, &at) in came.iter().enumerate() {
+        let signed: Vec<usize> = unverified
+            .iter()
+            .copied()
+            .filter(|&at| tallies[at].signatures > 0)
+            .collect();
+        for (i, &at) in signed.iter().enumerate() {
             let tally = tallies[at];
             if i > 0 {
                 message.push_str("; ");
             }
             match unverified.len() {
-                1 => message.push_str(&format!("{} came", tally.came)),
-                _ => message.push_str(&format!("{} of {} came", tally.came, ours[at].escape_debug())),
+                1 => message.push_str(&format!("{} came", tally.signatures)),
+                _ => message.push_str(&format!("{} of {} came", tally.signatures, ours[at].escape_debug())),
             }
             if tally.bad > 0 {
                 message.push_str(&format!(", {} bad", tally.bad));
@@ -446,7 +450,7 @@ impl Case {
                     tally.declined
                 ));
             }
-            let without = tally.came - tally.verified - tally.declined - tally.bad;
+            let without = tally.signatures - tally.verified - tally.declined - tally.bad;
             if without > 0 {
                 message.push_str(&format!(", {} without a verdict", without));
             }
