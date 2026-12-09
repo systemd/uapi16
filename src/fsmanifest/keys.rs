@@ -262,8 +262,8 @@ mod tests {
             line(&[&longest[..], b"\r"].concat()).unwrap().as_deref(),
             Some(&longest[..])
         );
-        let said = line(&[&longest[..], b"a\n"].concat()).unwrap_err().to_string();
-        assert_eq!(said, format!("longer than {} bytes", MAX_PASSPHRASE));
+        let message = line(&[&longest[..], b"a\n"].concat()).unwrap_err().to_string();
+        assert_eq!(message, format!("longer than {} bytes", MAX_PASSPHRASE));
     }
 
     #[test]

@@ -195,14 +195,14 @@ impl<'a> Subject<'a> {
         }
     }
 
-    /// The message of an error about the object that says `said`. Where
+    /// The message of an error about the object that says `message`. Where
     /// the object is in a record, the error names the record and the
-    /// object, and the message is `said` alone. Otherwise the message says
+    /// object, and the message is `message` alone. Otherwise the message says
     /// in front which object it is about.
-    pub(crate) fn says(self, said: impl fmt::Display) -> String {
+    pub(crate) fn says(self, message: impl fmt::Display) -> String {
         match self.record_number {
-            Some(_) => said.to_string(),
-            None => format!("{}: {}", self, said),
+            Some(_) => message.to_string(),
+            None => format!("{}: {}", self, message),
         }
     }
 
@@ -1592,7 +1592,7 @@ impl<'a> RecordDecoder<'a> {
         key: &str,
         contents: Option<usize>,
     ) -> Result<(), A::Error> {
-        let Some(name) = ExtensionName::of_key(key) else {
+        let Some(name) = ExtensionName::from_key(key) else {
             return members.skip(&mut self.json);
         };
         let value: &'a RawValue = members.value(PhantomData)?;
@@ -4657,8 +4657,8 @@ mod tests {
                 let e = refused(&record);
                 assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NotJson), "{}", e);
                 let byte = front.len() + r#""xA":"#.len() + at;
-                let said = format!("the record is not valid JSON: number out of range at byte {}", byte);
-                assert!(e.to_string().ends_with(&said), "{}: {}", record, e);
+                let expected = format!("the record is not valid JSON: number out of range at byte {}", byte);
+                assert!(e.to_string().ends_with(&expected), "{}: {}", record, e);
             }
         }
         for value in [

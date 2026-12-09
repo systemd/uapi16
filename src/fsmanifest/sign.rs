@@ -326,7 +326,7 @@ mod tests {
                     eprintln!("skipping new_signatures_are_checked: {}", problem);
                     return;
                 }
-                Err(Failure::Message(said)) => assert!(!verifies && said == "NotVerified", "{}", said),
+                Err(Failure::Message(message)) => assert!(!verifies && message == "NotVerified", "{}", message),
                 Ok(signed) => {
                     assert!(verifies);
                     let objects = Reader::open(&signed[..]).collect::<Result<Vec<_>, _>>().unwrap();

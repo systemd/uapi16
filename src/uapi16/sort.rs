@@ -2636,15 +2636,18 @@ mod tests {
             .env(RUNS, most.to_string())
             .output()
             .unwrap();
-        let said = String::from_utf8_lossy(&output.stdout);
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success(),
             "{}\n{}",
-            said,
+            stdout,
             String::from_utf8_lossy(&output.stderr)
         );
         // The harness can have its own words in front on the same line.
-        if let Some(measured) = said.lines().find_map(|line| line.find(MEASURED).map(|at| &line[at..])) {
+        if let Some(measured) = stdout
+            .lines()
+            .find_map(|line| line.find(MEASURED).map(|at| &line[at..]))
+        {
             println!("{}", measured);
         }
     }

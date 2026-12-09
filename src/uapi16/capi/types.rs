@@ -1224,21 +1224,23 @@ pub(super) enum uapi16_validity_t {
     UAPI16_VALIDITY_REVOKED = 1,
 }
 
+impl From<Validity> for uapi16_validity_t {
+    /// What C has for the state `validity`. The match has every state, so
+    /// one that is added does not build until it is here.
+    fn from(validity: Validity) -> uapi16_validity_t {
+        match validity {
+            Validity::Good => uapi16_validity_t::UAPI16_VALIDITY_GOOD,
+            Validity::Revoked => uapi16_validity_t::UAPI16_VALIDITY_REVOKED,
+        }
+    }
+}
+
 impl uapi16_validity_t {
     /// Every state, as C has it and as Rust has it.
     pub(super) const ALL: [(uapi16_validity_t, Validity); 2] = [
         (uapi16_validity_t::UAPI16_VALIDITY_GOOD, Validity::Good),
         (uapi16_validity_t::UAPI16_VALIDITY_REVOKED, Validity::Revoked),
     ];
-
-    /// What C has for the state `validity`. The match has every state, so
-    /// one that is added does not build until it is here.
-    pub(super) fn of(validity: Validity) -> uapi16_validity_t {
-        match validity {
-            Validity::Good => uapi16_validity_t::UAPI16_VALIDITY_GOOD,
-            Validity::Revoked => uapi16_validity_t::UAPI16_VALIDITY_REVOKED,
-        }
-    }
 
     /// The state a caller in C passes as `validity`, a number of
     /// uapi16_validity_t. One that this library doesn't have can be a state
@@ -1295,6 +1297,18 @@ pub(super) type RefusedNumber = u64;
 /// cbindgen:no-export
 pub(super) type ValidityNumber = u64;
 
+impl From<Option<bool>> for uapi16_read_only_t {
+    /// What C has for what a file object says of `readOnly`. The match
+    /// has every answer.
+    fn from(read_only: Option<bool>) -> uapi16_read_only_t {
+        match read_only {
+            None => uapi16_read_only_t::UAPI16_READ_ONLY_UNSTATED,
+            Some(false) => uapi16_read_only_t::UAPI16_READ_ONLY_NO,
+            Some(true) => uapi16_read_only_t::UAPI16_READ_ONLY_YES,
+        }
+    }
+}
+
 impl uapi16_read_only_t {
     /// Every answer, as C has it and as Rust has it.
     pub(super) const ALL: [(uapi16_read_only_t, Option<bool>); 3] = [
@@ -1303,22 +1317,31 @@ impl uapi16_read_only_t {
         (uapi16_read_only_t::UAPI16_READ_ONLY_YES, Some(true)),
     ];
 
-    /// What C has for what a file object says of `readOnly`. The match
-    /// has every answer.
-    pub(super) fn of(read_only: Option<bool>) -> uapi16_read_only_t {
-        match read_only {
-            None => uapi16_read_only_t::UAPI16_READ_ONLY_UNSTATED,
-            Some(false) => uapi16_read_only_t::UAPI16_READ_ONLY_NO,
-            Some(true) => uapi16_read_only_t::UAPI16_READ_ONLY_YES,
-        }
-    }
-
     /// What a file object says of `readOnly` for the number `read_only` of
     /// a caller. A number that is none of the enum fails.
     pub(super) fn rust_of(read_only: ReadOnlyNumber) -> Result<Option<bool>, uapi16_error> {
         let mut all = uapi16_read_only_t::ALL.into_iter();
         let found = all.find(|(c, _)| *c as ReadOnlyNumber == read_only);
         found.map(|(_, rust)| rust).ok_or_else(uapi16_error::misuse)
+    }
+}
+
+impl From<Option<Refused>> for uapi16_refused_t {
+    /// What C has for the refusal `refused`, or for none. The match has
+    /// every refusal, so one that is added does not build until it is
+    /// here.
+    fn from(refused: Option<Refused>) -> uapi16_refused_t {
+        match refused {
+            None => uapi16_refused_t::UAPI16_REFUSED_NONE,
+            Some(Refused::UrlScheme) => uapi16_refused_t::UAPI16_REFUSED_URL_SCHEME,
+            Some(Refused::IdentityEncoding) => uapi16_refused_t::UAPI16_REFUSED_IDENTITY_ENCODING,
+            Some(Refused::NoFile) => uapi16_refused_t::UAPI16_REFUSED_NO_FILE,
+            Some(Refused::Encoding) => uapi16_refused_t::UAPI16_REFUSED_ENCODING,
+            Some(Refused::ClientHeaderField) => uapi16_refused_t::UAPI16_REFUSED_CLIENT_HEADER_FIELD,
+            Some(Refused::Unverifiable) => uapi16_refused_t::UAPI16_REFUSED_UNVERIFIABLE,
+            Some(Refused::Part) => uapi16_refused_t::UAPI16_REFUSED_PART,
+            Some(Refused::ShortLiteral) => uapi16_refused_t::UAPI16_REFUSED_SHORT_LITERAL,
+        }
     }
 }
 
@@ -1339,23 +1362,6 @@ impl uapi16_refused_t {
         (uapi16_refused_t::UAPI16_REFUSED_PART, c"part"),
         (uapi16_refused_t::UAPI16_REFUSED_SHORT_LITERAL, c"shortLiteral"),
     ];
-
-    /// What C has for the refusal `refused`, or for none. The match has
-    /// every refusal, so one that is added does not build until it is
-    /// here.
-    pub(super) fn of(refused: Option<Refused>) -> uapi16_refused_t {
-        match refused {
-            None => uapi16_refused_t::UAPI16_REFUSED_NONE,
-            Some(Refused::UrlScheme) => uapi16_refused_t::UAPI16_REFUSED_URL_SCHEME,
-            Some(Refused::IdentityEncoding) => uapi16_refused_t::UAPI16_REFUSED_IDENTITY_ENCODING,
-            Some(Refused::NoFile) => uapi16_refused_t::UAPI16_REFUSED_NO_FILE,
-            Some(Refused::Encoding) => uapi16_refused_t::UAPI16_REFUSED_ENCODING,
-            Some(Refused::ClientHeaderField) => uapi16_refused_t::UAPI16_REFUSED_CLIENT_HEADER_FIELD,
-            Some(Refused::Unverifiable) => uapi16_refused_t::UAPI16_REFUSED_UNVERIFIABLE,
-            Some(Refused::Part) => uapi16_refused_t::UAPI16_REFUSED_PART,
-            Some(Refused::ShortLiteral) => uapi16_refused_t::UAPI16_REFUSED_SHORT_LITERAL,
-        }
-    }
 
     /// The name of the refusal with the number `refused`, and "unknown"
     /// for a number that is none.
@@ -1406,9 +1412,9 @@ const _: () = {
     }
 };
 
-impl uapi16_name_order_t {
+impl From<Ordering> for uapi16_name_order_t {
     /// What C has for the ordering `ordering` of two names.
-    fn of(ordering: Ordering) -> uapi16_name_order_t {
+    fn from(ordering: Ordering) -> uapi16_name_order_t {
         match ordering {
             Ordering::Less => uapi16_name_order_t::UAPI16_NAME_BEFORE,
             Ordering::Equal => uapi16_name_order_t::UAPI16_NAME_SAME,
@@ -1464,10 +1470,10 @@ impl ManifestProblem {
     }
 }
 
-impl uapi16_manifest_problem_t {
+impl From<ManifestProblem> for uapi16_manifest_problem_t {
     /// The number C has for the rule `problem`. The match has every rule,
     /// so one that is added does not build until it is here.
-    pub(super) fn of(problem: ManifestProblem) -> uapi16_manifest_problem_t {
+    fn from(problem: ManifestProblem) -> uapi16_manifest_problem_t {
         use uapi16_manifest_problem_t::*;
         match problem {
             ManifestProblem::NotJson => UAPI16_MANIFEST_PROBLEM_NOT_JSON,
@@ -1502,13 +1508,15 @@ impl uapi16_manifest_problem_t {
             ManifestProblem::InvalidExtendedAttributes => UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES,
         }
     }
+}
 
+impl uapi16_manifest_problem_t {
     /// The rule a caller in C passes as `problem`, a number of
     /// uapi16_manifest_problem_t. None for a number that is no rule of
     /// this library, 0 among them.
     fn rust_of(problem: ManifestProblemNumber) -> Option<ManifestProblem> {
         let mut all = ManifestProblem::ALL.iter().copied();
-        all.find(|&rust| uapi16_manifest_problem_t::of(rust) as ManifestProblemNumber == problem)
+        all.find(|&rust| uapi16_manifest_problem_t::from(rust) as ManifestProblemNumber == problem)
     }
 }
 
@@ -1592,7 +1600,7 @@ impl uapi16_feature_t {
 
     /// The number C has for the single feature `feature`, as an error
     /// names one.
-    pub(super) fn of(feature: Features) -> Option<uapi16_feature_t> {
+    pub(super) fn from_features(feature: Features) -> Option<uapi16_feature_t> {
         let mut all = uapi16_feature_t::ALL.into_iter();
         all.find(|c| c.rust() == Some(feature))
     }
@@ -1690,7 +1698,7 @@ impl uapi16_name_problem_t {
     /// where one is taken has none: no name gets here that way. A caller
     /// in C passes whole names, and the kernel lists no name with a slash
     /// in a directory.
-    pub(super) fn of(problem: NameProblem) -> Option<uapi16_name_problem_t> {
+    pub(super) fn from_problem(problem: NameProblem) -> Option<uapi16_name_problem_t> {
         Some(match problem {
             NameProblem::NotUtf8 => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NOT_UTF8,
             NameProblem::Empty => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_EMPTY,
@@ -1702,6 +1710,17 @@ impl uapi16_name_problem_t {
             NameProblem::DotComponent => uapi16_name_problem_t::UAPI16_NAME_PROBLEM_DOT_COMPONENT,
             NameProblem::Separator => return None,
         })
+    }
+}
+
+impl From<Option<Order>> for uapi16_order_t {
+    /// The number C has for the order `order`, or for none. The match has
+    /// every order, so one that is added does not build until it is here.
+    fn from(order: Option<Order>) -> uapi16_order_t {
+        match order {
+            None => uapi16_order_t::UAPI16_ORDER_NONE,
+            Some(Order::Codepoint) => uapi16_order_t::UAPI16_ORDER_CODEPOINT,
+        }
     }
 }
 
@@ -1721,15 +1740,6 @@ impl uapi16_order_t {
         all.find(|(c, _)| *c as OrderNumber == order)
             .map(|(_, rust)| rust)
             .ok_or_else(uapi16_error::unknown)
-    }
-
-    /// The number C has for the order `order`, or for none. The match has
-    /// every order, so one that is added does not build until it is here.
-    pub(super) fn of(order: Option<Order>) -> uapi16_order_t {
-        match order {
-            None => uapi16_order_t::UAPI16_ORDER_NONE,
-            Some(Order::Codepoint) => uapi16_order_t::UAPI16_ORDER_CODEPOINT,
-        }
     }
 }
 
@@ -1859,7 +1869,7 @@ pub(super) unsafe extern "C" fn uapi16_name_compare(name: *const c_char, other: 
     // they are compared.
     let (name, other) = unsafe { (name.lossy(), other.lossy()) };
     // The three numbers of uapi16_name_order_t are small.
-    uapi16_name_order_t::of(NamePair::new(&name, &other).ordering()) as c_int
+    uapi16_name_order_t::from(NamePair::new(&name, &other).ordering()) as c_int
 }
 
 /// The name the specification has for the feature `feature`, such as
@@ -1883,7 +1893,7 @@ pub(super) unsafe extern "C" fn uapi16_feature_from_name(name: *const c_char) ->
     let name = unsafe { Text::new(name) };
     let name = name.get().ok().and_then(|name| name.into_string().ok());
     let feature = name.and_then(|name| name.parse::<Features>().ok());
-    let feature = feature.and_then(uapi16_feature_t::of);
+    let feature = feature.and_then(uapi16_feature_t::from_features);
     feature.unwrap_or(uapi16_feature_t::UAPI16_FEATURE_NONE) as FeatureNumber
 }
 

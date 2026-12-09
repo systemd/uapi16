@@ -534,7 +534,7 @@ impl InvalidValue {
     }
 
     /// The string `text`, which is none of what `expected` says.
-    pub(crate) fn of_text(expected: &'static str, text: &str) -> InvalidValue {
+    pub(crate) fn with_text(expected: &'static str, text: &str) -> InvalidValue {
         InvalidValue {
             expected,
             text: Some(text.to_owned()),
@@ -945,8 +945,8 @@ impl Error {
     /// its Display names: for an error about the same record that says what
     /// this one said, such as the one of a call on a reader that this one
     /// ended.
-    pub(crate) fn said(&self) -> impl fmt::Display + '_ {
-        Said(self)
+    pub(crate) fn message(&self) -> impl fmt::Display + '_ {
+        Message(self)
     }
 }
 
@@ -965,15 +965,15 @@ impl fmt::Display for Error {
             }
             f.write_str(": ")?;
         }
-        fmt::Display::fmt(&self.said(), f)
+        fmt::Display::fmt(&self.message(), f)
     }
 }
 
 /// What an error says, without the record it is about, see
-/// [`Error::said`].
-struct Said<'a>(&'a Error);
+/// [`Error::message`].
+struct Message<'a>(&'a Error);
 
-impl fmt::Display for Said<'_> {
+impl fmt::Display for Message<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Error(inner) = self.0;
         match (&inner.kind, &inner.cause) {
@@ -1199,13 +1199,13 @@ mod tests {
             }
         }
         let chain = |e: &Error| {
-            let mut said = vec![e.to_string()];
+            let mut messages = vec![e.to_string()];
             let mut next = std::error::Error::source(e);
             while let Some(source) = next {
-                said.push(source.to_string());
+                messages.push(source.to_string());
                 next = source.source();
             }
-            said
+            messages
         };
         let e = Error::from(io::Error::other(Above(Below)));
         assert_eq!(chain(&e), ["above", "below"]);
@@ -1268,7 +1268,7 @@ mod tests {
     /// record alone. One about no record says what it says.
     #[test]
     fn errors_name_their_records() {
-        let said = |record_number: Option<u64>, name: Option<&str>| {
+        let message_for = |record_number: Option<u64>, name: Option<&str>| {
             let e = Error::manifest(ManifestProblem::Contradiction, "it is wrong".to_string());
             let e = e.in_record(record_number);
             match name {
@@ -1277,12 +1277,18 @@ mod tests {
             }
             .to_string()
         };
-        assert_eq!(said(Some(5), Some("a/b")), "manifest record 5 (a/b): it is wrong");
-        assert_eq!(said(Some(5), Some("a\nb")), "manifest record 5 (a\\nb): it is wrong");
-        assert_eq!(said(Some(5), None), "manifest record 5: it is wrong");
-        assert_eq!(said(Some(0), Some("")), "manifest record 0: it is wrong");
-        assert_eq!(said(None, Some("a/b")), "it is wrong");
-        assert_eq!(said(None, None), "it is wrong");
+        assert_eq!(
+            message_for(Some(5), Some("a/b")),
+            "manifest record 5 (a/b): it is wrong"
+        );
+        assert_eq!(
+            message_for(Some(5), Some("a\nb")),
+            "manifest record 5 (a\\nb): it is wrong"
+        );
+        assert_eq!(message_for(Some(5), None), "manifest record 5: it is wrong");
+        assert_eq!(message_for(Some(0), Some("")), "manifest record 0: it is wrong");
+        assert_eq!(message_for(None, Some("a/b")), "it is wrong");
+        assert_eq!(message_for(None, None), "it is wrong");
         // An I/O error says what its cause says, behind the record.
         let io = Error::from(io::Error::from_raw_os_error(libc::EIO)).in_record(2);
         let cause = io::Error::from_raw_os_error(libc::EIO);

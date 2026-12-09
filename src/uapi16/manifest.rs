@@ -632,10 +632,10 @@ impl<W, V> ManifestWriter<W, V> {
 impl<W> ManifestWriter<W> {
     /// The same writer, with `verifier`, a verifier of the C API, which it
     /// takes for none until uapi16_manifest_writer_set_verifier() sets it
-    /// in place, see [`ManifestWriter::set_verifier_of`]: the C API has one
+    /// in place, see [`ManifestWriter::set_c_verifier`]: the C API has one
     /// type for its verifier.
     #[cfg(feature = "capi")]
-    pub(crate) fn of_caller<V>(self, verifier: V) -> ManifestWriter<W, V> {
+    pub(crate) fn with_inert_verifier<V>(self, verifier: V) -> ManifestWriter<W, V> {
         let ManifestWriter {
             walker,
             out,
@@ -679,7 +679,7 @@ impl<W: Write> ManifestWriter<W> {
         // The writer asks the verifier for its mechanisms once, here. It
         // writes no signed part before finish_signed_part(), so the verifier
         // takes all of it.
-        let (judging, refused) = match WriterVerifier::of(&verifier, true) {
+        let (judging, refused) = match WriterVerifier::new(&verifier, true) {
             Ok(judging) => (Some(judging), None),
             Err(e) => (None, Some(e)),
         };
@@ -922,11 +922,11 @@ impl<W: Write, V> ManifestWriter<W, V> {
 
     /// Takes `verifier`, a verifier of the C API, which judges as `judging`
     /// says, in place of the one that the writer was made with, which judged
-    /// nothing, see [`ManifestWriter::of_caller`]. `judging` has the
+    /// nothing, see [`ManifestWriter::with_inert_verifier`]. `judging` has the
     /// mechanisms checked already, as in C, where what the call is given
     /// comes first. A writer takes one verifier.
     #[cfg(feature = "capi")]
-    pub(crate) fn set_verifier_of(&mut self, verifier: V, judging: WriterVerifier<V>) -> Result<(), Error> {
+    pub(crate) fn set_c_verifier(&mut self, verifier: V, judging: WriterVerifier<V>) -> Result<(), Error> {
         self.check_ended()?;
         if self.judging.is_some() {
             let message = "the writer has a verifier, and takes one";
@@ -956,7 +956,7 @@ impl<W: Write, V> ManifestWriter<W, V> {
     fn check_ended(&mut self) -> Result<(), Error> {
         if let Some(error) = self.refused.take() {
             if self.failed.is_none() {
-                let message = format!("an earlier call failed: {}", error.said());
+                let message = format!("an earlier call failed: {}", error.message());
                 self.failed = Some(Error::new(ErrorKind::Ended, message));
             }
             if let Some(new_file) = &self.new_file {
@@ -965,7 +965,7 @@ impl<W: Write, V> ManifestWriter<W, V> {
             return Err(error);
         }
         match &self.failed {
-            Some(failed) => Err(Error::new(ErrorKind::Ended, failed.said().to_string())),
+            Some(failed) => Err(Error::new(ErrorKind::Ended, failed.message().to_string())),
             None => Ok(()),
         }
     }
@@ -1268,7 +1268,7 @@ impl<W: Write> SignedManifestWriter<W> {
     /// [`ErrorKind::InvalidArgument`] and ends the writer.
     pub fn with_verifier<V: Write + SignatureVerifier>(self, verifier: V) -> SignedManifestWriter<W, V> {
         // The writer asks the verifier for its mechanisms once, here.
-        let (judging, refused) = match WriterVerifier::of(&verifier, false) {
+        let (judging, refused) = match WriterVerifier::new(&verifier, false) {
             Ok(judging) => (Some(judging), None),
             Err(e) => (None, Some(e)),
         };
@@ -1367,7 +1367,7 @@ impl<W: Write, V> SignedManifestWriter<W, V> {
                 Ok(()) => {}
                 Err(Untaken::Refused(e)) => return Err(e),
                 Err(Untaken::Failed(e)) => {
-                    let message = format!("an earlier add failed: {}", e.said());
+                    let message = format!("an earlier add failed: {}", e.message());
                     self.failed = Some(Error::new(ErrorKind::Ended, message).in_record(e.record_number()));
                     return Err(e);
                 }
@@ -1448,12 +1448,12 @@ impl<W: Write, V> SignedManifestWriter<W, V> {
     }
 
     /// Takes `verifier`, a verifier of the C API, which judges as `judging`
-    /// says, as [`ManifestWriter::set_verifier_of`] does. The signed part is
+    /// says, as [`ManifestWriter::set_c_verifier`] does. The signed part is
     /// written by now, so the verifier takes none of it. A writer takes one
     /// verifier, also where the [`ManifestWriter`] had one, and none once
     /// its verifier failed.
     #[cfg(feature = "capi")]
-    pub(crate) fn set_verifier_of(&mut self, verifier: V, judging: WriterVerifier<V>) -> Result<(), Error> {
+    pub(crate) fn set_c_verifier(&mut self, verifier: V, judging: WriterVerifier<V>) -> Result<(), Error> {
         self.check_ended()?;
         if self.judging.is_some() {
             let message = "the writer has a verifier, and takes one";
@@ -1487,14 +1487,14 @@ impl<W: Write, V> SignedManifestWriter<W, V> {
     pub(crate) fn check_ended(&mut self) -> Result<(), Error> {
         if let Some(error) = self.refused.take() {
             if self.failed.is_none() {
-                let message = format!("an earlier call failed: {}", error.said());
+                let message = format!("an earlier call failed: {}", error.message());
                 self.failed = Some(Error::new(ErrorKind::Ended, message));
             }
             return Err(error);
         }
         match &self.failed {
             Some(failed) => {
-                Err(Error::new(ErrorKind::Ended, failed.said().to_string()).in_record(failed.record_number()))
+                Err(Error::new(ErrorKind::Ended, failed.message().to_string()).in_record(failed.record_number()))
             }
             None => Ok(()),
         }
@@ -2464,7 +2464,7 @@ mod tests {
             writer
         };
         let invalid = |e: Error| assert_eq!(e.kind(), ErrorKind::InvalidArgument, "{}", e);
-        let before = writer("before").with_verifier(testing::Script::of(&["pkcs7"]));
+        let before = writer("before").with_verifier(testing::Script::new(&["pkcs7"]));
         let mut tee = Vec::new();
         let (mut signed, _) = before.finish_signed_part(&mut tee).unwrap();
         assert_eq!(signed.verifier().signed, tee);
@@ -2484,7 +2484,7 @@ mod tests {
         // takes none of the signed part.
         let (mut signed, _) = writer("after").finish_signed_part(io::sink()).unwrap();
         signed.add_signature(&judged_by("pkcs7", "bad")).unwrap();
-        let mut signed = signed.with_verifier(testing::Script::of(&["pkcs7"]));
+        let mut signed = signed.with_verifier(testing::Script::new(&["pkcs7"]));
         let e = signed.add_signature(&judged_by("pkcs7", "declined")).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::NotVerified);
         signed.add_signature(&good).unwrap();
@@ -2492,7 +2492,7 @@ mod tests {
         signed.finish().unwrap();
 
         // What it refused doesn't count.
-        let refused = writer("refused").with_verifier(testing::Script::of(&["pkcs7"]));
+        let refused = writer("refused").with_verifier(testing::Script::new(&["pkcs7"]));
         let (mut signed, _) = refused.finish_signed_part(io::sink()).unwrap();
         assert_eq!(
             signed.add_signature(&judged_by("pkcs7", "bad")).unwrap_err().kind(),
@@ -2502,7 +2502,7 @@ mod tests {
 
         // A verifier that fails ends the writer.
         let (signed, _) = writer("failed").finish_signed_part(io::sink()).unwrap();
-        let mut signed = signed.with_verifier(testing::Script::of(&["pkcs7"]));
+        let mut signed = signed.with_verifier(testing::Script::new(&["pkcs7"]));
         let e = signed.add_signature(&judged_by("pkcs7", "fail")).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Callback);
         let ended = signed.add_signature(&good).unwrap_err();
@@ -2520,7 +2520,7 @@ mod tests {
         // the new file goes. That comes first, before what the call is
         // given.
         for mechanisms in [&[][..], &["pkcs7\u{fffe}"][..]] {
-            let mut none = writer("none").with_verifier(testing::Script::of(mechanisms));
+            let mut none = writer("none").with_verifier(testing::Script::new(mechanisms));
             invalid(none.add_object(&FileObject::new(testing::name("b"))).unwrap_err());
             let e = none.add_root(&RootObject::default()).unwrap_err();
             assert!(
@@ -2529,14 +2529,14 @@ mod tests {
                 e
             );
             assert_eq!(none.finish().unwrap_err().kind(), ErrorKind::Ended);
-            let none = writer("none").with_verifier(testing::Script::of(mechanisms));
+            let none = writer("none").with_verifier(testing::Script::new(mechanisms));
             invalid(none.finish_signed_part(io::sink()).unwrap_err());
-            let none = writer("none").with_verifier(testing::Script::of(mechanisms));
+            let none = writer("none").with_verifier(testing::Script::new(mechanisms));
             let e = none.add_tree(&dir, AddFlags::NONE).unwrap_err();
             assert_eq!(e.error().kind(), ErrorKind::InvalidArgument, "{}", e);
             assert!(e.into_inner().is_none());
             let (signed, _) = writer("none").finish_signed_part(io::sink()).unwrap();
-            let mut signed = signed.with_verifier(testing::Script::of(mechanisms));
+            let mut signed = signed.with_verifier(testing::Script::new(mechanisms));
             invalid(signed.add_signature(&good).unwrap_err());
             assert_eq!(signed.add_signature(&good).unwrap_err().kind(), ErrorKind::Ended);
             assert_eq!(
@@ -2913,8 +2913,8 @@ mod tests {
             return;
         }
         // What the test said where it ran again, such as that it skipped.
-        let said = String::from_utf8_lossy(&output.stderr);
-        if let Some(skipped) = said.lines().find(|line| line.starts_with("skipping")) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(skipped) = stderr.lines().find(|line| line.starts_with("skipping")) {
             eprintln!("{}", skipped);
         }
         // A test binary that runs no test succeeds as well.
@@ -2987,7 +2987,7 @@ mod tests {
         let new_file = writer.new_file.as_ref().unwrap();
         let (inode, _) = new_file.named_file().unwrap().expect("fuse-overlayfs has no O_TMPFILE");
         let inode_of = |name: &str| {
-            let status = Status::of(open_path(&dir.join(name)).as_fd()).unwrap();
+            let status = Status::stat(open_path(&dir.join(name)).as_fd()).unwrap();
             status.identity.inode_id()
         };
         let mut files: Vec<String> = (0..LOWER_FILES).map(|i| format!("f{}", i)).collect();
@@ -3485,7 +3485,10 @@ mod tests {
         assert_eq!((root.features(), root.file_system().label()), (features, None));
         let (uuid, serial) = (root.file_system().uuid(), root.file_system().fat_serial());
         assert!(uuid.is_none() || serial.is_none());
-        let asked = Entry::of(open_path(&tree.0).as_fd()).unwrap().reopen(None).unwrap();
+        let asked = Entry::from_fd(open_path(&tree.0).as_fd())
+            .unwrap()
+            .reopen(None)
+            .unwrap();
         let unread = asked.fs_kind().unwrap().can_have_uuid() && asked.fs_uuid().unwrap().is_none();
         assert_eq!(omitted, u64::from(unread));
         let (root, omitted) = walk(Features::DEFAULT | Features::FS_UUID);
@@ -3520,7 +3523,7 @@ mod tests {
             let tree = Path::new(&dir);
             let file_system = rustix::fs::statfs(tree).unwrap();
             assert_eq!(crate::sys::fs_magic(file_system.f_type), magic, "{}", variable);
-            let asked = Entry::of(open_path(tree).as_fd()).unwrap().reopen(None).unwrap();
+            let asked = Entry::from_fd(open_path(tree).as_fd()).unwrap().reopen(None).unwrap();
             assert_eq!(asked.fs_kind().unwrap(), kind, "{}", variable);
             // What the kernel tells: nothing of btrfs and exFAT, and the
             // UUID of ext4 since Linux 6.9.
@@ -3616,7 +3619,7 @@ mod tests {
         if let Some(dir) = std::env::var_os(RAMFS_DIR) {
             let tree = Path::new(&dir).join("mount");
             // The mount is asked as a walk asks the root of a tree.
-            let asked = Entry::of(open_path(&tree).as_fd()).unwrap().reopen(None).unwrap();
+            let asked = Entry::from_fd(open_path(&tree).as_fd()).unwrap().reopen(None).unwrap();
             if matches!(asked.fs_uuid().unwrap(), Some(FsUuid::Uuid(_))) {
                 eprintln!("skipping: a ramfs has a UUID here");
                 return;
@@ -3676,8 +3679,8 @@ mod tests {
             .output()
             .unwrap();
         // What the test said where it ran again, such as that it skipped.
-        let said = String::from_utf8_lossy(&output.stderr);
-        if let Some(skipped) = said.lines().find(|line| line.starts_with("skipping")) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(skipped) = stderr.lines().find(|line| line.starts_with("skipping")) {
             eprintln!("{}", skipped);
         }
         // A test binary that runs no test succeeds as well.
@@ -3838,7 +3841,7 @@ mod tests {
         // its DOS attributes and its volume serial number. That it has no
         // UUID is an answer, which keeps the feature declared, and its label
         // goes where it can't tell it.
-        let asked = Entry::of(open_path(&tree).as_fd()).unwrap().reopen(None).unwrap();
+        let asked = Entry::from_fd(open_path(&tree).as_fd()).unwrap().reopen(None).unwrap();
         let labelled = matches!(
             asked.fs_label().unwrap(),
             Some(crate::sys::FsLabel::Label(_) | crate::sys::FsLabel::Empty)
@@ -4208,7 +4211,7 @@ mod tests {
             let descriptor = format!("/proc/self/fd/{}", file.descriptor);
             rustix::fs::open(descriptor, OFlags::PATH | OFlags::CLOEXEC, rustix::fs::Mode::empty()).unwrap()
         };
-        let size = |handle: &OwnedFd| Status::of(handle.as_fd()).unwrap().size;
+        let size = |handle: &OwnedFd| Status::stat(handle.as_fd()).unwrap().size;
         // Every end of a writer of create_at(), and two of a writer of
         // open(), which give back where there is no new file: a finish()
         // that returns, and a walk that fails.

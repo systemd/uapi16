@@ -36,9 +36,9 @@ pub(super) struct uapi16_signature_object {
 
 impl Object for uapi16_signature_object {}
 
-impl uapi16_signature_object {
+impl From<SignatureObject> for uapi16_signature_object {
     /// The object of this process for the signature object `signature`.
-    pub(super) fn of(signature: SignatureObject) -> uapi16_signature_object {
+    fn from(signature: SignatureObject) -> uapi16_signature_object {
         uapi16_signature_object {
             signature,
             mechanism: OnceBox::new(),
@@ -46,11 +46,13 @@ impl uapi16_signature_object {
             process: Process::current(),
         }
     }
+}
 
+impl uapi16_signature_object {
     /// What uapi16_signature_object_new() does with the copy of the
     /// mechanism it is given.
     pub(super) fn new(mechanism: String) -> uapi16_signature_object {
-        uapi16_signature_object::of(SignatureObject::new(mechanism))
+        uapi16_signature_object::from(SignatureObject::new(mechanism))
     }
 
     /// What uapi16_signature_object_set_mechanism() does with the copy of

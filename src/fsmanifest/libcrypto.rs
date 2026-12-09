@@ -242,7 +242,7 @@ impl Libcrypto {
     /// once: libcrypto may try twice, as it reads a key in PEM, and says
     /// the same twice then. Takes those errors.
     pub(crate) fn failed(&self, what: &str) -> String {
-        let mut said = what.to_string();
+        let mut message = what.to_string();
         let mut separator = ": ";
         let mut errors = Vec::new();
         loop {
@@ -250,7 +250,7 @@ impl Libcrypto {
             // errors of this thread.
             let error = unsafe { (self.0.ERR_get_error)() };
             if error == 0 {
-                return said;
+                return message;
             }
             if errors.contains(&error) {
                 continue;
@@ -261,8 +261,8 @@ impl Libcrypto {
             // bytes to text, the NUL at its end included.
             unsafe { (self.0.ERR_error_string_n)(error, text.as_mut_ptr().cast(), text.len()) };
             let text = CStr::from_bytes_until_nul(&text).unwrap_or_default();
-            said.push_str(separator);
-            said.push_str(&text.to_string_lossy());
+            message.push_str(separator);
+            message.push_str(&text.to_string_lossy());
             separator = ", ";
         }
     }
@@ -346,7 +346,7 @@ impl Digest {
     /// SignerInfo: the digest of that number, or the one of the RSA
     /// signature algorithm of that number, which libcrypto takes in its
     /// place for signers that put one there. None for any other.
-    fn of_nid(nid: c_int) -> Option<Digest> {
+    fn from_nid(nid: c_int) -> Option<Digest> {
         match nid {
             NID_SHA256 | NID_SHA256_WITH_RSA_ENCRYPTION => Some(Digest::Sha256),
             NID_SHA384 | NID_SHA384_WITH_RSA_ENCRYPTION => Some(Digest::Sha384),
@@ -390,7 +390,7 @@ impl<'a> Bio<'a> {
     }
 
     /// A BIO that reads `bytes`, which it borrows.
-    fn of(lib: &'static Libcrypto, bytes: &'a [u8]) -> Result<Bio<'a>, String> {
+    fn from_bytes(lib: &'static Libcrypto, bytes: &'a [u8]) -> Result<Bio<'a>, String> {
         let size = c_int::try_from(bytes.len()).map_err(|_| "too large for libcrypto".to_string())?;
         // SAFETY: BIO_new_mem_buf() makes a BIO that reads the size bytes
         // at bytes, which live as long as the BIO, which borrows them.
@@ -456,7 +456,7 @@ impl Certificate {
     /// TRUSTED CERTIFICATE. Fails for a certificate in a PEM block that is
     /// broken, encrypted, or that ends too early.
     pub(crate) fn read_all(lib: &'static Libcrypto, pem: &[u8]) -> Result<Vec<Certificate>, String> {
-        let bio = Bio::of(lib, pem)?;
+        let bio = Bio::from_bytes(lib, pem)?;
         lib.clear_errors();
         let mut certificates = Vec::new();
         loop {
@@ -776,7 +776,7 @@ impl PrivateKey {
         pem: &[u8],
         mut ask: impl FnMut() -> Result<WipedBytes, String>,
     ) -> Result<PrivateKey, String> {
-        let bio = Bio::of(lib, pem)?;
+        let bio = Bio::from_bytes(lib, pem)?;
         lib.clear_errors();
         let mut passphrase = Passphrase {
             ask: &mut ask,
@@ -986,14 +986,14 @@ impl SignerInfo<'_> {
     /// The digest the signer signed, as its digestAlgorithm names it, if it
     /// is one of those a pkcs7 signature can use.
     pub(crate) fn digest(&self) -> Option<Digest> {
-        Digest::of_nid(self.algorithm(true))
+        Digest::from_nid(self.algorithm(true))
     }
 
     /// The number of the algorithm of the digest where `digest` says so,
     /// and of the signature otherwise, or 0, NID_undef, where there is
     /// none.
     fn algorithm(&self, digest: bool) -> c_int {
-        let (mut of_digest, mut of_signature) = (ptr::null_mut(), ptr::null_mut());
+        let (mut digest_algorithm, mut signature_algorithm) = (ptr::null_mut(), ptr::null_mut());
         // SAFETY: CMS_SignerInfo_get0_algs() stores the algorithms of the
         // digest and of the signature, which the SignerInfo keeps, and
         // nothing for the NULLs.
@@ -1002,11 +1002,11 @@ impl SignerInfo<'_> {
                 self.ptr.as_ptr(),
                 ptr::null_mut(),
                 ptr::null_mut(),
-                &raw mut of_digest,
-                &raw mut of_signature,
+                &raw mut digest_algorithm,
+                &raw mut signature_algorithm,
             );
         }
-        let algorithm = if digest { of_digest } else { of_signature };
+        let algorithm = if digest { digest_algorithm } else { signature_algorithm };
         if algorithm.is_null() {
             return 0;
         }
@@ -1288,7 +1288,7 @@ mod tests {
         let pem = |name: &str| std::fs::read(keys.join(name)).unwrap();
         // What reading `pem` says, where asking for the passphrase gets
         // `answer`.
-        let said = |pem: &[u8], answer: Result<&[u8], &str>| {
+        let outcome = |pem: &[u8], answer: Result<&[u8], &str>| {
             let ask = || answer.map(passphrase).map_err(str::to_string);
             match PrivateKey::read(lib, pem, ask) {
                 Ok(_) => "read".to_string(),
@@ -1296,11 +1296,11 @@ mod tests {
             }
         };
         let encrypted = pem("ec-encrypted.key");
-        assert_eq!(said(&encrypted, Ok(b"fsmanifest")), "read");
+        assert_eq!(outcome(&encrypted, Ok(b"fsmanifest")), "read");
         // A wrong passphrase, and the empty one of Enter alone. libcrypto
         // tries to read the key twice, and each of its errors is said once.
         for wrong in [&b"wrong"[..], b""] {
-            let problem = said(&encrypted, Ok(wrong));
+            let problem = outcome(&encrypted, Ok(wrong));
             let Some(errors) = problem.strip_prefix("a wrong passphrase, or a broken key: ") else {
                 panic!("{}", problem);
             };
@@ -1310,11 +1310,11 @@ mod tests {
             }
         }
         // Where asking got no passphrase, it says why.
-        assert_eq!(said(&encrypted, Err("no terminal")), "no terminal");
+        assert_eq!(outcome(&encrypted, Err("no terminal")), "no terminal");
         // A key that isn't encrypted asks for none, and neither does a file
         // without a key.
-        assert_eq!(said(&pem("ec.key"), Err("asked")), "read");
-        let problem = said(&pem("ec.crt"), Err("asked"));
+        assert_eq!(outcome(&pem("ec.key"), Err("asked")), "read");
+        let problem = outcome(&pem("ec.crt"), Err("asked"));
         assert!(problem.starts_with("no private key in PEM: "), "{}", problem);
     }
 }

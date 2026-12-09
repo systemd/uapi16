@@ -413,7 +413,7 @@ pub(crate) mod testing {
                     continue;
                 };
                 if made_at.parent() == Some(dir.as_path()) {
-                    let status = Status::of(handle.as_fd()).unwrap();
+                    let status = Status::stat(handle.as_fd()).unwrap();
                     files.push(OpenFile {
                         inode: status.identity.inode_id(),
                         size: status.size,
@@ -727,7 +727,7 @@ pub(crate) mod testing {
     }
 
     impl Script {
-        pub(crate) fn of(mechanisms: &[&str]) -> Script {
+        pub(crate) fn new(mechanisms: &[&str]) -> Script {
             Script {
                 mechanisms: mechanisms.iter().map(|mechanism| mechanism.to_string()).collect(),
                 ..Script::default()

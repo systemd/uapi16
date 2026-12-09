@@ -575,7 +575,7 @@ mod tests {
     /// The entry of the directory `path` itself, as the root of a tree.
     fn root_entry(path: &Path) -> Entry<'static> {
         let handle = open_dir(path);
-        let status = Status::of(handle.as_fd()).unwrap();
+        let status = Status::stat(handle.as_fd()).unwrap();
         Entry::new(Handle::Owned(handle), status, false)
     }
 
@@ -869,13 +869,13 @@ mod tests {
             .read_root(&root_entry(dir), &mut opened, &mut root, false)
             .unwrap();
         assert!(opened.is_some());
-        let of_root = rustix::fs::ioctl_getflags(fs::File::open(dir).unwrap()).unwrap();
-        assert_eq!(root.inode().flag_no_dump(), Some(of_root.contains(IFlags::NODUMP)));
+        let root_flags = rustix::fs::ioctl_getflags(fs::File::open(dir).unwrap()).unwrap();
+        assert_eq!(root.inode().flag_no_dump(), Some(root_flags.contains(IFlags::NODUMP)));
         // A writer takes the objects for a manifest of these features, and
         // writes the flags that are set.
         let (file, _, _) = read(all, &top, c"file").unwrap();
         let records = written(&root, |writer| writer.write_file(&file).unwrap());
-        let of_file = flags_of(c"file");
+        let file_flags = flags_of(c"file");
         let fields: Vec<String> = [
             (IFlags::APPEND, "flagAppendOnly"),
             (IFlags::IMMUTABLE, "flagImmutable"),
@@ -884,7 +884,7 @@ mod tests {
             (IFlags::NODUMP, "flagNoDump"),
         ]
         .into_iter()
-        .filter(|&(flag, _)| of_file.contains(flag))
+        .filter(|&(flag, _)| file_flags.contains(flag))
         .map(|(_, field)| format!(r#""{}":true,"#, field))
         .collect();
         assert_eq!(records[1], format!(r#"{{{}"name":"file"}}"#, fields.concat()));
@@ -1030,21 +1030,21 @@ mod tests {
             assert_eq!((opened, omitted), (false, 0), "{:?}", name);
             found(&object)
         };
-        let of_file = attributes(&[
+        let file_attributes = attributes(&[
             ("binary", &binary[..]),
             ("empty", &b""[..]),
             ("first", &b"1"[..]),
             ("\u{fc}ml\u{e4}ut.dotted name", &b"text"[..]),
         ]);
-        let of_dir = attributes(&[("of the directory", &b"2"[..])]);
-        assert_eq!(read_attributes(c"file"), of_file);
-        assert_eq!(read_attributes(c"dir"), of_dir);
+        let dir_attributes = attributes(&[("of the directory", &b"2"[..])]);
+        assert_eq!(read_attributes(c"file"), file_attributes);
+        assert_eq!(read_attributes(c"dir"), dir_attributes);
         // A file that is open for reading is read through that.
-        assert_eq!(found(&read_open(features, &top, c"file").unwrap()), of_file);
-        assert_eq!(found(&read_open(features, &top, c"dir").unwrap()), of_dir);
+        assert_eq!(found(&read_open(features, &top, c"file").unwrap()), file_attributes);
+        assert_eq!(found(&read_open(features, &top, c"dir").unwrap()), dir_attributes);
         // So is one that is opened for its inode flags.
         match read(features | Features::FLAG_NO_DUMP, &top, c"file") {
-            Ok((object, opened, _)) => assert_eq!((found(&object), opened), (of_file.clone(), true)),
+            Ok((object, opened, _)) => assert_eq!((found(&object), opened), (file_attributes.clone(), true)),
             Err(Failure::Unavailable(Features::FLAG_NO_DUMP, Unreadable::NoInodeFlags)) => {
                 eprintln!("skipping the inode flags: the temporary directory has none");
             }
@@ -1055,12 +1055,12 @@ mod tests {
         fs::write(dir.join("closed"), b"").unwrap();
         fs::set_permissions(dir.join("closed"), fs::Permissions::from_mode(0o000)).unwrap();
         assert_eq!(read_attributes(c"closed"), attributes(&[]));
-        let of_socket: &[(&str, &[u8])] = if on_socket {
+        let socket_attributes: &[(&str, &[u8])] = if on_socket {
             &[("of the socket", &b"3"[..])]
         } else {
             &[]
         };
-        assert_eq!(read_attributes(c"socket"), attributes(of_socket));
+        assert_eq!(read_attributes(c"socket"), attributes(socket_attributes));
         assert_eq!(read_attributes(c"fifo"), attributes(&[]));
         assert_eq!(read_attributes(c"link"), None);
         // A regular file that lost its name keeps its attributes, and
@@ -1202,7 +1202,7 @@ mod tests {
         let object = read_open(features, &top, c"dir").unwrap();
         assert_eq!(object.inode().user_xattr_value("of the directory"), Some(&b"2"[..]));
         // That of a caller, opened through its handle.
-        let own = Entry::of(top.as_fd()).unwrap().reopen(None).unwrap();
+        let own = Entry::from_fd(top.as_fd()).unwrap().reopen(None).unwrap();
         assert!(rustix::fs::fcntl_getfl(own.as_fd()).is_ok_and(|flags| !flags.contains(OFlags::PATH)));
         let file = read_open(features, &top, c"file");
         if reopens {
@@ -1284,8 +1284,8 @@ mod tests {
             return;
         }
         // What the test said where it ran again, such as that it skipped.
-        let said = String::from_utf8_lossy(&output.stderr);
-        if let Some(skipped) = said.lines().find(|line| line.starts_with("skipping")) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(skipped) = stderr.lines().find(|line| line.starts_with("skipping")) {
             eprintln!("{}", skipped);
         }
         // A test binary that runs no test succeeds as well.
@@ -1303,7 +1303,7 @@ mod tests {
         for name in GONE {
             let entry = Entry::open_at(top.as_fd(), name).unwrap();
             fs::remove_file(layer.join(name.to_str().unwrap())).unwrap();
-            if let Ok(status) = Status::of(entry.handle()) {
+            if let Ok(status) = Status::stat(entry.handle()) {
                 eprintln!(
                     "skipping: a file that is gone still has a status here: {:?}",
                     status.file_type
@@ -1395,8 +1395,8 @@ mod tests {
             return;
         }
         // What the test said where it ran again, such as that it skipped.
-        let said = String::from_utf8_lossy(&output.stderr);
-        if let Some(skipped) = said.lines().find(|line| line.starts_with("skipping")) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if let Some(skipped) = stderr.lines().find(|line| line.starts_with("skipping")) {
             eprintln!("{}", skipped);
         }
         // A test binary that runs no test succeeds as well.
@@ -1418,7 +1418,7 @@ mod tests {
         // The kernel answers for the server once its descriptor is closed.
         let mut tries = 0;
         let failed = loop {
-            match Status::of(entry.handle()) {
+            match Status::stat(entry.handle()) {
                 Err(failed) => break failed,
                 Ok(_) if tries == DEAD_TRIES => {
                     eprintln!("skipping: a file whose server is gone still has a status here");

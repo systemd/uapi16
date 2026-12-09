@@ -448,7 +448,7 @@ mod tests {
                     eprintln!("skipping new_signatures_are_checked: {}", problem);
                     break;
                 }
-                Err(Failure::Message(said)) => assert!(!verifies && said == "NotVerified", "{}", said),
+                Err(Failure::Message(message)) => assert!(!verifies && message == "NotVerified", "{}", message),
                 Ok(report) => assert!(verifies && report.files() == 1),
                 Err(other) => panic!("{}", other),
             }
@@ -532,8 +532,8 @@ mod tests {
             (&["-h=yes"], "-h"),
             (&["dir", "-hyes"], "-h"),
         ] {
-            let said = format!(r#"unexpected argument for option '{}': "yes""#, option);
-            assert_eq!(refusal(args), said, "{:?}", args);
+            let message = format!(r#"unexpected argument for option '{}': "yes""#, option);
+            assert_eq!(refusal(args), message, "{:?}", args);
         }
     }
 
@@ -623,8 +623,8 @@ mod tests {
         assert_eq!(location("/out"), Ok((Path::new("/"), Path::new("out"))));
         assert_eq!(location("../out"), Ok((Path::new(".."), Path::new("out"))));
         for path in ["", ".", "..", "/", "a/..", "out/", "out/.", "out//", "a/out/./"] {
-            let said = format!("{}: not the name of a file", path);
-            assert_eq!(location(path), Err(said), "{}", path);
+            let message = format!("{}: not the name of a file", path);
+            assert_eq!(location(path), Err(message), "{}", path);
         }
     }
 }

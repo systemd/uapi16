@@ -76,7 +76,7 @@ impl ExtensionName {
 
     /// The key `key` of an object of a record as the name of an extension
     /// field, if it has the form of one.
-    pub(crate) fn of_key(key: &str) -> Option<ExtensionName> {
+    pub(crate) fn from_key(key: &str) -> Option<ExtensionName> {
         ExtensionName::has_form(key).then(|| ExtensionName(key.into()))
     }
 
@@ -191,7 +191,7 @@ impl ExtensionValue {
             (Ok(()), compact) => compact,
         };
         let compact = compact.map_err(|e| ExtensionValueError(Reason::Rule(e)))?;
-        ExtensionValue::of_compact(compact).ok_or(ExtensionValueError(Reason::Null))
+        ExtensionValue::from_compact(compact).ok_or(ExtensionValueError(Reason::Null))
     }
 
     /// Refuses text of `size` bytes where that is more than
@@ -210,13 +210,13 @@ impl ExtensionValue {
     /// [`MAX_DEPTH`] arrays and objects inside each other fails at the one
     /// that is one too many.
     pub(crate) fn from_checked(text: &str) -> Result<Option<ExtensionValue>, ParseError> {
-        compact(text).map(ExtensionValue::of_compact)
+        compact(text).map(ExtensionValue::from_compact)
     }
 
     /// The value of the JSON text `compact`, which a reader takes and which
     /// has no whitespace between its tokens: the text and its key. None for
     /// null.
-    fn of_compact(compact: String) -> Option<ExtensionValue> {
+    fn from_compact(compact: String) -> Option<ExtensionValue> {
         if compact == "null" {
             return None;
         }
@@ -985,12 +985,12 @@ mod tests {
         ] {
             let e = ExtensionName::new(name).unwrap_err();
             assert_eq!((e.as_str(), e.name_problem()), (name, problem));
-            let said = format!("'{}' is not an extension name", name.escape_debug());
-            let said = match problem {
-                Some(problem) => format!("{}: {}", said, problem),
-                None => said,
+            let message = format!("'{}' is not an extension name", name.escape_debug());
+            let message = match problem {
+                Some(problem) => format!("{}: {}", message, problem),
+                None => message,
             };
-            assert_eq!(e.to_string(), said);
+            assert_eq!(e.to_string(), message);
             assert_eq!(e.clone().into_string(), name);
             // It converts into an error of the crate, which has the problem.
             let e = crate::Error::from(e);
@@ -998,7 +998,7 @@ mod tests {
                 (e.kind(), e.name_problem()),
                 (crate::ErrorKind::InvalidArgument, problem)
             );
-            assert_eq!(e.to_string(), said);
+            assert_eq!(e.to_string(), message);
         }
         // In the order of their code points, which is the one of their
         // bytes in UTF-8.
@@ -1137,7 +1137,7 @@ mod tests {
             assert_eq!(e.to_string(), "the value is null, which no extension field has");
         }
         // What a reader says of a record, said of the value.
-        for (text, said) in [
+        for (text, message) in [
             ("[1,]", "the value is not valid JSON: trailing comma at byte 3"),
             (
                 r#"{"a":1,"a":2}"#,
@@ -1154,7 +1154,7 @@ mod tests {
             ),
             (&large, "the value exceeds 4194304 bytes"),
         ] {
-            assert_eq!(ExtensionValue::parse(text).unwrap_err().to_string(), said);
+            assert_eq!(ExtensionValue::parse(text).unwrap_err().to_string(), message);
         }
         let e = crate::Error::from(ExtensionValue::parse("[1,]").unwrap_err());
         assert_eq!(e.kind(), crate::ErrorKind::InvalidArgument);

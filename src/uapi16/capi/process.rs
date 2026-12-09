@@ -28,7 +28,7 @@ pub(super) enum Process {
     /// none it makes itself.
     Spent,
     /// A process that nothing tells from its children: the kernel gave it
-    /// no page that is wiped in a child, see [`ForkCheck::of_process`].
+    /// no page that is wiped in a child, see [`ForkCheck::current`].
     /// Nothing is checked there. A child uses the objects of its parent
     /// like its own, and frees them like its parent would.
     Untold,
@@ -37,7 +37,7 @@ pub(super) enum Process {
 impl Process {
     /// The process that is running.
     pub(super) fn current() -> Process {
-        match ForkCheck::of_process() {
+        match ForkCheck::current() {
             Some(check) => check.generation().map_or(Process::Spent, Process::Known),
             None => Process::Untold,
         }
@@ -101,7 +101,7 @@ impl ForkCheck {
     /// the same time map a page each. The page that is stored first is the
     /// page of the process, and the other threads unmap theirs. A child that
     /// is forked before a page is stored maps its own.
-    fn of_process() -> Option<ForkCheck> {
+    fn current() -> Option<ForkCheck> {
         /// The page of this process, or null as long as it has none.
         static FOUND: AtomicPtr<AtomicUsize> = AtomicPtr::new(ptr::null_mut());
         /// Whether the kernel refused the page, so that it is asked once
@@ -226,7 +226,7 @@ impl ForkCheck {
     /// The check of `page`, a page of a test's own, which nothing wipes but
     /// the test.
     #[cfg(test)]
-    pub(super) fn of_page(page: &'static AtomicUsize) -> ForkCheck {
+    pub(super) fn with_page(page: &'static AtomicUsize) -> ForkCheck {
         ForkCheck(page)
     }
 }

@@ -27,23 +27,23 @@ impl FailedWrite {
     /// The write of the record with the number `record_number`, where the
     /// writer knows it, of the file object `name`, where it is one, which
     /// failed with `error`.
-    fn new(record_number: Option<u64>, name: Option<&str>, error: &io::Error) -> FailedWrite {
+    fn write(record_number: Option<u64>, name: Option<&str>, error: &io::Error) -> FailedWrite {
         let message = format!("an earlier write failed: {}", error);
-        FailedWrite::of(record_number, name, message)
+        FailedWrite::new(record_number, name, message)
     }
 
     /// The signature object of the record with the number `record_number`,
     /// which the verifier failed to judge with `error`. It was not written.
     fn verifier(record_number: Option<u64>, error: &Error) -> FailedWrite {
-        let message = format!("an earlier write failed: {}", error.said());
-        FailedWrite::of(record_number, None, message)
+        let message = format!("an earlier write failed: {}", error.message());
+        FailedWrite::new(record_number, None, message)
     }
 
     /// The verifier that the writer could not take, see
     /// [`Writer::with_verifier`], which `error` says why of.
     fn refused(error: &Error) -> FailedWrite {
-        let message = format!("an earlier call failed: {}", error.said());
-        FailedWrite::of(None, None, message)
+        let message = format!("an earlier call failed: {}", error.message());
+        FailedWrite::new(None, None, message)
     }
 
     /// The record with the number `record_number` of the file object
@@ -52,12 +52,12 @@ impl FailedWrite {
     /// that takes something.
     fn tee(record_number: Option<u64>, name: Option<&str>, error: &io::Error) -> FailedWrite {
         let message = format!("the record went out, and handing it over failed earlier: {}", error);
-        FailedWrite::of(record_number, name, message)
+        FailedWrite::new(record_number, name, message)
     }
 
     /// What failed in the record `record_number` of the file object
     /// `name`, which says `message`.
-    fn of(record_number: Option<u64>, name: Option<&str>, message: String) -> FailedWrite {
+    fn new(record_number: Option<u64>, name: Option<&str>, message: String) -> FailedWrite {
         FailedWrite {
             record_number,
             name: name.map(str::to_owned),
@@ -269,7 +269,7 @@ impl<W: Write> Writer<W> {
     /// that write fail with an error of the kind
     /// [`ErrorKind::InvalidArgument`].
     pub fn open(out: W) -> Writer<W> {
-        Writer::of(out, io::sink(), false, NoVerifier)
+        Writer::from_parts(out, io::sink(), false, NoVerifier)
     }
 
     /// Starts the writer behind a signed part that the caller wrote to its
@@ -372,7 +372,7 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn open_with_tee(out: W, tee: T) -> Writer<W, T> {
-        Writer::of(out, tee, true, NoVerifier)
+        Writer::from_parts(out, tee, true, NoVerifier)
     }
 
     /// The writer, with `verifier` to judge every signature object that
@@ -404,7 +404,7 @@ impl<W: Write, T: Write> Writer<W, T> {
     /// [`Verdict::Verified`]: crate::Verdict::Verified
     pub fn with_verifier<V: Write + SignatureVerifier>(self, verifier: V) -> Writer<W, T, V> {
         // The writer asks the verifier for its mechanisms once, here.
-        let (judging, refused) = match WriterVerifier::of(&verifier, self.encoder.is_none()) {
+        let (judging, refused) = match WriterVerifier::new(&verifier, self.encoder.is_none()) {
             Ok(judging) => (Some(judging), None),
             Err(e) => (None, Some(e)),
         };
@@ -431,7 +431,7 @@ impl<W: Write, T: Write, V> Writer<W, T, V> {
     /// or not, and it writes for a signer only where it has one.
     #[cfg(feature = "capi")]
     pub(crate) fn open_with_tee_for(out: W, tee: T, for_signer: bool, verifier: V) -> Writer<W, T, V> {
-        Writer::of(out, tee, for_signer, verifier)
+        Writer::from_parts(out, tee, for_signer, verifier)
     }
 
     /// Takes `tee` as the tee of a writer of the C API, which writes for a
@@ -446,7 +446,7 @@ impl<W: Write, T: Write, V> Writer<W, T, V> {
     /// A writer to `out`, which hands the signed part to `tee`, for a signer
     /// where `for_signer` says so, with `verifier`, which it takes for none
     /// yet. It writes nothing yet.
-    fn of(out: W, tee: T, for_signer: bool, verifier: V) -> Writer<W, T, V> {
+    fn from_parts(out: W, tee: T, for_signer: bool, verifier: V) -> Writer<W, T, V> {
         Writer {
             out,
             encoder: None,
@@ -599,7 +599,7 @@ impl<W: Write, T: Write, V> Writer<W, T, V> {
     /// mechanisms checked already. A writer takes one verifier, and none
     /// once it ended.
     #[cfg(feature = "capi")]
-    pub(crate) fn set_verifier_of(&mut self, verifier: V, judging: WriterVerifier<V>) -> Result<(), Error> {
+    pub(crate) fn set_c_verifier(&mut self, verifier: V, judging: WriterVerifier<V>) -> Result<(), Error> {
         self.check_ended()?;
         if self.judging.is_some() {
             let message = "the writer has a verifier, and takes one";
@@ -841,7 +841,7 @@ impl<W: Write, T: Write, V> Writer<W, T, V> {
             }
         };
         let written = self.out.write_all(record).map_err(|e| {
-            self.failed = Some(FailedWrite::new(record_number, name, &e));
+            self.failed = Some(FailedWrite::write(record_number, name, &e));
             about(Error::from(e))
         });
         let teed = match written {
@@ -938,7 +938,7 @@ mod tests {
     fn writers_check_what_they_are_given_to_sign() {
         let not_verified = |e: Error| assert_eq!(e.kind(), ErrorKind::NotVerified, "{}", e);
         let invalid = |e: Error| assert_eq!(e.kind(), ErrorKind::InvalidArgument, "{}", e);
-        let mut writer = Writer::open_with_tee(Vec::new(), Vec::new()).with_verifier(Script::of(&["pkcs7"]));
+        let mut writer = Writer::open_with_tee(Vec::new(), Vec::new()).with_verifier(Script::new(&["pkcs7"]));
         writer.begin(&unordered_root()).unwrap();
         writer.write_file(&FileObject::new(name("a"))).unwrap();
         let teed = writer.tee_mut().clone();
@@ -971,18 +971,18 @@ mod tests {
         // comes after begin_signatures().
         let mut writer = begun(Vec::new(), &unordered_root()).unwrap();
         writer.write_signature(&judged_by("pkcs7", "bad")).unwrap();
-        let mut writer = writer.with_verifier(Script::of(&["pkcs7"]));
+        let mut writer = writer.with_verifier(Script::new(&["pkcs7"]));
         not_verified(writer.write_signature(&judged_by("pkcs7", "bad")).unwrap_err());
         writer.write_signature(&judged_by("pkcs7", "good")).unwrap();
         assert!(writer.verifier().signed.is_empty());
         assert_eq!(read_whole(&writer.finish().unwrap()).unwrap().signatures.len(), 2);
-        let mut writer = behind(Vec::new()).with_verifier(Script::of(&["pkcs7"]));
+        let mut writer = behind(Vec::new()).with_verifier(Script::new(&["pkcs7"]));
         writer.write_signature(&judged_by("pkcs7", "good")).unwrap();
         not_verified(writer.write_signature(&judged_by("pkcs7", "declined")).unwrap_err());
 
         // What it refused doesn't count for the finish of a writer for a
         // signer.
-        let mut writer = Writer::open_with_tee(Vec::new(), io::sink()).with_verifier(Script::of(&["pkcs7"]));
+        let mut writer = Writer::open_with_tee(Vec::new(), io::sink()).with_verifier(Script::new(&["pkcs7"]));
         writer.begin(&unordered_root()).unwrap();
         not_verified(writer.write_signature(&judged_by("pkcs7", "bad")).unwrap_err());
         assert_eq!(writer.finish().unwrap_err().kind(), ErrorKind::Unsigned);
@@ -990,7 +990,7 @@ mod tests {
         // A verifier of no mechanism, or of one that no signature object
         // can have, takes nothing: the next call fails, and ends the writer.
         for mechanisms in [&[][..], &["pkcs7\u{fffe}"][..]] {
-            let mut writer = Writer::open(Vec::new()).with_verifier(Script::of(mechanisms));
+            let mut writer = Writer::open(Vec::new()).with_verifier(Script::new(mechanisms));
             invalid(writer.begin(&unordered_root()).unwrap_err());
             let e = writer.begin(&unordered_root()).unwrap_err();
             assert_eq!(e.kind(), ErrorKind::Ended, "{}", e);
@@ -1005,7 +1005,7 @@ mod tests {
         };
         let mut writer = Writer::open_with_tee(Vec::new(), full);
         assert_eq!(writer.begin(&unordered_root()).unwrap_err().kind(), ErrorKind::Callback);
-        let mut writer = writer.with_verifier(Script::of(&[]));
+        let mut writer = writer.with_verifier(Script::new(&[]));
         let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
         assert!(e.to_string().contains("no mechanism"), "{}", e);
         invalid(e);
@@ -1014,7 +1014,7 @@ mod tests {
         // A verifier that fails ends the writer, as a tee that fails does.
         let mut writer = begun(Vec::new(), &unordered_root())
             .unwrap()
-            .with_verifier(Script::of(&["pkcs7"]));
+            .with_verifier(Script::new(&["pkcs7"]));
         let e = writer.write_signature(&judged_by("pkcs7", "fail")).unwrap_err();
         assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(1)));
         let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
@@ -1056,14 +1056,14 @@ mod tests {
         };
         let mut writer = Writer::open(&mut full);
         assert_eq!(writer.begin(&unordered_root()).unwrap_err().kind(), ErrorKind::Io);
-        let mut writer = writer.with_verifier(Script::of(&[]));
+        let mut writer = writer.with_verifier(Script::new(&[]));
         let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::InvalidArgument, "{}", e);
         let enospc = io::Error::from_raw_os_error(libc::ENOSPC);
         for _ in 0..2 {
             let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
-            let said = format!("manifest record 0: an earlier write failed: {}", enospc);
-            assert_eq!(facts(&e), (ErrorKind::Ended, None, Some(0), said));
+            let message = format!("manifest record 0: an earlier write failed: {}", enospc);
+            assert_eq!(facts(&e), (ErrorKind::Ended, None, Some(0), message));
         }
     }
 
@@ -1720,13 +1720,13 @@ mod tests {
             .find_map(|number| writer.write_file(&small(number)).err().map(|e| (number, e)))
             .unwrap();
         let eagain = io::Error::from_raw_os_error(libc::EAGAIN);
-        let said = format!(
+        let message = format!(
             "manifest record {} ({}): {}",
             failed,
             small(failed).name().as_str(),
             eagain
         );
-        assert_eq!(facts(&e), (ErrorKind::Io, Some(libc::EAGAIN), Some(failed), said));
+        assert_eq!(facts(&e), (ErrorKind::Io, Some(libc::EAGAIN), Some(failed), message));
         // The pipe is empty again, and has room for the record.
         pipe.drain();
         later_calls_fail(writer, &small(failed), failed, &eagain);
@@ -1760,8 +1760,8 @@ mod tests {
         let mut writer = begun(write_end, &root).unwrap();
         let eagain = io::Error::from_raw_os_error(libc::EAGAIN);
         let e = writer.write_file(&large).unwrap_err();
-        let said = format!("manifest record 1 (large): {}", eagain);
-        assert_eq!(facts(&e), (ErrorKind::Io, Some(libc::EAGAIN), Some(1), said));
+        let message = format!("manifest record 1 (large): {}", eagain);
+        assert_eq!(facts(&e), (ErrorKind::Io, Some(libc::EAGAIN), Some(1), message));
         // The pipe took the root file object and a part of the record.
         pipe.drain();
         let whole = sequence(&[root_text.as_str(), record(&large).as_str()]);
@@ -1823,8 +1823,8 @@ mod tests {
         let b = FileObject::new(name("b"));
         let enospc = io::Error::from_raw_os_error(libc::ENOSPC);
         let e = writer.write_file(&b).unwrap_err();
-        let said = format!("manifest record 2 (b): {}", enospc);
-        assert_eq!(facts(&e), (ErrorKind::Io, Some(libc::ENOSPC), Some(2), said));
+        let message = format!("manifest record 2 (b): {}", enospc);
+        assert_eq!(facts(&e), (ErrorKind::Io, Some(libc::ENOSPC), Some(2), message));
         // There is room again, which the writer does not use.
         writer.get_mut().room = MAX_RECORD_SIZE;
         later_calls_fail(writer, &b, 2, &enospc);

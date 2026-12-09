@@ -126,7 +126,7 @@ impl uapi16_reader {
         // SAFETY: the reader keeps the `Lent` until it is dropped, and the
         // descriptor stays open for that long, as the caller says.
         let file = unsafe { fd.lend::<File>() }?;
-        Ok(uapi16_reader::of(Input::Lent(file)))
+        Ok(uapi16_reader::from_input(Input::Lent(file)))
     }
 
     /// What uapi16_reader_open_memory() does. The reader reads `bytes` as
@@ -141,12 +141,12 @@ impl uapi16_reader {
     unsafe fn open_memory(bytes: &[u8]) -> uapi16_reader {
         // SAFETY: the reader keeps them until it is dropped, and they stay
         // where they are and as they are for that long, as the caller says.
-        uapi16_reader::of(Input::Memory(unsafe { LentBytes::new(bytes) }))
+        uapi16_reader::from_input(Input::Memory(unsafe { LentBytes::new(bytes) }))
     }
 
     /// What uapi16_reader_new() does: a reader that its caller feeds.
     pub(super) fn new() -> uapi16_reader {
-        uapi16_reader::of(Input::Fed(Fed::default()))
+        uapi16_reader::from_input(Input::Fed(Fed::default()))
     }
 
     /// What uapi16_reader_set_signed_part_fn() does, with the callback
@@ -200,7 +200,7 @@ impl uapi16_reader {
 
     /// The reader of the manifest that `input` has. It reads nothing yet,
     /// and has no callback for the signed part yet.
-    fn of(input: Input) -> uapi16_reader {
+    fn from_input(input: Input) -> uapi16_reader {
         // The verifier of the reader gets every piece as well, after the
         // callback of the caller, once it has one.
         let tee = SignedPartFns {
@@ -214,7 +214,7 @@ impl uapi16_reader {
         };
         uapi16_reader {
             reader,
-            root: uapi16_file_object::of_root(&RootObject::default()),
+            root: uapi16_file_object::from(&RootObject::default()),
             has_root: false,
             stage: Stage::Root,
             verify: None,
@@ -244,7 +244,7 @@ impl uapi16_reader {
             return Err(uapi16_error::later_struct());
         }
         self.process.check()?;
-        self.reader.set_verifier_of_caller(mechanisms)?;
+        self.reader.set_c_verifier(mechanisms)?;
         self.reader.tee_mut().verifier = signed_part;
         self.verify = Some(verify);
         Ok(())
@@ -265,7 +265,7 @@ impl uapi16_reader {
     /// library doesn't have, ends the reader, and its error is about the
     /// record of the object.
     fn consumed(&mut self, signature: SignatureObject) -> Result<uapi16_signature_object, Unread> {
-        let object = uapi16_signature_object::of(signature);
+        let object = uapi16_signature_object::from(signature);
         let Some(verify) = &self.verify else {
             return Ok(object);
         };
@@ -332,7 +332,7 @@ impl uapi16_reader {
                     // C objects carry no type: what the reader hands out
                     // counts once it returned UAPI16_READ_END.
                     Some(ReadObject::Root(root)) => {
-                        self.root = uapi16_file_object::of_root(root.unverified());
+                        self.root = uapi16_file_object::from(&**root.unverified());
                         self.has_root = true;
                         self.stage = Stage::Files;
                         return Ok(uapi16_read_t::UAPI16_READ_ROOT);
@@ -341,7 +341,7 @@ impl uapi16_reader {
                 },
                 Stage::Files => match self.pull()? {
                     Some(ReadObject::File(object)) => {
-                        kept.store(uapi16_file_object::of_file(*object.into_value()));
+                        kept.store(uapi16_file_object::from(*object.into_value()));
                         return Ok(uapi16_read_t::UAPI16_READ_FILE);
                     }
                     Some(ReadObject::Signature(signature)) => {

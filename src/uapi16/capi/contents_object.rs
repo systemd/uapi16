@@ -51,16 +51,18 @@ pub(super) struct uapi16_contents_object {
 
 impl Object for uapi16_contents_object {}
 
-impl uapi16_contents_object {
+impl From<ContentsObject> for uapi16_contents_object {
     /// The object of this process for the contents object `contents`.
-    pub(super) fn of(contents: ContentsObject) -> uapi16_contents_object {
+    fn from(contents: ContentsObject) -> uapi16_contents_object {
         uapi16_contents_object {
             contents,
             texts: ContentsTexts::default(),
             process: Process::current(),
         }
     }
+}
 
+impl uapi16_contents_object {
     /// The contents object, to change it, in the process that made the
     /// object.
     pub(super) fn contents_mut(&mut self) -> Result<&mut ContentsObject, uapi16_error> {
@@ -264,7 +266,7 @@ pub(super) unsafe extern "C" fn uapi16_contents_object_new(ret_contents: *mut *m
     let made = if ret_contents.is_null() {
         Err(uapi16_error::misuse())
     } else {
-        Ok(uapi16_contents_object::of(ContentsObject::default()))
+        Ok(uapi16_contents_object::from(ContentsObject::default()))
     };
     // SAFETY: by the rules of the caller `ret_contents` is NULL or valid for
     // the write of a pointer.

@@ -809,19 +809,20 @@ static void check_write_ended(int r, uapi16_error **e, uint64_t record, const ch
  * for NO_RECORD, and about the file `path`: UAPI16_ERROR_ENDED about the
  * same, which names them first and says what the read failed with. */
 static void check_read_ended(int r, uapi16_error **e, uint64_t record, const char *path, const char *failed) {
-        _cleanup_(freep) char *said = NULL;
+        _cleanup_(freep) char *message = NULL;
 
         check_error(r, *e, UAPI16_ERROR_ENDED, ESTALE, path, record == NO_RECORD ? 0 : CHECK_RECORD);
         if (record == NO_RECORD)
-                check(asprintf(&said, "an earlier read failed: %s", failed) > 0);
+                check(asprintf(&message, "an earlier read failed: %s", failed) > 0);
         else if (path && *path)
-                check(asprintf(&said, "manifest record %" PRIu64 " (%s): an earlier read failed: %s", record, path,
+                check(asprintf(&message, "manifest record %" PRIu64 " (%s): an earlier read failed: %s", record, path,
                                failed) > 0);
         else
-                check(asprintf(&said, "manifest record %" PRIu64 ": an earlier read failed: %s", record, failed) > 0);
+                check(asprintf(&message, "manifest record %" PRIu64 ": an earlier read failed: %s", record,
+                               failed) > 0);
         if (record != NO_RECORD)
                 check_record(*e, record);
-        check_str(uapi16_error_message(*e), said);
+        check_str(uapi16_error_message(*e), message);
         *e = uapi16_error_free(*e);
         check(!*e);
 }
@@ -1257,22 +1258,22 @@ static int judge_verify(const uapi16_signature_object *signature, void *userdata
         const char *mechanism = NULL;
         const void *data = NULL, *key = NULL;
         size_t size = 0, key_size = 0;
-        char said[32] = "";
+        char text[32] = "";
         int n;
 
         check_eq(*ret_verdict, UAPI16_VERDICT_BAD);
         check_eq(uapi16_signature_object_mechanism(signature, &mechanism), 0);
         if (uapi16_signature_object_data(signature, &data, &size) == 0) {
-                check(size < sizeof(said));
-                memcpy(said, data, size);
+                check(size < sizeof(text));
+                memcpy(text, data, size);
         }
-        n = snprintf(j->judged + j->judged_size, sizeof(j->judged) - j->judged_size, " %s:%s", mechanism, said);
+        n = snprintf(j->judged + j->judged_size, sizeof(j->judged) - j->judged_size, " %s:%s", mechanism, text);
         check(n > 0 && (size_t) n < sizeof(j->judged) - j->judged_size);
         j->judged_size += (size_t) n;
         if (j->four) {
                 uint8_t by;
 
-                if (strcmp(said, "good") != 0)
+                if (strcmp(text, "good") != 0)
                         return 0;
                 check_eq(uapi16_signature_object_key(signature, &key, &key_size), 0);
                 check_eq(key_size, 1);
@@ -1288,24 +1289,24 @@ static int judge_verify(const uapi16_signature_object *signature, void *userdata
                 *ret_verdict = j->signed_by == 0xf ? UAPI16_VERDICT_VERIFIED : UAPI16_VERDICT_DECLINED;
                 return 0;
         }
-        if (strcmp(said, "good") == 0)
+        if (strcmp(text, "good") == 0)
                 *ret_verdict = UAPI16_VERDICT_VERIFIED;
-        else if (strcmp(said, "declined") == 0)
+        else if (strcmp(text, "declined") == 0)
                 *ret_verdict = UAPI16_VERDICT_DECLINED;
-        else if (strcmp(said, "one") == 0)
+        else if (strcmp(text, "one") == 0)
                 *ret_verdict = 1;
-        else if (strcmp(said, "true") == 0)
+        else if (strcmp(text, "true") == 0)
                 *ret_verdict = true;
-        else if (strcmp(said, "positive") == 0) {
+        else if (strcmp(text, "positive") == 0) {
                 *ret_verdict = UAPI16_VERDICT_VERIFIED;
                 return 7;
-        } else if (strcmp(said, "two") == 0)
+        } else if (strcmp(text, "two") == 0)
                 *ret_verdict = 2;
-        else if (strcmp(said, "EPERM") == 0)
+        else if (strcmp(text, "EPERM") == 0)
                 return -EPERM;
-        else if (strcmp(said, "EINTR") == 0)
+        else if (strcmp(text, "EINTR") == 0)
                 return -EINTR;
-        else if (strcmp(said, "nothing") != 0)
+        else if (strcmp(text, "nothing") != 0)
                 *ret_verdict = UAPI16_VERDICT_BAD;
         return 0;
 }
@@ -5678,7 +5679,7 @@ static int wiped_in_a_child(const void *address) {
 /* What a process of test_forks() has of the processes it comes from: a
  * computation that each of them made. */
 struct lineage {
-        uapi16_sha256_context *of_parent, *of_child;
+        uapi16_sha256_context *parent_context, *child_context;
 };
 
 /* A grandchild can use neither what its parent made nor what the parent of
@@ -5687,8 +5688,8 @@ static int grandchild(void *argument) {
         const struct lineage *lineage = argument;
         uapi16_sha256_context *own = make_sha256();
 
-        check_eq(uapi16_sha256_context_update(lineage->of_parent, "x", 1), -ECHILD);
-        check_eq(uapi16_sha256_context_update(lineage->of_child, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(lineage->parent_context, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(lineage->child_context, "x", 1), -ECHILD);
         check_eq(uapi16_sha256_context_update(own, "x", 1), 0);
         uapi16_sha256_context_free(own);
         return EXIT_SUCCESS;
@@ -5699,23 +5700,23 @@ static int grandchild(void *argument) {
 static int child_with_grandchild(void *argument) {
         struct lineage *lineage = argument;
 
-        lineage->of_child = make_sha256();
-        check_eq(uapi16_sha256_context_update(lineage->of_parent, "x", 1), -ECHILD);
-        check_eq(uapi16_sha256_context_update(lineage->of_child, "x", 1), 0);
+        lineage->child_context = make_sha256();
+        check_eq(uapi16_sha256_context_update(lineage->parent_context, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(lineage->child_context, "x", 1), 0);
         check_eq(in_child(grandchild, lineage), EXIT_SUCCESS);
-        check_eq(uapi16_sha256_context_update(lineage->of_child, "y", 1), 0);
-        check_eq(uapi16_sha256_context_update(lineage->of_parent, "x", 1), -ECHILD);
-        uapi16_sha256_context_free(lineage->of_child);
+        check_eq(uapi16_sha256_context_update(lineage->child_context, "y", 1), 0);
+        check_eq(uapi16_sha256_context_update(lineage->parent_context, "x", 1), -ECHILD);
+        uapi16_sha256_context_free(lineage->child_context);
         return EXIT_SUCCESS;
 }
 
 /* A child that makes a child before it has used the library itself. */
 static int idle_child_with_grandchild(void *argument) {
         struct lineage *lineage = argument;
-        struct lineage own = { .of_parent = lineage->of_parent, .of_child = lineage->of_parent };
+        struct lineage own = { .parent_context = lineage->parent_context, .child_context = lineage->parent_context };
 
         check_eq(in_child(grandchild, &own), EXIT_SUCCESS);
-        check_eq(uapi16_sha256_context_update(lineage->of_parent, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(lineage->parent_context, "x", 1), -ECHILD);
         return EXIT_SUCCESS;
 }
 
@@ -5724,7 +5725,7 @@ static int idle_child_with_grandchild(void *argument) {
 
 struct race {
         pthread_barrier_t start;
-        uapi16_sha256_context *of_parent;
+        uapi16_sha256_context *parent_context;
         uapi16_sha256_context *made[RACERS];
 };
 
@@ -5739,7 +5740,7 @@ static void *race_in_child(void *argument) {
         int r = pthread_barrier_wait(&race->start);
 
         check(r == 0 || r == PTHREAD_BARRIER_SERIAL_THREAD);
-        check_eq(uapi16_sha256_context_update(race->of_parent, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(race->parent_context, "x", 1), -ECHILD);
         race->made[racer->number] = make_sha256();
         check_eq(uapi16_sha256_context_update(race->made[racer->number], "x", 1), 0);
         return NULL;
@@ -5749,7 +5750,7 @@ static void *race_in_child(void *argument) {
  * on which process this is: each is told that the object of the parent is
  * not one of its process, and what one of them makes, another one uses. */
 static int child_with_threads(void *argument) {
-        struct race race = { .of_parent = argument };
+        struct race race = { .parent_context = argument };
         struct racer racers[RACERS];
         pthread_t threads[RACERS];
 
@@ -5764,7 +5765,7 @@ static int child_with_threads(void *argument) {
                 check_eq(uapi16_sha256_context_update(race.made[i], "y", 1), 0);
                 uapi16_sha256_context_free(race.made[i]);
         }
-        check_eq(uapi16_sha256_context_update(race.of_parent, "x", 1), -ECHILD);
+        check_eq(uapi16_sha256_context_update(race.parent_context, "x", 1), -ECHILD);
         check_eq(pthread_barrier_destroy(&race.start), 0);
         return EXIT_SUCCESS;
 }
@@ -5908,7 +5909,7 @@ static void *race_to_the_first_call(void *argument) {
  * they made for that, one is left, and there is one where the kernel has
  * such pages. Returns what the process exits with. */
 static int first_calls_at_once(void) {
-        struct race race = { .of_parent = NULL };
+        struct race race = { .parent_context = NULL };
         struct racer racers[RACERS];
         pthread_t threads[RACERS];
         size_t made, left = 0;
@@ -6043,19 +6044,19 @@ static int fork_in_the_first_ask(void) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = make_object("name");
         _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
         struct ask name = { .string = ask_feature_name };
-        struct ask of_object = { .string = ask_object_name, .object = o, .in_a_child = -ECHILD };
-        struct ask of_signature = { .string = ask_mechanism, .in_a_child = -ECHILD };
+        struct ask object_ask = { .string = ask_object_name, .object = o, .in_a_child = -ECHILD };
+        struct ask signature_ask = { .string = ask_mechanism, .in_a_child = -ECHILD };
 
         check_eq(uapi16_signature_object_new("mechanism", &signature), 0);
-        of_signature.object = signature;
+        signature_ask.object = signature;
         fork_in_a_first_ask(&name, true);
         check_str(name.got, "mode");
-        fork_in_a_first_ask(&of_object, false);
-        check_str(of_object.got, "name");
-        fork_in_a_first_ask(&of_signature, false);
-        check_str(of_signature.got, "mechanism");
+        fork_in_a_first_ask(&object_ask, false);
+        check_str(object_ask.got, "name");
+        fork_in_a_first_ask(&signature_ask, false);
+        check_str(signature_ask.got, "mechanism");
         /* All three were held, or none was. */
-        check(name.not_held == of_object.not_held && name.not_held == of_signature.not_held);
+        check(name.not_held == object_ask.not_held && name.not_held == signature_ask.not_held);
         return name.not_held ? EXIT_SKIPPED : EXIT_SUCCESS;
 }
 
@@ -6456,7 +6457,7 @@ static int without_wipe_on_fork(void) {
  * that is wiped in a child, nothing tells a child, and its calls go on. */
 static void test_forks(void) {
         _cleanup_(uapi16_sha256_context_freep) uapi16_sha256_context *sha = make_sha256();
-        struct lineage lineage = { .of_parent = sha };
+        struct lineage lineage = { .parent_context = sha };
         uapi16_sha256_digest_t hash;
         int code;
 
@@ -8027,7 +8028,7 @@ static void check_extension_errors(const struct extension_calls *calls, void *ob
         static const struct {
                 const char *name, *value, *field;
                 uint64_t name_problem, problem;
-                const char *said;
+                const char *message;
         } refused[] = {
                 { "xa", "1", "1", 0, 0, "'xa' is not an extension name" },
                 { "xA\xff", "1", "1", UAPI16_NAME_PROBLEM_NOT_UTF8, 0, "not an extension name: name is not UTF-8" },
@@ -8047,7 +8048,7 @@ static void check_extension_errors(const struct extension_calls *calls, void *ob
         _cleanup_(freep) char *large = malloc(UAPI16_RECORD_SIZE_MAX + 2);
         uapi16_extension_t list[2] = { { "xE", "1" }, { NULL, NULL } };
         uapi16_error *e = NULL, *held = NULL;
-        char said[128];
+        char expected[128];
         int r;
 
         for (size_t i = 0; i < ELEMENTSOF(refused); i++) {
@@ -8055,7 +8056,7 @@ static void check_extension_errors(const struct extension_calls *calls, void *ob
                 check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME | CHECK_PROBLEM);
                 check_eq(uapi16_error_name_problem(e), refused[i].name_problem);
                 check_eq(uapi16_error_manifest_problem(e), refused[i].problem);
-                check_str(uapi16_error_message(e), refused[i].said);
+                check_str(uapi16_error_message(e), refused[i].message);
                 e = uapi16_error_free(e);
 
                 /* In a list, behind a field that is taken. */
@@ -8064,8 +8065,8 @@ static void check_extension_errors(const struct extension_calls *calls, void *ob
                 check_error(r, e, UAPI16_ERROR_INVALID_ARGUMENT, EINVAL, NULL, CHECK_NAME | CHECK_PROBLEM);
                 check_eq(uapi16_error_name_problem(e), refused[i].name_problem);
                 check_eq(uapi16_error_manifest_problem(e), refused[i].problem);
-                snprintf(said, sizeof(said), "extension field %s: %s", refused[i].field, refused[i].said);
-                check_str(uapi16_error_message(e), said);
+                snprintf(expected, sizeof(expected), "extension field %s: %s", refused[i].field, refused[i].message);
+                check_str(uapi16_error_message(e), expected);
                 e = uapi16_error_free(e);
         }
 
@@ -9135,7 +9136,7 @@ static void test_root_adds(void) {
          * for its features, which no tree records. */
         static const struct {
                 const char *manifest, *field, *written;
-                bool of_a_tree;
+                bool tree_root;
                 uapi16_feature_t features[FEATURES_MAX];
         } read_roots[] = {
                 { RS "{\"mediaType\":\"application/vnd.uapi.16.manifest\","
@@ -9153,7 +9154,7 @@ static void test_root_adds(void) {
                   "features", "\"gptDiskUuid\":\"6f1d0a42-9c1e-4b7a-8d33-520c7e11a905\"", false,
                   { UAPI16_FEATURE_GPT_DISK_UUID } },
         };
-        static const uapi16_feature_t of_the_root[] = { UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL };
+        static const uapi16_feature_t root_features[] = { UAPI16_FEATURE_FS_UUID, UAPI16_FEATURE_FAT_SERIAL };
         static const uapi16_uuid_t uuid = { .bytes = { 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 } };
         _cleanup_(closep) int listed = scratch_file(), narrow_fd = scratch_file(), bare_fd = scratch_file();
         _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
@@ -9382,12 +9383,12 @@ static void test_root_adds(void) {
          * what the root has, where its file system has one. Without the
          * root, and with a root that says nothing of it, the manifest says
          * nothing of it, and with one that has it, the manifest has it. */
-        for (size_t i = 0; i < ELEMENTSOF(of_the_root); i++) {
+        for (size_t i = 0; i < ELEMENTSOF(root_features); i++) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *with = make_object("");
 
-                r = set_features(o, FEATURES(DEFAULT_FEATURES, of_the_root[i]));
+                r = set_features(o, FEATURES(DEFAULT_FEATURES, root_features[i]));
                 check_eq(r, 0);
-                if (of_the_root[i] == UAPI16_FEATURE_FS_UUID)
+                if (root_features[i] == UAPI16_FEATURE_FS_UUID)
                         check_eq(uapi16_file_object_set_fs_uuid(with, &uuid), 0);
                 else
                         check_eq(uapi16_file_object_set_fat_serial(with, &(uint32_t) { 0xfeedf00d }), 0);
@@ -9405,7 +9406,7 @@ static void test_root_adds(void) {
                         report = uapi16_manifest_report_free(report);
                         w = uapi16_manifest_writer_free(w);
                         reader = open_reader(bare_fd);
-                        check_recorded(root_of(reader), FEATURES(DEFAULT_FEATURES, of_the_root[i]));
+                        check_recorded(root_of(reader), FEATURES(DEFAULT_FEATURES, root_features[i]));
                         got = root_of(reader);
                         small = 77;
                         if (has_it <= 0) {
@@ -9413,12 +9414,12 @@ static void test_root_adds(void) {
                                 check_eq(uapi16_file_object_fs_uuid(got, &read_uuid), -ENODATA);
                                 check_eq(uapi16_file_object_fat_serial(got, &small), -ENODATA);
                                 check_eq(small, 77);
-                        } else if (of_the_root[i] == UAPI16_FEATURE_FS_UUID) {
-                                check_stated(got, FEATURES(of_the_root[i]));
+                        } else if (root_features[i] == UAPI16_FEATURE_FS_UUID) {
+                                check_stated(got, FEATURES(root_features[i]));
                                 check_eq(uapi16_file_object_fs_uuid(got, &read_uuid), 0);
                                 check_eq(memcmp(&read_uuid, &uuid, sizeof(uuid)), 0);
                         } else {
-                                check_stated(got, FEATURES(of_the_root[i]));
+                                check_stated(got, FEATURES(root_features[i]));
                                 check_eq(uapi16_file_object_fat_serial(got, &small), 0);
                                 check_eq(small, 0xfeedf00d);
                         }
@@ -9449,7 +9450,7 @@ static void test_root_adds(void) {
                 check_recorded(got, recorded);
                 check_eq(uapi16_manifest_writer_open(o, listed_to, &w, NULL), 0);
                 r = uapi16_manifest_writer_add_object(w, got, &e);
-                if (read_roots[i].of_a_tree)
+                if (read_roots[i].tree_root)
                         check_eq(r, 0);
                 else
                         check_refused(r, &e, "fieldNotPermitted", "", read_roots[i].field);
@@ -9457,7 +9458,7 @@ static void test_root_adds(void) {
                 w = uapi16_manifest_writer_free(w);
                 listed_text = read_all(listed_to, &listed_size);
                 check_manifest(listed_text, listed_size);
-                check(!!strstr(listed_text, read_roots[i].written) == read_roots[i].of_a_tree);
+                check(!!strstr(listed_text, read_roots[i].written) == read_roots[i].tree_root);
 
                 check_eq(new_and_begin(to, got, NULL, NULL, &records, &e), 0);
                 check_eq(uapi16_writer_finish(records, &e), 0);
@@ -9486,7 +9487,7 @@ static void test_root_adds(void) {
  * them, also one with fewer, and the writer is as it was.
  */
 static void test_sorted_roots(void) {
-        const features_t of_the_writer = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME);
+        const features_t writer_features = FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_MTIME);
         const features_t others[] = {
                 { 0 },
                 FEATURES(UAPI16_FEATURE_MTIME),
@@ -9503,7 +9504,7 @@ static void test_sorted_roots(void) {
         size_t expected_size;
         int r;
 
-        check_eq(set_features(o, of_the_writer), 0);
+        check_eq(set_features(o, writer_features), 0);
         check_eq(uapi16_file_object_set_mtime_nsec(root, 1), 0);
         check_eq(uapi16_file_object_set_mtime_nsec(file, 2), 0);
         check_eq(uapi16_manifest_writer_open(o, expected_fd, &w, &e), 0);
@@ -9514,7 +9515,7 @@ static void test_sorted_roots(void) {
         expected = read_all(expected_fd, &expected_size);
         check_manifest(expected, expected_size);
         reader = open_reader(expected_fd);
-        check_recorded(root_of(reader), of_the_writer);
+        check_recorded(root_of(reader), writer_features);
         check_eq(order_of(root_of(reader)), UAPI16_ORDER_CODEPOINT);
 
         /* The root a reader read, and one with the features of the writer
@@ -9528,7 +9529,7 @@ static void test_sorted_roots(void) {
 
                 if (i < 4) {
                         if (i % 2)
-                                check_eq(set_root_features(root, of_the_writer), 0);
+                                check_eq(set_root_features(root, writer_features), 0);
                         else
                                 check_eq(set_root_features(root, FEATURES(DEFAULT_FEATURES)), 0);
                         check_eq(uapi16_file_object_set_order(root, i < 2 ? UAPI16_ORDER_CODEPOINT : UAPI16_ORDER_NONE),
@@ -10120,13 +10121,13 @@ static void test_added_objects(void) {
                                                   UAPI16_FEATURE_GROUP_NAME);
         /* Those of them that a regular file has fields of: all but the
          * targets of symbolic links and the numbers of device nodes. */
-        const features_t of_a_regular_file = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
-                                                           UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE,
-                                                           UAPI16_FEATURE_SHA256,
-                                                           UAPI16_FEATURE_HARDLINK,
-                                                           UAPI16_FEATURE_MTIME,
-                                                           UAPI16_FEATURE_USER_NAME,
-                                                           UAPI16_FEATURE_GROUP_NAME);
+        const features_t regular_file_features = FEATURES(UAPI16_FEATURE_MODE, UAPI16_FEATURE_UID,
+                                                          UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE,
+                                                          UAPI16_FEATURE_SHA256,
+                                                          UAPI16_FEATURE_HARDLINK,
+                                                          UAPI16_FEATURE_MTIME,
+                                                          UAPI16_FEATURE_USER_NAME,
+                                                          UAPI16_FEATURE_GROUP_NAME);
         static const uint64_t mtime = UINT64_C(1700000000123456789);
         _cleanup_(closep) int fd = scratch_file();
         _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
@@ -10366,7 +10367,7 @@ static void test_added_objects(void) {
                 check_eq(token, 2);
                 check_eq(source_kind_of(got), UAPI16_SOURCE_KIND_FILE);
                 check(!literal_of(got, NULL));
-                check_stated(got, of_a_regular_file);
+                check_stated(got, regular_file_features);
         }
         {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *got =
@@ -15804,7 +15805,7 @@ static void test_signed_part(void) {
                                 struct pieces taken = { .fail_at = at[i].fail_at, .returns = returned[j].returns };
                                 _cleanup_(freep) char *failed = NULL;
                                 uint64_t record = NO_RECORD;
-                                char said[64], named[32];
+                                char eio_message[64], named[32];
                                 int r;
 
                                 check_eq(uapi16_reader_open_memory(text, strlen(text), &reader, NULL), 0);
@@ -15816,9 +15817,10 @@ static void test_signed_part(void) {
                                 check_eq(uapi16_error_kind(e), UAPI16_ERROR_CALLBACK);
                                 check_eq(uapi16_error_errno(e), returned[j].error);
                                 if (returned[j].error == EIO) {
-                                        snprintf(said, sizeof(said), "the callback returned %d, which is taken as EIO",
+                                        snprintf(eio_message, sizeof(eio_message),
+                                                 "the callback returned %d, which is taken as EIO",
                                                  returned[j].returns);
-                                        check(strstr(uapi16_error_message(e), said));
+                                        check(strstr(uapi16_error_message(e), eio_message));
                                 }
                                 /* Every later read says what failed, about
                                  * the same record, which it names first. */
@@ -16115,7 +16117,7 @@ static void test_fed(void) {
                         const char *text;
                         bool input_ended;
                         uint64_t record;
-                        const char *said;
+                        const char *message;
                 } broken[] = {
                         { HASHED "\x1e{\"mediaType\":\"application/vnd.uapi.16.trail", true, 3,
                           "the record is not valid JSON: EOF while parsing a string at byte 43" },
@@ -16132,15 +16134,15 @@ static void test_fed(void) {
                         check_eq(uapi16_reader_new(&reader), 0);
                         check_eq(feed_in_pieces(reader, broken[i].text, 7, &count), -EBADMSG);
                         r = uapi16_reader_next(reader, &o, &e);
-                        check_read_ended(r, &e, broken[i].record, NULL, broken[i].said);
+                        check_read_ended(r, &e, broken[i].record, NULL, broken[i].message);
                         r = uapi16_reader_next_signature(reader, &signature, &e);
-                        check_read_ended(r, &e, broken[i].record, NULL, broken[i].said);
+                        check_read_ended(r, &e, broken[i].record, NULL, broken[i].message);
                         /* A reader whose read failed takes nothing more. */
                         r = uapi16_reader_feed(reader, RS, 1, &taken, &e);
                         if (broken[i].input_ended)
                                 check_misuse(r, &e, EINVAL);
                         else
-                                check_read_ended(r, &e, broken[i].record, NULL, broken[i].said);
+                                check_read_ended(r, &e, broken[i].record, NULL, broken[i].message);
                         check(!o && !signature);
                         reader = uapi16_reader_free(reader);
                 }

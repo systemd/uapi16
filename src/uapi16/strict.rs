@@ -334,9 +334,9 @@ impl Strict<'_> {
                 kind,
             };
         }
-        let said = error.to_string();
+        let error_text = error.to_string();
         let place = format!(" at line {} column {}", error.line(), error.column());
-        let message = said.strip_suffix(&place).unwrap_or(&said).to_owned();
+        let message = error_text.strip_suffix(&place).unwrap_or(&error_text).to_owned();
         ParseError {
             offset: if error.is_eof() {
                 text.len()

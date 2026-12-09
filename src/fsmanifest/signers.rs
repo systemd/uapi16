@@ -158,7 +158,7 @@ impl Write for Signers {
 impl Signing {
     /// The signing of the key `key` with the certificate `certificate` of
     /// the keys of the tests.
-    pub(crate) fn of_test_keys(key: &str, certificate: &str) -> Signing {
+    pub(crate) fn from_test_keys(key: &str, certificate: &str) -> Signing {
         Signing {
             private_keys: vec![test_key(key)],
             certificates: vec![test_key(certificate)],
@@ -202,7 +202,7 @@ mod tests {
     /// one of another key.
     #[test]
     fn checks_take_what_their_certificates_signed() {
-        let ec = Signing::of_test_keys("ec.key", "ec.crt");
+        let ec = Signing::from_test_keys("ec.key", "ec.crt");
         let (mut signers, ec_checks) = match ec.start() {
             Ok(started) => started,
             Err(Failure::Libcrypto(problem)) => {

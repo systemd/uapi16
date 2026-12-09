@@ -176,7 +176,7 @@ impl FailedRead {
         FailedRead {
             record_number: error.record_number(),
             name: error.name().map(str::to_owned),
-            message: format!("an earlier read failed: {}", error.said()),
+            message: format!("an earlier read failed: {}", error.message()),
         }
     }
 
@@ -587,7 +587,7 @@ impl<R: Read, T: Write> Reader<R, T> {
             let message = "the reader did not read the manifest to its end yet".to_string();
             return Err(Error::new(ErrorKind::InvalidArgument, message));
         }
-        Ok(ManifestVerified::of(self.number))
+        Ok(ManifestVerified::new(self.number))
     }
 
     /// What the manifest is read from. The reader reads ahead of the
@@ -717,7 +717,7 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// [`Reader::open_with_verifier`]. A reader takes one verifier, before
     /// its first read.
     #[cfg(feature = "capi")]
-    pub(crate) fn set_verifier_of_caller(&mut self, mechanisms: Vec<String>) -> Result<(), Error> {
+    pub(crate) fn set_c_verifier(&mut self, mechanisms: Vec<String>) -> Result<(), Error> {
         self.gate.set_verifier(mechanisms)
     }
 
@@ -1169,16 +1169,16 @@ mod tests {
         step: usize,
         blocking: bool,
         /// Whether it said so before the next piece.
-        said: bool,
+        blocked: bool,
     }
 
     impl Read for Hiccups<'_> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if self.blocking && !self.said {
-                self.said = true;
+            if self.blocking && !self.blocked {
+                self.blocked = true;
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            self.said = false;
+            self.blocked = false;
             let n = self.step.min(buf.len()).min(self.bytes.len());
             buf[..n].copy_from_slice(&self.bytes[..n]);
             self.bytes = &self.bytes[n..];
@@ -1215,7 +1215,7 @@ mod tests {
                 bytes: &bytes,
                 step,
                 blocking: true,
-                said: false,
+                blocked: false,
             };
             let mut reader = Reader::open_with_tee(hiccups, Vec::new());
             let mut read = Whole {

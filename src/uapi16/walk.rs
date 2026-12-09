@@ -642,7 +642,7 @@ impl Walker {
     /// before the walk, which ends its writer where it fails, so that a
     /// `top` no walk can start at gives the writer back as it was.
     pub(crate) fn top_entry(top: BorrowedFd<'_>) -> Result<Entry<'_>, Error> {
-        let entry = Entry::of(top).map_err(|failure| failure.into_error(Name::ROOT))?;
+        let entry = Entry::from_fd(top).map_err(|failure| failure.into_error(Name::ROOT))?;
         if entry.status().file_type != FileType::Directory {
             return Err(Walker::not_directory());
         }
@@ -862,7 +862,7 @@ impl Walker {
         let mut omitted = omitted;
         let hash = if hashed {
             let hash = match opened.take() {
-                Some(readable) => DataHash::of(&entry, readable),
+                Some(readable) => DataHash::compute(&entry, readable),
                 None => DataHash::start(&entry),
             };
             match hash {
@@ -943,7 +943,7 @@ impl Walker {
         }
         if reading.check {
             let name = reading.object.name();
-            let after = Status::of(reading.entry.handle()).map_err(|failure| failure.into_error(name))?;
+            let after = Status::stat(reading.entry.handle()).map_err(|failure| failure.into_error(name))?;
             if after.changed_since(reading.entry.status()) {
                 return Err(Failure::Changed.into_error(name));
             }
@@ -1585,7 +1585,7 @@ mod tests {
         let dir = &tmp.0;
         fs::create_dir(dir.join("dir")).unwrap();
         fs::write(dir.join("dir/file"), b"data").unwrap();
-        let asked = Entry::of(open_path(dir).as_fd()).unwrap().reopen(None).unwrap();
+        let asked = Entry::from_fd(open_path(dir).as_fd()).unwrap().reopen(None).unwrap();
         if asked.dos_attributes().unwrap().is_some() {
             eprintln!("skipping: the temporary directory is on FAT");
             return;
@@ -2105,7 +2105,7 @@ mod tests {
             Some(u64::from(rustix::fs::major(null.rdev()))),
             Some(u64::from(rustix::fs::minor(null.rdev()))),
         );
-        let status = Status::of(open_path(Path::new("/dev/null")).as_fd()).unwrap();
+        let status = Status::stat(open_path(Path::new("/dev/null")).as_fd()).unwrap();
         let object = |features| {
             let (object, omitted) = FileObject::from_status(testing::name("null"), &status, features).unwrap();
             assert_eq!(omitted, 0);
@@ -2164,7 +2164,7 @@ mod tests {
         }
         let open = |name: &str| Arc::new(File::open(dir.join(name)).unwrap());
         let inode_of = |name: &str| {
-            let status = Status::of(open_path(&dir.join(name)).as_fd()).unwrap();
+            let status = Status::stat(open_path(&dir.join(name)).as_fd()).unwrap();
             status.identity.inode_id()
         };
         let scratch_dir = TempDir::new("walk-own-scratch");
@@ -2211,7 +2211,7 @@ mod tests {
         }
         let open = |name: &str| Arc::new(File::open(dir.join(name)).unwrap());
         let inode_of = |name: &str| {
-            let status = Status::of(open_path(&dir.join(name)).as_fd()).unwrap();
+            let status = Status::stat(open_path(&dir.join(name)).as_fd()).unwrap();
             status.identity.inode_id()
         };
         let mut build = Build::new(Features::DEFAULT);
@@ -2252,7 +2252,7 @@ mod tests {
         let gone = File::open(format!("/proc/{}/fd", child.id())).unwrap();
         drop(child.stdin.take());
         child.wait().unwrap();
-        match Status::of(gone.as_fd()) {
+        match Status::stat(gone.as_fd()) {
             Err(Failure::Io(e)) => assert_eq!(e.raw_os_error(), Some(libc::ENOENT)),
             read => {
                 eprintln!(
@@ -2262,7 +2262,7 @@ mod tests {
                 return;
             }
         }
-        let file = Status::of(open_path(&dir.join("below/file")).as_fd()).unwrap();
+        let file = Status::stat(open_path(&dir.join("below/file")).as_fd()).unwrap();
         let mut build = Build::new(Features::DEFAULT);
         build.walker.pass_over(file.identity.inode_id(), Arc::new(gone));
         let e = build.add_all(open_path(dir).as_fd(), AddFlags::NONE).unwrap_err();

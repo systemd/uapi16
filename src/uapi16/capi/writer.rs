@@ -167,8 +167,8 @@ impl uapi16_writer {
         if writer.has_begun() && !signed_part.is_none() {
             return Err(uapi16_error::misuse());
         }
-        let judging = WriterVerifier::of_caller(mechanisms, !signed_part.is_none())?;
-        Ok(writer.set_verifier_of(WriterOps::new(signed_part, verify), judging)?)
+        let judging = WriterVerifier::from_mechanisms(mechanisms, !signed_part.is_none())?;
+        Ok(writer.set_c_verifier(WriterOps::new(signed_part, verify), judging)?)
     }
 
     /// What uapi16_writer_set_max_signatures() does. A writer that is

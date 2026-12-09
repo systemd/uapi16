@@ -197,7 +197,7 @@ impl uapi16_manifest_writer {
     /// descriptor of the caller where that is None.
     pub(super) fn new(writer: ManifestWriter<Output>, directory: Option<Lent<Arc<OwnedFd>>>) -> uapi16_manifest_writer {
         uapi16_manifest_writer {
-            writer: Finishing::Open(WriterStage::Adding(writer.of_caller(WriterOps::none()))),
+            writer: Finishing::Open(WriterStage::Adding(writer.with_inert_verifier(WriterOps::none()))),
             directory,
             signed_part: None,
             own: SignedPartFn::none(),
@@ -361,16 +361,16 @@ impl uapi16_manifest_writer {
         self.process.check()?;
         match self.writer()? {
             WriterStage::Adding(writer) => {
-                let judging = WriterVerifier::of_caller(mechanisms, !signed_part.is_none())?;
-                writer.set_verifier_of(WriterOps::new(signed_part, verify), judging)?;
+                let judging = WriterVerifier::from_mechanisms(mechanisms, !signed_part.is_none())?;
+                writer.set_c_verifier(WriterOps::new(signed_part, verify), judging)?;
             }
             WriterStage::Signed(writer) => {
                 writer.check_ended()?;
                 if !signed_part.is_none() {
                     return Err(uapi16_error::misuse());
                 }
-                let judging = WriterVerifier::of_caller(mechanisms, false)?;
-                writer.set_verifier_of(WriterOps::new(signed_part, verify), judging)?;
+                let judging = WriterVerifier::from_mechanisms(mechanisms, false)?;
+                writer.set_c_verifier(WriterOps::new(signed_part, verify), judging)?;
             }
         }
         Ok(())

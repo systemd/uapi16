@@ -132,7 +132,7 @@ impl uapi16_error {
     pub(super) fn bad_name(problem: NameProblem) -> uapi16_error {
         let message = format!("not the name of a file object: {}", problem);
         uapi16_error {
-            name_problem: uapi16_name_problem_t::of(problem),
+            name_problem: uapi16_name_problem_t::from_problem(problem),
             message: Cow::Owned(CString::new(message).unwrap_or_default()),
             ..uapi16_error::misuse()
         }
@@ -143,7 +143,7 @@ impl uapi16_error {
     /// `message`.
     pub(super) fn bad_extension_name(name_problem: Option<NameProblem>, message: String) -> uapi16_error {
         uapi16_error {
-            name_problem: name_problem.and_then(uapi16_name_problem_t::of),
+            name_problem: name_problem.and_then(uapi16_name_problem_t::from_problem),
             message: Cow::Owned(CString::new(message).unwrap_or_default()),
             ..uapi16_error::misuse()
         }
@@ -251,9 +251,9 @@ impl From<Error> for uapi16_error {
             errno,
             path: text(error.name()),
             hardlink_path: text(error.hardlink_name()),
-            feature: error.feature().and_then(uapi16_feature_t::of),
+            feature: error.feature().and_then(uapi16_feature_t::from_features),
             raw_name: error.raw_name().map(|name| name.as_bytes().into()),
-            name_problem: error.name_problem().and_then(uapi16_name_problem_t::of),
+            name_problem: error.name_problem().and_then(uapi16_name_problem_t::from_problem),
             field: error.field(),
             record_number: error.record_number(),
             problem: uapi16_error::problem_of(&error),
@@ -368,7 +368,7 @@ pub(super) unsafe extern "C" fn uapi16_error_manifest_problem(error: *const uapi
     let error = unsafe { error.as_ref() };
     let problem = error.and_then(|error| error.problem);
     problem.map_or(0, |problem| {
-        uapi16_manifest_problem_t::of(problem) as ManifestProblemNumber
+        uapi16_manifest_problem_t::from(problem) as ManifestProblemNumber
     })
 }
 

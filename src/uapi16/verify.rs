@@ -194,7 +194,7 @@ pub struct ManifestVerified {
 impl ManifestVerified {
     /// The proof of the reader number `reader`, which only the reader
     /// makes.
-    pub(crate) fn of(reader: u64) -> ManifestVerified {
+    pub(crate) fn new(reader: u64) -> ManifestVerified {
         ManifestVerified { reader }
     }
 }
@@ -490,7 +490,7 @@ impl<V> WriterVerifier<V> {
     /// takes the signed part where `takes_signed_part` says so. A verifier
     /// of no mechanism, or of one that no signature object can have, would
     /// take nothing, and is refused, as a reader refuses it.
-    pub(crate) fn of(verifier: &V, takes_signed_part: bool) -> Result<WriterVerifier<V>, Error>
+    pub(crate) fn new(verifier: &V, takes_signed_part: bool) -> Result<WriterVerifier<V>, Error>
     where
         V: io::Write + SignatureVerifier,
     {
@@ -511,7 +511,7 @@ impl<V> WriterVerifier<V> {
     ///
     /// [`Writer::write_signature_judged`]: crate::Writer::write_signature_judged
     #[cfg(feature = "capi")]
-    pub(crate) fn of_caller(mechanisms: Vec<String>, takes_signed_part: bool) -> Result<WriterVerifier<V>, Error>
+    pub(crate) fn from_mechanisms(mechanisms: Vec<String>, takes_signed_part: bool) -> Result<WriterVerifier<V>, Error>
     where
         V: io::Write,
     {
@@ -585,7 +585,7 @@ impl<V> WriterVerifier<V> {
             ));
         }
         let verdict = judge(verifier, signature).map_err(|e| Untaken::Failed(e.in_record(record)))?;
-        let said = match verdict {
+        let judged = match verdict {
             Verdict::Verified(_) => return Ok(()),
             Verdict::Declined => "declined (another key or algorithm, or good but not enough)",
             Verdict::Bad => "bad",
@@ -593,7 +593,7 @@ impl<V> WriterVerifier<V> {
         let message = format!(
             "the verifier of the writer, of {}, did not verify the signature object: {}",
             names(&self.mechanisms),
-            said
+            judged
         );
         Err(Untaken::Refused(
             Error::new(ErrorKind::NotVerified, message).in_record(record),
@@ -959,7 +959,7 @@ mod tests {
         mechanisms: &[&str],
         flags: VerifyFlags,
     ) -> (Result<usize, Error>, Vec<String>) {
-        let (read, script) = verdict(&signed(signatures), Script::of(mechanisms), flags);
+        let (read, script) = verdict(&signed(signatures), Script::new(mechanisms), flags);
         (read, script.judged)
     }
 
@@ -1240,7 +1240,7 @@ mod tests {
 
         // The configuration closes at the first read.
         let bytes = signed(&[("pkcs7", "good")]);
-        let mut reader = Reader::open_with_verifier(&bytes[..], Script::of(pkcs7));
+        let mut reader = Reader::open_with_verifier(&bytes[..], Script::new(pkcs7));
         assert!(matches!(reader.next(), Some(Ok(Object::Root(_)))));
         let e = reader.set_verify_flags(VerifyFlags::EVERY_MECHANISM).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::InvalidArgument);
@@ -1254,18 +1254,18 @@ mod tests {
     fn messages_quote_no_manifest() {
         let terminal = "\u{1b}]0;owned\u{7}\u{1b}[2J";
         let (read, _) = scripted(&[(terminal, "good"), ("pkcs7", "bad")], &["pkcs7"], VerifyFlags::NONE);
-        let said = failure(read).2;
+        let message = failure(read).2;
         assert_eq!(
-            said,
+            message,
             "manifest record 4: no signature object of pkcs7 verified: 1 came, 1 bad"
         );
         let (read, _) = scripted(&[(terminal, "good")], &["pkcs7"], VerifyFlags::NONE);
-        let said = failure(read).2;
-        assert!(!said.contains('\u{1b}') && !said.contains("owned"), "{}", said);
+        let message = failure(read).2;
+        assert!(!message.contains('\u{1b}') && !message.contains("owned"), "{}", message);
         let (read, _) = scripted(&[(terminal, "bad")], &[terminal], VerifyFlags::NONE);
-        let said = failure(read).2;
+        let message = failure(read).2;
         assert_eq!(
-            said,
+            message,
             r"manifest record 3: no signature object of \u{1b}]0;owned\u{7}\u{1b}[2J verified: 1 came, 1 bad"
         );
     }
@@ -1276,13 +1276,13 @@ mod tests {
     struct Hiccups<'a> {
         bytes: &'a [u8],
         step: usize,
-        said: bool,
+        blocked: bool,
     }
 
     impl Read for Hiccups<'_> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.said = !self.said;
-            if self.said {
+            self.blocked = !self.blocked;
+            if self.blocked {
                 return Err(io::ErrorKind::WouldBlock.into());
             }
             let n = self.step.min(buf.len()).min(self.bytes.len());
@@ -1318,9 +1318,9 @@ mod tests {
                 let hiccups = Hiccups {
                     bytes: &bytes,
                     step,
-                    said: false,
+                    blocked: false,
                 };
-                let mut reader = Reader::open_with_verifier(hiccups, Script::of(pkcs7));
+                let mut reader = Reader::open_with_verifier(hiccups, Script::new(pkcs7));
                 let mut objects = 0;
                 let read = loop {
                     match reader.next() {
@@ -1333,7 +1333,7 @@ mod tests {
                 assert_eq!((read, &reader.tee_mut().judged), (whole, &judged), "{}", step);
             }
             for size in PIECES.into_iter().chain([bytes.len()]) {
-                let mut reader = Reader::new_with_verifier(Script::of(pkcs7));
+                let mut reader = Reader::new_with_verifier(Script::new(pkcs7));
                 let mut rest = &bytes[..];
                 let mut objects = 0;
                 let read = loop {
@@ -1370,7 +1370,7 @@ mod tests {
     fn unverified_objects() {
         let pkcs7 = &["pkcs7"][..];
         let bytes = signed(&[("pkcs7", "good")]);
-        let mut reader = Reader::open_with_verifier(&bytes[..], Script::of(pkcs7));
+        let mut reader = Reader::open_with_verifier(&bytes[..], Script::new(pkcs7));
         let invalid = ErrorKind::InvalidArgument;
         assert_eq!(reader.verified().unwrap_err().kind(), invalid);
         let Some(Ok(Object::Root(root))) = reader.next() else {
@@ -1398,7 +1398,7 @@ mod tests {
         );
         // The proof of another reader of the same bytes says nothing about
         // them.
-        let mut another = Reader::open_with_verifier(&bytes[..], Script::of(pkcs7));
+        let mut another = Reader::open_with_verifier(&bytes[..], Script::new(pkcs7));
         another.by_ref().for_each(drop);
         let elsewhere = another.verified().unwrap();
         let e = file.into_verified(&elsewhere).unwrap_err();
@@ -1425,13 +1425,13 @@ mod tests {
         assert!(reader.is_complete());
         assert_eq!(reader.verified().unwrap_err().kind(), ErrorKind::NotVerified);
         // A fed reader whose input can still come didn't read to the end.
-        let mut reader = Reader::new_with_verifier(Script::of(pkcs7));
+        let mut reader = Reader::new_with_verifier(Script::new(pkcs7));
         assert!(reader.feed(&bytes).unwrap() > 0);
         while let Some(Ok(_)) = reader.next() {}
         assert_eq!(reader.verified().unwrap_err().kind(), invalid);
         // An error ends it.
         let refused = signed(&[("pkcs7", "bad")]);
-        let mut reader = Reader::open_with_verifier(&refused[..], Script::of(pkcs7));
+        let mut reader = Reader::open_with_verifier(&refused[..], Script::new(pkcs7));
         reader.by_ref().for_each(drop);
         assert_eq!(reader.verified().unwrap_err().kind(), ErrorKind::Ended);
     }
@@ -1566,8 +1566,8 @@ mod tests {
                         blocked: 0,
                     };
                     let reader = match case.judging {
-                        Judging::Callback => Reader::open_with_verifier(input, Script::of(case.mechanisms)),
-                        Judging::Unjudged => Reader::open_with_tee(input, Script::of(&[])),
+                        Judging::Callback => Reader::open_with_verifier(input, Script::new(case.mechanisms)),
+                        Judging::Unjudged => Reader::open_with_tee(input, Script::new(&[])),
                     };
                     let none = &mut |_: &mut Reader<Unsteady, Script>| {};
                     let (seen, input, script) = read_case(&case, reader, none);
@@ -1575,8 +1575,8 @@ mod tests {
                 }
                 Input::Fed { largest } => {
                     let reader = match case.judging {
-                        Judging::Callback => Reader::new_with_verifier(Script::of(case.mechanisms)),
-                        Judging::Unjudged => Reader::new_with_tee(Script::of(&[])),
+                        Judging::Callback => Reader::new_with_verifier(Script::new(case.mechanisms)),
+                        Judging::Unjudged => Reader::new_with_tee(Script::new(&[])),
                     };
                     let (mut rest, mut pieces, mut ended) = (input, Random::new(random.next()), false);
                     let mut more = |reader: &mut Reader<Fed, Script>| {
@@ -1631,8 +1631,14 @@ mod tests {
             }
             assert_eq!(kind, model.kind, "{}: {:?}", at, seen);
             if let Some(message) = &model.message {
-                let said = seen.error.as_ref().unwrap().to_string();
-                assert!(said.ends_with(message), "{}: {:?} is not {:?}", at, said, message);
+                let error_message = seen.error.as_ref().unwrap().to_string();
+                assert!(
+                    error_message.ends_with(message),
+                    "{}: {:?} is not {:?}",
+                    at,
+                    error_message,
+                    message
+                );
             }
             assert_eq!(script.judged, model.judged, "{}", at);
             assert_eq!(script.signed, &bytes[..signed_part], "{}", at);

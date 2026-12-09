@@ -582,9 +582,9 @@ impl<O> ExtensionCalls<O> {
         // they say, the strings are literals or locals, and what the calls
         // store into are locals. Each error is freed once.
         unsafe {
-            for (name, value, field, name_problem, problem, said) in refused {
+            for (name, value, field, name_problem, problem, message) in refused {
                 assert_eq!((self.add)(object, name.as_ptr(), value.as_ptr(), &mut e), -libc::EINVAL);
-                check_refused(&mut e, name_problem, problem, said);
+                check_refused(&mut e, name_problem, problem, message);
                 let list = [
                     extension(c"xE", c"1"),
                     uapi16_extension_t {
@@ -597,7 +597,7 @@ impl<O> ExtensionCalls<O> {
                     &mut e,
                     name_problem,
                     problem,
-                    &format!("extension field {}: {}", field, said),
+                    &format!("extension field {}: {}", field, message),
                 );
             }
             assert_eq!((self.add)(object, c"xA".as_ptr(), deep.as_ptr(), &mut e), -libc::EINVAL);
@@ -611,7 +611,7 @@ impl<O> ExtensionCalls<O> {
             // A string that no record holds is refused before it is read,
             // also where it is not UTF-8. Miri would take minutes to copy
             // it, and the copy is the one of every value above.
-            let said = "the value exceeds 4194304 bytes";
+            let message = "the value exceeds 4194304 bytes";
             let firsts: &[u8] = if cfg!(miri) { &[] } else { &[b'a', 0xff] };
             for &first in firsts {
                 let large = too_large(first);
@@ -619,7 +619,7 @@ impl<O> ExtensionCalls<O> {
                     (self.add)(object, c"xA".as_ptr(), large.as_ptr(), &mut e),
                     -libc::EINVAL
                 );
-                check_refused(&mut e, 0, record, said);
+                check_refused(&mut e, 0, record, message);
                 let list = [
                     extension(c"xE", c"1"),
                     uapi16_extension_t {
@@ -628,7 +628,7 @@ impl<O> ExtensionCalls<O> {
                     },
                 ];
                 assert_eq!((self.set)(object, list.as_ptr(), list.len(), &mut e), -libc::EINVAL);
-                check_refused(&mut e, 0, record, &format!("extension field xA: {}", said));
+                check_refused(&mut e, 0, record, &format!("extension field xA: {}", message));
             }
 
             // A name that comes twice, and a field with a name or a value
@@ -658,12 +658,12 @@ impl<O> ExtensionCalls<O> {
 
 /// Checks that the error `error` holds is an error of an argument, which
 /// has the name problem `name_problem` and the manifest problem `problem`
-/// and says `said`, and frees it, which leaves `error` NULL.
+/// and says `message`, and frees it, which leaves `error` NULL.
 ///
 /// # Safety
 ///
 /// `error` holds an error of the C API, which nothing else frees.
-unsafe fn check_refused(error: &mut *mut uapi16_error, name_problem: u64, problem: u64, said: &str) {
+unsafe fn check_refused(error: &mut *mut uapi16_error, name_problem: u64, problem: u64, message: &str) {
     // SAFETY: the error is as the caller says, and the message is read
     // before it is freed.
     unsafe {
@@ -676,7 +676,7 @@ unsafe fn check_refused(error: &mut *mut uapi16_error, name_problem: u64, proble
         assert_eq!(uapi16_error_name_problem(error), name_problem);
         assert_eq!(uapi16_error_manifest_problem(error), problem);
         assert!(uapi16_error_field(error).is_null());
-        assert_eq!(CStr::from_ptr(uapi16_error_message(error)).to_str(), Ok(said));
+        assert_eq!(CStr::from_ptr(uapi16_error_message(error)).to_str(), Ok(message));
         assert!(uapi16_error_free(error).is_null());
     }
 }
@@ -787,7 +787,7 @@ fn root_recording(features: Features) -> uapi16_file_object {
 
 /// A contents object of the C API that names the file `file`.
 fn in_file(file: &CStr) -> uapi16_contents_object {
-    let mut contents = uapi16_contents_object::of(ContentsObject::default());
+    let mut contents = uapi16_contents_object::from(ContentsObject::default());
     contents
         .set_file(Some(FilePathBuf::from_text(text(file)).unwrap()))
         .unwrap();
@@ -966,7 +966,7 @@ fn numbers() {
     let states = uapi16_validity_t::ALL.map(|(c, _)| c as u64);
     assert_eq!(states, [0, 1]);
     for (c, rust) in uapi16_validity_t::ALL {
-        assert_eq!(uapi16_validity_t::of(rust), c);
+        assert_eq!(uapi16_validity_t::from(rust), c);
         assert_eq!(uapi16_validity_t::rust_of(c as u64).ok(), Some(rust));
     }
     // A state of a later library is none of this one.
@@ -1014,7 +1014,7 @@ fn numbers() {
 #[test]
 fn kinds_and_errnos() {
     use uapi16_error_kind_t::*;
-    let of = |kind| Error::new(kind, String::new());
+    let error = |kind| Error::new(kind, String::new());
     let kinds = [
         (ErrorKind::Io, UAPI16_ERROR_IO, libc::EIO),
         (ErrorKind::Exists, UAPI16_ERROR_EXISTS, libc::EEXIST),
@@ -1055,7 +1055,7 @@ fn kinds_and_errnos() {
         ),
     ];
     for (kind, c, errno) in kinds {
-        assert_eq!(kind_and_errno(of(kind)), (c, errno), "{:?}", kind);
+        assert_eq!(kind_and_errno(error(kind)), (c, errno), "{:?}", kind);
     }
     // Each number of uapi16_error_kind_t once.
     let numbers: BTreeSet<u64> = kinds.iter().map(|&(_, c, _)| c as u64).collect();
@@ -1069,19 +1069,19 @@ fn kinds_and_errnos() {
         ErrorKind::NotVerified,
         ErrorKind::TooManySignatures,
     ] {
-        assert_eq!(uapi16_error::from(of(kind)).problem, None, "{:?}", kind);
+        assert_eq!(uapi16_error::from(error(kind)).problem, None, "{:?}", kind);
     }
     // Every rule of the specification is the one kind, with the name of
     // the rule. A record that is too large is a kind of its own, which
     // names the rule of the size of a record.
     for &problem in ManifestProblem::ALL {
-        let error = uapi16_error::from(of(ErrorKind::Manifest(problem)));
+        let manifest = uapi16_error::from(error(ErrorKind::Manifest(problem)));
         let expected = (UAPI16_ERROR_MANIFEST, libc::EBADMSG);
-        assert_eq!((error.kind, error.errno), expected, "{:?}", problem);
-        assert_eq!(error.problem, Some(problem));
+        assert_eq!((manifest.kind, manifest.errno), expected, "{:?}", problem);
+        assert_eq!(manifest.problem, Some(problem));
         assert_eq!(problem.c_name().unwrap().to_str(), Ok(problem.as_str()));
     }
-    let too_large = uapi16_error::from(of(ErrorKind::TooLarge));
+    let too_large = uapi16_error::from(error(ErrorKind::TooLarge));
     assert_eq!(too_large.problem, Some(ManifestProblem::RecordTooLarge));
     // The errno of a name a manifest cannot hold says which rule it
     // breaks.
@@ -1090,9 +1090,9 @@ fn kinds_and_errnos() {
         (NameProblem::TooLong, libc::ENAMETOOLONG),
         (NameProblem::ControlCharacter, libc::EINVAL),
     ] {
-        let error = of(ErrorKind::UnwritableName).because(problem);
+        let unwritable_name = error(ErrorKind::UnwritableName).because(problem);
         assert_eq!(
-            kind_and_errno(error),
+            kind_and_errno(unwritable_name),
             (UAPI16_ERROR_UNWRITABLE_NAME, errno),
             "{:?}",
             problem
@@ -1157,7 +1157,7 @@ fn the_header_has_the_strings_of_the_format() {
 #[test]
 fn manifest_problems() {
     for (i, &problem) in ManifestProblem::ALL.iter().enumerate() {
-        let c = uapi16_manifest_problem_t::of(problem);
+        let c = uapi16_manifest_problem_t::from(problem);
         assert_eq!(c as u64, i as u64 + 1, "{:?}", problem);
         // SAFETY: the name is a constant of the library, which lives as
         // long as the process does.
@@ -1324,7 +1324,7 @@ fn checks_what_a_caller_passes() {
         unknown(uapi16_order_t::rust_of(number).unwrap_err());
     }
     for (c, rust) in uapi16_order_t::ALL {
-        assert_eq!(uapi16_order_t::of(rust), c);
+        assert_eq!(uapi16_order_t::from(rust), c);
     }
 
     for none in [-1, libc::AT_FDCWD, c_int::MIN] {
@@ -1640,9 +1640,9 @@ fn feature_lists() {
     // A root that a reader read lists exactly what it records, but for
     // the default features, which it lists as none.
     let mut read = RootObject::default();
-    assert_eq!(uapi16_file_object::of_root(&read).features, None);
+    assert_eq!(uapi16_file_object::from(&read).features, None);
     read.set_features(Features::NONE);
-    assert_eq!(uapi16_file_object::of_root(&read).features, Some(Features::NONE));
+    assert_eq!(uapi16_file_object::from(&read).features, Some(Features::NONE));
     // Any other object records none, and lists none where it has no
     // features. A setter stores them all the same, and a writer
     // refuses them.
@@ -1950,7 +1950,7 @@ fn file_objects() {
     for (c, rust) in uapi16_read_only_t::ALL {
         o.set_read_only(c as u64).unwrap();
         assert_eq!(o.file.inode().read_only(), rust);
-        assert_eq!(uapi16_read_only_t::of(rust), c);
+        assert_eq!(uapi16_read_only_t::from(rust), c);
     }
     assert_eq!(o.set_read_only(3).unwrap_err().errno, libc::EINVAL);
     assert_eq!(o.file.inode().read_only(), Some(true));
@@ -2268,11 +2268,11 @@ fn roots() {
         ExtensionName::new("xA").unwrap(),
         ExtensionValue::parse(r#"{"b":[1.0]}"#).unwrap(),
     );
-    let mut handed_out = uapi16_file_object::of_root(&read);
+    let mut handed_out = uapi16_file_object::from(&read);
     assert!(handed_out.is_root());
     assert_eq!(handed_out.to_root(None).unwrap(), read);
     read.set_order(None);
-    assert_eq!(uapi16_file_object::of_root(&read).to_root(None).unwrap(), read);
+    assert_eq!(uapi16_file_object::from(&read).to_root(None).unwrap(), read);
     // A manifest writer takes the root directory, its file system and
     // the window of the manifest, with the features of the options or
     // the default ones and any order, and no more: it refuses a root
@@ -2280,7 +2280,7 @@ fn roots() {
     let stage = || {
         let out = File::options().write(true).open("/dev/null").unwrap();
         let writer = ManifestOptions::new().open(Output::NewFile(out)).unwrap();
-        WriterStage::Adding(writer.of_caller(WriterOps::none()))
+        WriterStage::Adding(writer.with_inert_verifier(WriterOps::none()))
     };
     let e = stage().add_root(&handed_out.to_root(None).unwrap()).unwrap_err();
     assert_eq!(
@@ -2306,7 +2306,7 @@ fn roots() {
         let mut window = read.validity_window();
         set(&mut window);
         read.set_validity_window(window);
-        let handed_out = uapi16_file_object::of_root(&read);
+        let handed_out = uapi16_file_object::from(&read);
         stage().add_root(&handed_out.to_root(None).unwrap()).unwrap();
     }
     root.to_root(None).unwrap().check_tree_root(Features::DEFAULT).unwrap();
@@ -2347,7 +2347,7 @@ fn errors_about_the_root() {
     let mut window = revoked.validity_window();
     window.set_validity(Validity::Revoked);
     revoked.set_validity_window(window);
-    let e = uapi16_file_object::of_root(&revoked).check_validity(0).unwrap_err();
+    let e = uapi16_file_object::from(&revoked).check_validity(0).unwrap_err();
     assert_eq!(e.kind, uapi16_error_kind_t::UAPI16_ERROR_REVOKED);
     assert_eq!(e.path.as_deref(), Some(c""));
 }
@@ -2436,13 +2436,13 @@ fn extension_fields_written_and_read() {
     let mut read = RootObject::default();
     read.set_order(None);
     read.set_extensions([field("xRoot", "[ 1.0 ]")].into());
-    let root = uapi16_file_object::of_root(&read);
+    let root = uapi16_file_object::from(&read);
     let mut file = FileObject::new(NameBuf::new("a").unwrap());
     file.set_extensions([field("xFile", r#"{"b":null}"#)].into());
-    let file = uapi16_file_object::of_file(file);
+    let file = uapi16_file_object::from(file);
     let mut signature = SignatureObject::new("pkcs7");
     signature.set_extensions([field("xSig", "true")].into());
-    let signature = uapi16_signature_object::of(signature);
+    let signature = uapi16_signature_object::from(signature);
     let into = tempfile(&out);
     {
         // SAFETY: `into` is open until the writer was dropped.
@@ -2470,7 +2470,7 @@ fn extension_fields_written_and_read() {
         handed_out.extension_value("xRoot").map(ExtensionValue::as_str),
         Some("[1.0]")
     );
-    let again = uapi16_file_object::of_root(handed_out);
+    let again = uapi16_file_object::from(&**handed_out);
     assert_eq!(again.unchecked_root().extensions().len(), 1);
 }
 
@@ -2646,14 +2646,14 @@ fn validity_checks() {
         ),
     ];
     // Every field of an error, to hold one error against another.
-    let said = |checked: Result<(), uapi16_error>| checked.map_err(|e| format!("{:?}", e));
+    let outcome = |checked: Result<(), uapi16_error>| checked.map_err(|e| format!("{:?}", e));
     for (set, holds) in windows {
         let mut window = ValidityWindow::default();
         set(&mut window);
         for with_fields in [false, true] {
             let mut read = RootObject::default();
             read.set_validity_window(window);
-            let mut root = uapi16_file_object::of_root(&read);
+            let mut root = uapi16_file_object::from(&read);
             let mut file = object(c"dir/file");
             file.file.set_validity_window(window);
             if with_fields {
@@ -2668,10 +2668,10 @@ fn validity_checks() {
                 let whole = root.unchecked_root().check_validity(now);
                 let whole = whole.map_err(uapi16_error::from);
                 assert_eq!(root.check_validity(now).is_ok(), valid);
-                assert_eq!(said(root.check_validity(now)), said(whole));
+                assert_eq!(outcome(root.check_validity(now)), outcome(whole));
                 let itself = file.file.check_validity(now).map_err(uapi16_error::from);
                 assert_eq!(file.check_validity(now).is_ok(), valid);
-                assert_eq!(said(file.check_validity(now)), said(itself));
+                assert_eq!(outcome(file.check_validity(now)), outcome(itself));
             }
         }
     }
@@ -2765,7 +2765,7 @@ fn retained_features() {
     // with its feature and goes without it.
     let mut read = RootObject::default();
     read.set_gpt_disk_uuid(Some(Uuid::new([2; Uuid::SIZE])));
-    let mut handed_out = uapi16_file_object::of_root(&read);
+    let mut handed_out = uapi16_file_object::from(&read);
     assert!(handed_out.gpt_disk_uuid.is_some());
     handed_out.retain_features(Features::GPT_DISK_UUID).unwrap();
     assert_eq!(handed_out.gpt_disk_uuid, read.gpt_disk_uuid());
@@ -2816,7 +2816,7 @@ fn another_process() {
     let mut link = object(c"l");
     link.set_type(libc::S_IFLNK).unwrap();
     let mut fetched = object(c"f");
-    let mut at_url = uapi16_contents_object::of(ContentsObject::default());
+    let mut at_url = uapi16_contents_object::from(ContentsObject::default());
     at_url.set_url(Some("https://example.com/f".into())).unwrap();
     at_url.add_http_header("Accept".into(), "*/*".into()).unwrap();
     hand_over(&mut fetched, at_url).unwrap();
@@ -3048,19 +3048,19 @@ fn another_process() {
         // SAFETY: as above.
         let mut to_descriptor = unsafe { here.open(descriptor(&nowhere)) }.unwrap();
         // SAFETY: as above.
-        let of_records = unsafe { uapi16_writer::begun(descriptor(&nowhere), None, SignedPartFn::none()) };
-        let mut of_records = of_records.unwrap();
+        let record_writer = unsafe { uapi16_writer::begun(descriptor(&nowhere), None, SignedPartFn::none()) };
+        let mut record_writer = record_writer.unwrap();
         let mut foreign = object(c"");
         foreign.process = elsewhere;
         child(to_descriptor.add_object(&file).unwrap_err());
         child(to_descriptor.add_object(&foreign).unwrap_err());
-        child(of_records.write_file(&file).unwrap_err());
+        child(record_writer.write_file(&file).unwrap_err());
         // SAFETY: as above.
         let refused = unsafe { uapi16_writer::begun(descriptor(&nowhere), Some(&foreign), SignedPartFn::none()) };
         child(refused.unwrap_err());
         let mut signature = uapi16_signature_object::new("openpgp".into());
         signature.process = elsewhere;
-        child(of_records.write_signature(&signature).unwrap_err());
+        child(record_writer.write_signature(&signature).unwrap_err());
         // A signature object of another process takes no extension field
         // either, and a field that is not valid fails for that first.
         // SAFETY: the signature object is this one, which nothing else
@@ -3075,7 +3075,7 @@ fn another_process() {
             )
         };
         assert_eq!(added, (-libc::ECHILD, -libc::EINVAL, -libc::ECHILD, 77));
-        of_records.write_file(&object(c"x")).unwrap();
+        record_writer.write_file(&object(c"x")).unwrap();
         to_descriptor.add_object(&object(c"x")).unwrap();
     }
     // What a call is given is looked at first: a number that is no
@@ -4351,8 +4351,8 @@ fn signed_part_callbacks() {
                 assert_eq!(uapi16_error_errno(error), errno);
                 let message = CStr::from_ptr(uapi16_error_message(error)).to_str().unwrap();
                 if errno == libc::EIO {
-                    let said = format!("the callback returned {}, which is taken as EIO", returns);
-                    assert!(message.ends_with(&said), "{}", message);
+                    let expected = format!("the callback returned {}, which is taken as EIO", returns);
+                    assert!(message.ends_with(&expected), "{}", message);
                 }
                 uapi16_error_free(error);
                 // The reader is ended, and never says that the manifest is
@@ -4782,7 +4782,7 @@ fn unsigned_finishes() {
                 ExtensionName::new("xNote").unwrap(),
                 ExtensionValue::parse("1").unwrap(),
             );
-            uapi16_signature_object::of(signature)
+            uapi16_signature_object::from(signature)
         };
         let (bad, good, failing) = (noted("bad"), noted("good"), noted("EPERM"));
         let mut expected = crate::testing::begun(Vec::new(), &RootObject::default()).unwrap();
@@ -5331,7 +5331,7 @@ impl Ending {
     ///
     /// `error` is an error of the C API, which nothing changes during the
     /// call.
-    unsafe fn of(error: *const uapi16_error) -> Ending {
+    unsafe fn from_error(error: *const uapi16_error) -> Ending {
         // SAFETY: `error` is as the caller says, and its message lives as
         // long as it does.
         unsafe {
@@ -5402,7 +5402,7 @@ unsafe fn read_through(reader: *mut uapi16_reader, through: Through) -> Result<u
             assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::ESTALE);
             let again = uapi16_reader_next_signature(reader, &mut signature, ptr::null_mut());
             assert_eq!(again, -libc::ESTALE);
-            Err(Ending::of(error))
+            Err(Ending::from_error(error))
         };
         uapi16_error_free(error);
         uapi16_signature_object_free(signature);
@@ -5735,7 +5735,7 @@ unsafe fn read_in_pieces(
             assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::ESTALE);
             let again = uapi16_reader_next_signature(reader, &mut signature, ptr::null_mut());
             assert_eq!(again, -libc::ESTALE);
-            Err(Ending::of(error))
+            Err(Ending::from_error(error))
         };
         uapi16_error_free(error);
         uapi16_signature_object_free(signature);
@@ -5825,11 +5825,11 @@ fn verifier_callbacks() {
     assert_eq!(judge.judged.len(), 4);
     let manifest = signed_by(&[("pkcs7", "nothing"), ("pkcs7", "one"), ("pkcs7", "true")]);
     let (read, _) = judged_in_c(&manifest, pkcs7, 0, Through::Next, Judge::default());
-    let said = "no signature object of pkcs7 verified: 3 came, 1 bad, 2 declined";
+    let expected = "no signature object of pkcs7 verified: 3 came, 1 bad, 2 declined";
     match read {
         Err(Ending::Failed(kind, errno, Some(5), message)) => {
             assert_eq!((kind, errno), (not_verified, libc::EKEYREJECTED));
-            assert!(message.contains(said), "{}", message);
+            assert!(message.contains(expected), "{}", message);
         }
         other => panic!("{:?}", other),
     }
@@ -6108,9 +6108,9 @@ fn verifier_callbacks() {
         ("pkcs7", "k4:good"),
     ]);
     let (read, judge) = judged_in_c(&three, pkcs7, 0, Through::NextSignature, four());
-    let said = "no signature object of pkcs7 verified: 4 came, 1 bad, 3 declined";
+    let expected = "no signature object of pkcs7 verified: 4 came, 1 bad, 3 declined";
     assert!(
-        matches!(&read, Err(Ending::Failed(kind, _, _, message)) if *kind == not_verified && message.contains(said)),
+        matches!(&read, Err(Ending::Failed(kind, _, _, message)) if *kind == not_verified && message.contains(expected)),
         "{:?}",
         read
     );
@@ -7093,8 +7093,14 @@ fn seeded_c_gates() {
             at,
             seen.handed
         );
-        if let (Some((_, _, said)), Some(message)) = (&seen.error, &model.message) {
-            assert!(said.ends_with(message), "{}: {:?} is not {:?}", at, said, message);
+        if let (Some((_, _, error_message)), Some(message)) = (&seen.error, &model.message) {
+            assert!(
+                error_message.ends_with(message),
+                "{}: {:?} is not {:?}",
+                at,
+                error_message,
+                message
+            );
         }
         assert_eq!(seen.judge.judged, model.judged, "{}", at);
         if let Some(signed) = signed {
@@ -7136,7 +7142,7 @@ fn writer_verifiers() {
             ExtensionName::new("xNote").unwrap(),
             ExtensionValue::parse("1").unwrap(),
         );
-        uapi16_signature_object::of(signature)
+        uapi16_signature_object::from(signature)
     };
     // SAFETY: the Judge is there until the writers that use it are
     // dropped, and only their callbacks use it meanwhile, and the test
@@ -7146,12 +7152,12 @@ fn writer_verifiers() {
         // uapi16_writer_set_verifier() sets it.
         let set = |writer: &mut Writer<Vec<u8>, io::Sink, WriterOps>, signed_part: uapi16_signed_part_fn_t| {
             let takes_signed_part = signed_part.is_some();
-            let judging = WriterVerifier::of_caller(vec!["pkcs7".to_string()], takes_signed_part).unwrap();
+            let judging = WriterVerifier::from_mechanisms(vec!["pkcs7".to_string()], takes_signed_part).unwrap();
             let ops = WriterOps::new(
                 SignedPartFn::new(signed_part, judge.cast()),
                 VerifyFn::new(Some(judge_verify), judge.cast()),
             );
-            writer.set_verifier_of(ops, judging)
+            writer.set_c_verifier(ops, judging)
         };
         let mut writer = Writer::open_with_tee_for(Vec::new(), io::sink(), false, WriterOps::none());
         set(&mut writer, Some(judge_signed_part)).unwrap();
@@ -7353,13 +7359,13 @@ fn errors_of_fed_readers() {
         assert!(error.is_null() && fed == 2);
         let (mut object, mut signature) = (ptr::null_mut(), ptr::null_mut());
         assert_eq!(uapi16_reader_next(reader, &mut object, &mut error), -libc::EBADMSG);
-        let said = format!("manifest record 0: {}", failed);
+        let expected = format!("manifest record 0: {}", failed);
         assert_eq!(
             ((*error).record_number, (*error).message.to_str()),
-            (Some(0), Ok(said.as_str()))
+            (Some(0), Ok(expected.as_str()))
         );
         error = uapi16_error_free(error);
-        let said = format!("manifest record 0: an earlier read failed: {}", failed);
+        let expected = format!("manifest record 0: an earlier read failed: {}", failed);
         for call in [0, 1, 2, 0, 1, 2] {
             let r = match call {
                 0 => uapi16_reader_feed(reader, x, 1, &mut fed, &mut error),
@@ -7368,7 +7374,7 @@ fn errors_of_fed_readers() {
             };
             assert_eq!(r, -libc::ESTALE, "{}", call);
             assert_eq!(((*error).kind, (*error).record_number), (UAPI16_ERROR_ENDED, Some(0)));
-            assert_eq!((*error).message.to_str(), Ok(said.as_str()));
+            assert_eq!((*error).message.to_str(), Ok(expected.as_str()));
             error = uapi16_error_free(error);
         }
         assert!(object.is_null() && signature.is_null() && fed == 2);
@@ -7516,7 +7522,7 @@ fn no_order() {
         // SAFETY: `into` is open until the writer was dropped.
         let writer = unsafe { uapi16_writer::begun(descriptor(into), root, SignedPartFn::none()) };
         let mut writer = writer.unwrap();
-        let mut said = Vec::new();
+        let mut problems = Vec::new();
         for (name, st_mode) in [
             (c"b", libc::S_IFDIR),
             (c"b/z", libc::S_IFREG),
@@ -7529,10 +7535,10 @@ fn no_order() {
         ] {
             let mut object = object(name);
             object.set_type(st_mode).unwrap();
-            said.push(writer.write_file(&object).err().and_then(|e| e.problem));
+            problems.push(writer.write_file(&object).err().and_then(|e| e.problem));
         }
         writer.finish().unwrap();
-        said
+        problems
     };
 
     let mut unordered = object(c"");
@@ -7712,7 +7718,7 @@ fn generations() {
     const CHILDREN: usize = 3;
     const THREADS: usize = 8;
 
-    let check = ForkCheck::of_page(&PAGE);
+    let check = ForkCheck::with_page(&PAGE);
     let parent = check.generation().unwrap();
     assert_eq!(check.generation(), Some(parent));
     let mut last = parent;
@@ -8974,7 +8980,7 @@ fn refusals_and_codings() {
     ];
     for (number, ((c, name), refused)) in uapi16_refused_t::ALL.into_iter().zip(rust).enumerate() {
         assert_eq!(c as u64, number as u64);
-        assert_eq!(uapi16_refused_t::of(refused), c);
+        assert_eq!(uapi16_refused_t::from(refused), c);
         assert_eq!(name.to_str().unwrap(), refused.map_or("none", Refused::as_str));
         assert_eq!(uapi16_refused_t::name_of(number as u64), name);
     }
@@ -9092,14 +9098,14 @@ fn fs_uuid_taken_away() {
 fn error_messages() {
     let bytes = crate::testing::sequence(&["{not json}"]);
     let rust = Reader::open(&bytes[..]).next().unwrap().unwrap_err();
-    let said = rust.to_string();
+    let expected = rust.to_string();
     let with_nul = Error::manifest(ManifestProblem::NotJson, "a\0b".to_string());
     // SAFETY: what the calls store into are locals, and each error is
     // made once, freed once, and not used after that.
     unsafe {
         let error = uapi16_error::from(rust).into_raw();
         let message = uapi16_error_message(error);
-        assert_eq!(CStr::from_ptr(message).to_str(), Ok(said.as_str()));
+        assert_eq!(CStr::from_ptr(message).to_str(), Ok(expected.as_str()));
         assert_eq!(uapi16_error_message(error), message);
         assert!(uapi16_error_message(ptr::null()).is_null());
         // The rule it breaks, and the name of that.
