@@ -67,7 +67,7 @@ mod tests {
     use super::*;
     use crate::object::{ContentsLocation, ContentsObject, InodeAttributes};
     use crate::testing::TempDir;
-    use crate::{ErrorKind, Field, ManifestOptions, ManifestProblem, RootObject, Writer};
+    use crate::{ErrorKind, Field, ManifestOptions, ManifestProblem, RootObject};
     use rustix::fs::{FileType, CWD};
     use std::fs;
     use std::os::unix::ffi::OsStringExt;
@@ -101,7 +101,7 @@ mod tests {
         for features in [Features::NONE, Features::DEFAULT, Features::ALL] {
             let mut root = RootObject::default();
             root.set_features(features);
-            let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+            let mut writer = crate::testing::begun(Vec::new(), &root).unwrap();
             for (name, path, inode_type) in &files {
                 let meta = fs::symlink_metadata(path).unwrap();
                 let mut object = FileObject::from_metadata(NameBuf::new(*name).unwrap(), &meta, features).unwrap();
@@ -233,7 +233,7 @@ mod tests {
             assert_eq!(object.size(), all.then_some(5));
             let mut root = RootObject::default();
             root.set_features(features);
-            let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+            let mut writer = crate::testing::begun(Vec::new(), &root).unwrap();
             writer.write_file(&object).unwrap();
             // With the ID that was left out, the writer refuses the object.
             for (field, left_out) in [(Field::Uid, meta.uid()), (Field::Gid, meta.gid())] {

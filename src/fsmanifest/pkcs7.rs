@@ -35,13 +35,12 @@ pub(crate) struct Pkcs7Signer {
 
 impl Pkcs7Signer {
     /// A signer with the private key in the PEM file `private_key` and the
-    /// certificate in the PEM file `certificate`, which is one that
-    /// systemd and erofs-utils take, so its signatures verify there.
-    pub(crate) fn new(private_key: &Path, certificate: &Path) -> Result<Pkcs7Signer, Failure> {
+    /// certificate in `pem`, which the PEM file `certificate` held, as
+    /// [`keys::read`] read it, and which is one that systemd and erofs-utils
+    /// take, so its signatures verify there.
+    pub(crate) fn new(private_key: &Path, certificate: &Path, pem: &[u8]) -> Result<Pkcs7Signer, Failure> {
         let lib = libcrypto()?;
-        let pem = keys::read(certificate)?;
-        let mut certificates =
-            Certificate::read_all(lib, &pem).map_err(|problem| Failure::key(certificate, problem))?;
+        let mut certificates = Certificate::read_all(lib, pem).map_err(|problem| Failure::key(certificate, problem))?;
         let cert = match (certificates.pop(), certificates.len()) {
             (Some(cert), 0) => cert,
             (Some(_), _) => return Err(Failure::key(certificate, "more than one certificate in PEM")),

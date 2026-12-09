@@ -116,11 +116,21 @@
 //! that takes an OpenPGP or an X.509 implementation. The library hands
 //! the bytes they sign to the caller, who verifies or signs them:
 //! [`Reader::open_with_tee`] while the reader reads them,
-//! [`Writer::begin_with_tee`] while a writer of records writes them, and
+//! [`Writer::open_with_tee`] while a writer of records writes them, and
 //! [`ManifestWriter::finish_signed_part`] for a manifest of a tree, whose
 //! [`SignedManifestWriter`] takes the signature objects behind them.
 //! [`Writer::begin_signatures`] adds a signature to a manifest that was
-//! signed before.
+//! signed before. A writer that handed the signed part to a signer
+//! finishes only with a signature object, or with `finish_unsigned()`,
+//! which says that it signs nothing after all.
+//!
+//! A [`SignatureVerifier`] of the caller takes the signed part as the tee
+//! of a reader of [`Reader::open_with_verifier`], and judges its signature
+//! objects. The reader counts the [`Verdict`]s, and ends the manifest only
+//! where they allow it: the caller verifies, the library refuses what
+//! nobody verified. Until the end, the reader hands out the root file
+//! object and the file objects as [`Unverified`], and the
+//! [`ManifestVerified`] of [`Reader::verified`] takes them out.
 //!
 //! The reader takes every field the specification has. It keeps the
 //! extension fields of the objects it hands out, the fields a vendor adds,
@@ -189,30 +199,40 @@ mod packed;
 mod reader;
 mod record_decoder;
 mod scratch;
+// The seeded cases of the gate, which the tests of the reader and of the C
+// API share.
+#[cfg(test)]
+mod seeded;
 mod sequence;
 mod sort;
 mod source;
 mod strict;
 mod sys;
 mod tree;
+mod verify;
 mod walk;
 #[allow(unsafe_code)]
 mod wipe;
 mod writer;
 
-pub use decoder::Object;
 pub use digest::{Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, InvalidValue, ManifestProblem};
 pub use extension::{ExtensionName, ExtensionNameError, ExtensionValue, ExtensionValueError};
 pub use features::{Features, Order};
-pub use manifest::{AddTreeError, ManifestOptions, ManifestReport, ManifestWriter, SignedManifestWriter};
+pub use manifest::{
+    AddTreeError, FinishUnsignedError, ManifestOptions, ManifestReport, ManifestWriter, SignedManifestWriter,
+};
 pub use name::{FilePath, FilePathBuf, Name, NameBuf, NameError, NameProblem};
 pub use object::{
     ContentsLocation, ContentsObject, FatSerial, FileObject, FileSystemIdentity, FilledIn, GptPartition,
     InodeAttributes, InodeType, Mode, RootObject, SignatureObject, Uuid, Validity, ValidityWindow,
 };
-pub use reader::{Fed, Reader};
+pub use reader::{Fed, Object, Reader};
 pub use source::{Accept, Refused, Source, SourceLocation, SourcePlan};
+pub use verify::{
+    IntoVerifiedError, ManifestVerified, NoVerifier, SignatureVerified, SignatureVerifier, Unverified, Verdict,
+    VerifyFlags,
+};
 pub use walk::AddFlags;
 pub use writer::Writer;
 
@@ -241,6 +261,10 @@ pub const MAX_RECORD_SIZE: usize = 4 * 1024 * 1024;
 /// The most contents objects a file object can have, the same as for
 /// systemd.
 pub const MAX_CONTENTS: usize = 256;
+/// The most signature objects a reader takes and a writer writes unless
+/// told otherwise, see [`Reader::set_max_signatures`]: 16, the most that
+/// systemd, erofs-utils and fsmanifest try.
+pub const DEFAULT_MAX_SIGNATURES: u64 = 16;
 
 /// What the strings of a manifest may not hold beyond what JSON forbids:
 /// noncharacters and the NUL character, escaped or not.
@@ -253,8 +277,8 @@ pub(crate) mod testing {
     use super::reader::READ_SIZE;
     use super::{
         ContentsLocation, ContentsObject, Error, Features, FileObject, FilePathBuf, GptPartition, InodeType, Mode,
-        NameBuf, Object, Reader, RootObject, Sha256, SignatureObject, Uuid, Validity, Writer, RECORD_END,
-        RECORD_SEPARATOR,
+        NameBuf, Object, Reader, RootObject, Sha256, SignatureObject, SignatureVerified, SignatureVerifier, Uuid,
+        Validity, Verdict, Writer, RECORD_END, RECORD_SEPARATOR,
     };
     use crate::tree::{InodeId, Status};
     use rustix::fs::OFlags;
@@ -591,13 +615,16 @@ pub(crate) mod testing {
     pub(crate) fn read_whole_from(input: impl std::io::Read) -> Result<Whole, Error> {
         let mut reader = with_root(input)?;
         let mut whole = Whole {
-            root: reader.root().cloned().unwrap_or_default(),
+            root: reader
+                .root()
+                .map(|root| RootObject::clone(root.unverified()))
+                .unwrap_or_default(),
             objects: Vec::new(),
             signatures: Vec::new(),
         };
         for object in &mut reader {
             match object? {
-                Object::File(object) => whole.objects.push(*object),
+                Object::File(object) => whole.objects.push(*object.into_value()),
                 Object::Signature(signature) => whole.signatures.push(signature),
                 Object::Root(_) => panic!("the reader returned the root twice"),
             }
@@ -621,9 +648,163 @@ pub(crate) mod testing {
         names
     }
 
+    /// A writer to `out` that began its manifest with the root file object
+    /// `root`, as [`Writer::open`] and [`Writer::begin`] make one, or the
+    /// error of the root it refused.
+    pub(crate) fn begun<W: std::io::Write>(out: W, root: &RootObject) -> Result<Writer<W>, Error> {
+        let mut writer = Writer::open(out);
+        writer.begin(root)?;
+        Ok(writer)
+    }
+
+    /// The same with the tee `tee`, as [`Writer::open_with_tee`] makes one.
+    pub(crate) fn begun_with_tee<W: std::io::Write, T: std::io::Write>(
+        out: W,
+        root: &RootObject,
+        tee: T,
+    ) -> Result<Writer<W, T>, Error> {
+        let mut writer = Writer::open_with_tee(out, tee);
+        writer.begin(root)?;
+        Ok(writer)
+    }
+
+    /// A writer to `out` behind a signed part that the caller wrote there,
+    /// as [`Writer::begin_signatures`] begins one.
+    pub(crate) fn behind<W: std::io::Write>(out: W) -> Writer<W> {
+        let mut writer = Writer::open(out);
+        writer.begin_signatures().unwrap();
+        writer
+    }
+
+    /// The number that splitmix64 adds to its state for each number.
+    const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
+
+    /// A number that is as good as random, from the number `seed`: the
+    /// first number of [`Random`] of that seed.
+    pub(crate) fn mix(seed: u64) -> u64 {
+        let mut x = seed.wrapping_add(GOLDEN);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        x ^ (x >> 31)
+    }
+
+    /// Numbers that are as good as random, the same ones for the same seed:
+    /// the splitmix64 sequence, which the tests that make up their input
+    /// take their numbers from.
+    #[derive(Debug)]
+    pub(crate) struct Random(u64);
+
+    impl Random {
+        pub(crate) fn new(seed: u64) -> Random {
+            Random(seed)
+        }
+
+        pub(crate) fn next(&mut self) -> u64 {
+            let next = mix(self.0);
+            self.0 = self.0.wrapping_add(GOLDEN);
+            next
+        }
+
+        /// The next number below `bound`, which is not 0.
+        pub(crate) fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
+    }
+
+    /// A verifier of `mechanisms` that judges a signature object by its
+    /// data alone: "good" is verified, "declined" declined, "fail" an error
+    /// of EPERM, "block" one that would block, and anything else bad. It
+    /// notes each signature object it judges, as its mechanism and its data,
+    /// and the signed part it takes.
+    #[derive(Debug, Default)]
+    pub(crate) struct Script {
+        pub(crate) mechanisms: Vec<String>,
+        pub(crate) judged: Vec<String>,
+        pub(crate) signed: Vec<u8>,
+    }
+
+    impl Script {
+        pub(crate) fn of(mechanisms: &[&str]) -> Script {
+            Script {
+                mechanisms: mechanisms.iter().map(|mechanism| mechanism.to_string()).collect(),
+                ..Script::default()
+            }
+        }
+    }
+
+    impl std::io::Write for Script {
+        fn write(&mut self, piece: &[u8]) -> std::io::Result<usize> {
+            self.signed.extend_from_slice(piece);
+            Ok(piece.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SignatureVerifier for Script {
+        fn mechanisms(&self) -> Vec<String> {
+            self.mechanisms.clone()
+        }
+
+        fn verify(&mut self, signature: &SignatureObject) -> std::io::Result<Verdict> {
+            let data = String::from_utf8_lossy(signature.data().unwrap_or_default()).into_owned();
+            self.judged.push(format!("{}:{}", signature.mechanism(), data));
+            match data.as_str() {
+                "good" => Ok(Verdict::Verified(SignatureVerified::assertion())),
+                "declined" => Ok(Verdict::Declined),
+                "fail" => Err(std::io::Error::from_raw_os_error(libc::EPERM)),
+                "block" => Err(std::io::ErrorKind::WouldBlock.into()),
+                _ => Ok(Verdict::Bad),
+            }
+        }
+    }
+
+    /// What the tee and the verifier of a writer took, piece by piece, each
+    /// with the name of what took it, see [`Logging`].
+    pub(crate) type Log = std::rc::Rc<std::cell::RefCell<Vec<(&'static str, Vec<u8>)>>>;
+
+    /// A tee or a verifier of pkcs7 that notes each piece it takes in the
+    /// [`Log`] it shares with the other, under its name. It judges every
+    /// signature object bad.
+    pub(crate) struct Logging(pub(crate) &'static str, pub(crate) Log);
+
+    impl std::io::Write for Logging {
+        fn write(&mut self, piece: &[u8]) -> std::io::Result<usize> {
+            self.1.borrow_mut().push((self.0, piece.to_vec()));
+            Ok(piece.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl SignatureVerifier for Logging {
+        fn mechanisms(&self) -> Vec<String> {
+            vec!["pkcs7".to_string()]
+        }
+
+        fn verify(&mut self, _: &SignatureObject) -> std::io::Result<Verdict> {
+            Ok(Verdict::Bad)
+        }
+    }
+
+    /// Holds `log` to each piece going to the tee first, and then the same
+    /// piece to the verifier.
+    pub(crate) fn in_pairs(log: &Log) {
+        let log = log.borrow();
+        assert!(!log.is_empty());
+        for pair in log.chunks(2) {
+            let paired = matches!(pair, [("tee", tee), ("verifier", verifier)] if tee == verifier);
+            assert!(paired, "{:?}", log);
+        }
+    }
+
     /// Writes the manifest `whole`.
     pub(crate) fn write_whole(whole: &Whole) -> Result<Vec<u8>, Error> {
-        let mut writer = Writer::begin(Vec::new(), &whole.root)?;
+        let mut writer = begun(Vec::new(), &whole.root)?;
         for object in &whole.objects {
             writer.write_file(object)?;
         }
@@ -646,7 +827,7 @@ pub(crate) mod testing {
     /// The records `writer` wrote after `root`, without the frame of
     /// each: the separator in front and the newline behind.
     pub(crate) fn written(root: &RootObject, write: impl FnOnce(&mut Writer<Vec<u8>>)) -> Vec<String> {
-        let mut writer = Writer::begin(Vec::new(), root).unwrap();
+        let mut writer = begun(Vec::new(), root).unwrap();
         write(&mut writer);
         let text = String::from_utf8(writer.finish().unwrap()).unwrap();
         let separator = char::from(RECORD_SEPARATOR);

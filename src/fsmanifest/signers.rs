@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use uapi16::SignatureObject;
 
 use crate::failure::Failure;
-use crate::pkcs7::Pkcs7Signer;
+use crate::keys;
+use crate::pkcs7::{self, Pkcs7Signer};
+use crate::verify::Verifiers;
 
 /// What `--help` of generate and of sign says of the options of signing.
 macro_rules! signing_help {
@@ -30,9 +32,12 @@ Signing:
                    the --private-key in the same place.
 
 Each key of these options can be given more than once, and makes a
-signature of its own, in the order given. A signature is over everything
-in front of the first signature object. Where a signer fails, no new
-file is left. Standard output has what went out before then, which ends
+signature of its own, in the order given. Each signature is verified
+against its certificate before it goes into the manifest, and one that
+doesn't verify fails the command. A manifest has 16 signature objects
+at most, as check takes no more. A signature is over everything in
+front of the first signature object. Where a signer fails, no new file
+is left. Standard output has what went out before then, which ends
 without a trailer, so no reader takes it.
 "
     };
@@ -78,16 +83,25 @@ impl Signing {
         !self.private_keys.is_empty()
     }
 
-    /// The signers, ready to sign what is written to them: the keys and
-    /// certificates are read.
-    pub(crate) fn start(&self) -> Result<Signers, Failure> {
-        let pkcs7 = self
-            .private_keys
-            .iter()
-            .zip(&self.certificates)
-            .map(|(private_key, certificate)| Pkcs7Signer::new(private_key, certificate))
-            .collect::<Result<_, _>>()?;
-        Ok(Signers { pkcs7, failed: None })
+    /// The signers, ready to sign what is written to them, and what checks
+    /// their signatures before they go into the manifest: the verifiers of
+    /// their certificates, which take the signed part as the signers do.
+    /// The keys are read, and each certificate once, so the signer and the
+    /// check of one have what was read, also where it is a pipe.
+    pub(crate) fn start(&self) -> Result<(Signers, Verifiers), Failure> {
+        let mut signers = Vec::with_capacity(self.private_keys.len());
+        let mut certificates = Vec::with_capacity(self.certificates.len());
+        for (private_key, certificate) in self.private_keys.iter().zip(&self.certificates) {
+            let pem = keys::read(certificate)?;
+            signers.push(Pkcs7Signer::new(private_key, certificate, &pem)?);
+            certificates.extend(pkcs7::certificates(certificate, &pem)?);
+        }
+        let checks = Verifiers::of(certificates, &self.certificates)?;
+        let signers = Signers {
+            pkcs7: signers,
+            failed: None,
+        };
+        Ok((signers, checks))
     }
 }
 
@@ -141,8 +155,29 @@ impl Write for Signers {
 }
 
 #[cfg(test)]
+impl Signing {
+    /// The signing of the key `key` with the certificate `certificate` of
+    /// the keys of the tests.
+    pub(crate) fn of_test_keys(key: &str, certificate: &str) -> Signing {
+        Signing {
+            private_keys: vec![test_key(key)],
+            certificates: vec![test_key(certificate)],
+        }
+    }
+}
+
+/// The path of the key or certificate `name` of the tests.
+#[cfg(test)]
+pub(crate) fn test_key(name: &str) -> PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/keys")
+        .join(name)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use uapi16::{ErrorKind, Writer};
 
     /// What the options of signing `args` ask for.
     fn signing(args: &[&str]) -> Result<Signing, String> {
@@ -159,6 +194,38 @@ mod tests {
         }
         signing.check().map_err(|e| e.to_string())?;
         Ok(signing)
+    }
+
+    /// The checks of the signers take a signature only where it verifies
+    /// against their certificates, so a writer that has them as its
+    /// verifier writes no signature that one of them doesn't take, such as
+    /// one of another key.
+    #[test]
+    fn checks_take_what_their_certificates_signed() {
+        let ec = Signing::of_test_keys("ec.key", "ec.crt");
+        let (mut signers, ec_checks) = match ec.start() {
+            Ok(started) => started,
+            Err(Failure::Libcrypto(problem)) => {
+                eprintln!("skipping checks_take_what_their_certificates_signed: {}", problem);
+                return;
+            }
+            Err(failure) => panic!("{}", failure),
+        };
+        let signed = b"\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n";
+        signers.write_all(signed).unwrap();
+        let signature = signers.finish().unwrap().remove(0);
+        let other = Verifiers::load(&[test_key("ec-p384.crt")]).unwrap();
+        for (checks, takes) in [(ec_checks, true), (other, false)] {
+            let mut checks = checks;
+            checks.write_all(signed).unwrap();
+            let mut writer = Writer::open(signed.to_vec());
+            writer.begin_signatures().unwrap();
+            let mut writer = writer.with_verifier(checks);
+            match writer.write_signature(&signature) {
+                Ok(()) => assert!(takes),
+                Err(e) => assert!(!takes && e.kind() == ErrorKind::NotVerified, "{}", e),
+            }
+        }
     }
 
     #[test]

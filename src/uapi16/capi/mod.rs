@@ -108,20 +108,21 @@ use std::sync::Arc;
 
 use rustix::fs::IFlags;
 
-use crate::decoder::Object as ReadObject;
 use crate::error::{Error, ErrorKind, Field, ManifestProblem};
 use crate::extension::Extensions;
 use crate::ioctl::DosAttributes;
 use crate::name::NamePair;
 use crate::record_decoder::{Subject, Vacant, ROOT_RECORD};
 use crate::sys::NewFile;
+use crate::verify::{Gate, WriterVerifier};
 use crate::wipe::{WipedCString, WipedString};
+use crate::Object as ReadObject;
 use crate::{
     Accept, AddFlags, ContentsLocation, ContentsObject, ExtensionName, ExtensionValue, ExtensionValueError, FatSerial,
-    Features, Fed, FileObject, FilePath, FilePathBuf, FileSystemIdentity, GptPartition, InodeAttributes, InodeType,
-    ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameBuf, NameProblem, Order, Reader, Refused,
-    RootObject, Sha256, Sha256Context, SignatureObject, SignedManifestWriter, Source, SourceLocation, Uuid, Validity,
-    ValidityWindow, Writer,
+    Features, Fed, FileObject, FilePath, FilePathBuf, FileSystemIdentity, FinishUnsignedError, GptPartition,
+    InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameBuf, NameProblem,
+    Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject, SignatureVerified,
+    SignedManifestWriter, Source, SourceLocation, Uuid, Validity, ValidityWindow, Verdict, VerifyFlags, Writer,
 };
 
 mod finishing;

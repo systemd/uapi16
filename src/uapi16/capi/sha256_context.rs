@@ -11,7 +11,7 @@ use super::*;
 /// It is for the hashes a manifest records, of the data of files, and for
 /// what a caller checks against them. It is no digest to sign or to verify
 /// a signature with: a signer signs the signed part itself, see
-/// uapi16_reader_open().
+/// uapi16_reader_set_signed_part_fn().
 #[derive(Debug)]
 pub(super) struct uapi16_sha256_context {
     /// The computation, until uapi16_sha256_context_finish() takes it, and the

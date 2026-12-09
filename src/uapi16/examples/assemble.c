@@ -545,7 +545,7 @@ int main(int argc, char *argv[]) {
          * through a pipe. It borrows the descriptor and never closes it.
          * Making it reads nothing: the first read reads and checks the
          * root. */
-        r = uapi16_reader_open(STDIN_FILENO, NULL, NULL, &reader, &error);
+        r = uapi16_reader_open(STDIN_FILENO, &reader, &error);
         if (r >= 0)
                 r = uapi16_reader_next(reader, &o, &error);
         if (r >= 0 && r != UAPI16_READ_ROOT) {

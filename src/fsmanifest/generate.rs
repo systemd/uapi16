@@ -13,8 +13,9 @@ use uapi16::{AddFlags, ErrorKind, Features, ManifestOptions, ManifestReport, Man
 
 use crate::command::Command;
 use crate::failure::Failure;
-use crate::signers::{signing_help, Signing};
+use crate::signers::{signing_help, Signers, Signing};
 use crate::stdout::StandardOutput;
+use crate::verify::{self, Verifiers};
 use crate::NAME;
 
 /// What `--features` asks for.
@@ -260,7 +261,7 @@ none for no features.
             Output::Stdout => {
                 let out = StandardOutput::open().map_err(Failure::Stdout)?;
                 let writer = options.open(out).map_err(Failure::Generate)?;
-                self.write(writer, &top, Failure::Generate)?
+                self.write(writer, &top, || self.signing.start(), Failure::Generate)?
             }
             Output::File(path) => {
                 let (dir, name) = Output::place(path)?;
@@ -272,7 +273,7 @@ none for no features.
                 // The file is on disk before it gets its name. Its name can
                 // be taken when the writer is made or when the file gets it.
                 let writer = options.sync(true).create_at(&dir, name).map_err(failed)?;
-                self.write(writer, &top, failed)?
+                self.write(writer, &top, || self.signing.start(), failed)?
             }
         };
         Generate::report_omitted(&report);
@@ -280,29 +281,36 @@ none for no features.
     }
 
     /// Writes the manifest of the tree `top` with `writer`, signed where
-    /// the command line asks for it, and returns what it lists. `failed`
-    /// makes a failure of what the library says. The signers start once
-    /// the manifest has a place, and before the tree is walked, so that a
-    /// MANIFEST that exists fails before a passphrase is asked for, and a
-    /// key that can't be used fails before the walk.
+    /// the command line asks for it, and returns what it lists. `start`
+    /// starts the signers, and makes what checks the new signatures, see
+    /// [`Signing::start`]. `failed` makes a failure of what the library
+    /// says. The signers start once the manifest has a place, and before
+    /// the tree is walked, so that a MANIFEST that exists fails before a
+    /// passphrase is asked for, and a key that can't be used fails before
+    /// the walk.
     fn write<W: Write>(
         &self,
         writer: ManifestWriter<W>,
         top: &File,
+        start: impl FnOnce() -> Result<(Signers, Verifiers), Failure>,
         failed: impl Fn(uapi16::Error) -> Failure,
     ) -> Result<ManifestReport, Failure> {
-        let signers = match self.signing.signs() {
-            true => Some(self.signing.start()?),
+        let signing = match self.signing.signs() {
+            true => Some(start()?),
             false => None,
         };
         let writer = writer.add_tree(top, self.flags).map_err(|error| failed(error.into()))?;
-        let Some(mut signers) = signers else {
+        let Some((mut signers, checks)) = signing else {
             return writer.finish().map(|(_, report)| report).map_err(failed);
         };
-        let signed = writer.finish_signed_part(&mut signers);
+        // Set before the signed part is written, the checks take it there,
+        // and the writer adds no signature that they don't verify.
+        let signed = writer.with_verifier(checks).finish_signed_part(&mut signers);
         let (mut writer, report) = signed.map_err(|error| signers.take_failure().unwrap_or_else(|| failed(error)))?;
         for signature in signers.finish()? {
-            writer.add_signature(&signature).map_err(&failed)?;
+            writer
+                .add_signature(&signature)
+                .map_err(|error| verify::refused(error, writer.verifier(), &failed))?;
         }
         writer.finish().map_err(failed)?;
         Ok(report)
@@ -361,6 +369,8 @@ none for no features.
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signers::test_key;
+    use std::fs;
 
     impl Output {
         /// The file the manifest goes into, none for standard output.
@@ -388,6 +398,61 @@ mod tests {
     /// What the tool says of the arguments `args`, which it refuses.
     fn refusal(args: &[&str]) -> String {
         parse(args).unwrap_err().to_string()
+    }
+
+    /// A directory of its own below the temporary directory, removed with
+    /// everything in it when the test ends, also where it fails.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> TempDir {
+            let path = std::env::temp_dir().join(format!("fsmanifest-{}-{}", name, std::process::id()));
+            // What a test of the same name in a process of the same number
+            // left behind.
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir(&path).unwrap();
+            TempDir(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// generate checks each new signature against the certificates of its
+    /// checks before it adds the signature: with those of another
+    /// certificate than the signer's, it fails with NotVerified, and with
+    /// the signer's own, it signs.
+    #[test]
+    fn new_signatures_are_checked() {
+        let dir = TempDir::new("checks");
+        fs::write(dir.0.join("a"), b"a").unwrap();
+        let (key, certificate) = (test_key("ec.key"), test_key("ec.crt"));
+        let generate = generate(&[
+            "--private-key",
+            key.to_str().unwrap(),
+            "--certificate",
+            certificate.to_str().unwrap(),
+            dir.0.to_str().unwrap(),
+        ]);
+        let top = File::open(&dir.0).unwrap();
+        let kind = |error: uapi16::Error| Failure::Message(format!("{:?}", error.kind()));
+        for (checked_against, verifies) in [("ec-p384.crt", false), ("ec.crt", true)] {
+            let writer = ManifestOptions::new().open(Vec::new()).unwrap();
+            let path = test_key(checked_against);
+            let start = || Ok((generate.signing.start()?.0, Verifiers::load(&[path])?));
+            match generate.write(writer, &top, start, kind) {
+                Err(Failure::Libcrypto(problem)) => {
+                    eprintln!("skipping new_signatures_are_checked: {}", problem);
+                    break;
+                }
+                Err(Failure::Message(said)) => assert!(!verifies && said == "NotVerified", "{}", said),
+                Ok(report) => assert!(verifies && report.files() == 1),
+                Err(other) => panic!("{}", other),
+            }
+        }
     }
 
     #[test]

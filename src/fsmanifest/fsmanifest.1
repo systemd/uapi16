@@ -193,7 +193,9 @@ such as one of Ed448, RSA-PSS, SM2, DSA or of SLH-DSA of SHAKE.
 A certificate of such a key is taken all the same.
 A signature whose key field names none of the certificates is passed
 over.
-Of the others, the first 16 are tried.
+A manifest with more than 16 signature objects is refused, whatever
+their mechanisms, also without
+.BR \-\-verify .
 pkcs7 signatures need libcrypto.so.3 of OpenSSL 3, and those of Ed25519,
 ML-DSA and SLH-DSA keys OpenSSL 3.5 or later.
 Before 3.5, a certificate of an ML-DSA or an SLH-DSA key in any
@@ -249,6 +251,9 @@ one whose validity window begins later.
 It doesn't verify the signatures the manifest has, which
 .B check \-\-verify
 does.
+.B sign
+fails for a manifest that has too many signature objects for the new
+ones.
 .PP
 .I OUT
 appears once the manifest is complete and signed.
@@ -361,6 +366,11 @@ SHA-384 or SHA-512 for P-384, and SHA-512 for P-521.
 .PP
 Each key of these options can be given more than once, and makes a
 signature of its own, in the order given.
+Each signature is verified against its certificate before it goes into
+the manifest, and one that doesn't verify fails the command.
+A manifest has 16 signature objects at most, as
+.B check
+takes no more.
 The keys are read once the new file has its place, and before the tree is
 walked or the manifest is read.
 Where a signer fails, no new file is left.

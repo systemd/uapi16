@@ -197,8 +197,13 @@ impl Encoder {
         Ok(())
     }
 
-    /// Puts together the record of the signature object `signature`.
-    pub(crate) fn encode_signature(&mut self, signature: &SignatureObject) -> Result<(), Error> {
+    /// Puts together the record of the signature object `signature`, and
+    /// checks it, but does not count it: [`Encoder::commit_signature`]
+    /// does that once the record went out. So a writer that refuses the
+    /// record after this, for the number of signature objects, leaves the
+    /// encoder as it was: a file object can still follow, and the next
+    /// record has the number this one would have had.
+    pub(crate) fn put_signature_together(&mut self, signature: &SignatureObject) -> Result<(), Error> {
         let record_number = self.next_record_number;
         if self.stage == Stage::Done {
             return Err(Error::data_after_trailer(record_number));
@@ -209,10 +214,15 @@ impl Encoder {
             .map_err(|e| {
                 self.clear_record();
                 e.in_record(record_number)
-            })?;
+            })
+    }
+
+    /// Counts the record of the signature object that
+    /// [`Encoder::put_signature_together`] put together, which went out: no
+    /// file object can follow it, and the next record has the next number.
+    pub(crate) fn commit_signature(&mut self) {
         self.stage = Stage::Signatures;
         self.advance();
-        Ok(())
     }
 
     /// Puts together the record of the trailer object.
@@ -1046,10 +1056,10 @@ mod tests {
     use crate::error::ErrorKind;
     use crate::object::{ContentsLocation, DosFlags, FatSerial, InodeFlags, Mode, Uuid};
     use crate::testing::{
-        directory, everything, json, manifest, name, path, read_whole, record, recording_all, sequence, unordered_root,
-        write_whole, written, Whole, EMPTY, HELLO, QUARRY, ROOT, SIGNATURE, TRAILER, WORLD,
+        begun, begun_with_tee, directory, everything, json, manifest, name, path, read_whole, record, recording_all,
+        sequence, unordered_root, write_whole, written, Whole, EMPTY, HELLO, QUARRY, ROOT, SIGNATURE, TRAILER, WORLD,
     };
-    use crate::{NameBuf, Reader, Sha256, Writer};
+    use crate::{NameBuf, Reader, Sha256};
     use std::collections::BTreeMap;
 
     /// What `systemd-manifest` writes, see the manifests in tests/fixtures:
@@ -1164,7 +1174,7 @@ mod tests {
         assert_eq!(record(&fifo), r#"{"name":"sub/fifo","type":"fifo"}"#);
         // The least a manifest and an object are.
         assert_eq!(record(&FileObject::new(name("x"))), r#"{"name":"x"}"#);
-        let empty = Writer::begin(Vec::new(), &unordered_root()).unwrap().finish().unwrap();
+        let empty = begun(Vec::new(), &unordered_root()).unwrap().finish().unwrap();
         assert_eq!(empty, sequence(&[ROOT, TRAILER]));
     }
 
@@ -1206,7 +1216,7 @@ mod tests {
         assert!(read.filled_in().contains(Field::GptFlagNoAuto));
         // What a manifest does not record, an object cannot have, whatever
         // it says.
-        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
         let e = writer.write_file(&object).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::UnlistedFeature));
     }
@@ -1403,7 +1413,7 @@ mod tests {
         let mut link = FileObject::new(name("l"));
         link.set_inode_type(InodeType::Symlink);
         link.inode_mut().set_flag_no_dump(Some(false));
-        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
         let e = writer.write_file(&link).unwrap_err();
         assert_eq!(
             e.to_string(),
@@ -1415,7 +1425,7 @@ mod tests {
         );
         // Every other file object has a name, and comes before the
         // signatures.
-        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
         let e = writer.write_file(&FileObject::new(NameBuf::default())).unwrap_err();
         assert_eq!(kind(e), (ManifestProblem::NoName, Some(1), Some(Field::Name)));
         writer.write_file(&FileObject::new(name("a"))).unwrap();
@@ -1433,7 +1443,7 @@ mod tests {
         // the order the manifest declares, which a new root file object
         // declares as the code point order. One that does not is not
         // written, and the next one is checked against the one before it.
-        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
         writer.write_file(&FileObject::new(name("b"))).unwrap();
         let e = writer.write_file(&FileObject::new(name("a"))).unwrap_err();
         assert_eq!(kind(e), (ManifestProblem::OutOfOrder, Some(2), None));
@@ -1446,12 +1456,12 @@ mod tests {
         assert_eq!(names, ["b", "c", "c/d"]);
         // A name that comes again later is refused with the order, and
         // written without one, where the objects come as they are given.
-        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
         writer.write_file(&FileObject::new(name("b"))).unwrap();
         writer.write_file(&directory("c")).unwrap();
         let e = writer.write_file(&FileObject::new(name("b"))).unwrap_err();
         assert_eq!(kind(e), (ManifestProblem::OutOfOrder, Some(3), None));
-        let mut writer = Writer::begin(Vec::new(), &unordered_root()).unwrap();
+        let mut writer = begun(Vec::new(), &unordered_root()).unwrap();
         for written in ["b", "a", "b"] {
             writer.write_file(&FileObject::new(name(written))).unwrap();
         }
@@ -1460,7 +1470,7 @@ mod tests {
         assert_eq!((m.root.order(), names), (None, vec!["b", "a", "b"]));
         // What a writer leaves that did not finish is no manifest.
         let mut unfinished = Vec::new();
-        let mut writer = Writer::begin(&mut unfinished, &RootObject::default()).unwrap();
+        let mut writer = begun(&mut unfinished, &RootObject::default()).unwrap();
         writer.write_file(&FileObject::new(name("a"))).unwrap();
         drop(writer);
         let e = read_whole(&unfinished).unwrap_err();
@@ -1473,7 +1483,7 @@ mod tests {
     #[test]
     fn errors_of_the_root_file_object() {
         let refused = |root: &RootObject| {
-            let e = Writer::begin(Vec::new(), root).unwrap_err();
+            let e = begun(Vec::new(), root).unwrap_err();
             let ErrorKind::Manifest(problem) = e.kind() else {
                 panic!("{}", e);
             };
@@ -1691,7 +1701,7 @@ mod tests {
         let mut object = m.objects[0].clone();
         let read_only = object.inode().read_only();
         object.inode_mut().set_read_only(read_only);
-        let mut writer = Writer::begin(Vec::new(), &m.root).unwrap();
+        let mut writer = begun(Vec::new(), &m.root).unwrap();
         assert_eq!(contradiction(writer.write_file(&object).unwrap_err()), expected);
         // The root file object too.
         let given = concat!(
@@ -1711,7 +1721,7 @@ mod tests {
         let mut root = m.root.clone();
         let read_only = root.inode.read_only();
         root.inode.set_read_only(read_only);
-        assert_eq!(contradiction(Writer::begin(Vec::new(), &root).unwrap_err()), expected);
+        assert_eq!(contradiction(begun(Vec::new(), &root).unwrap_err()), expected);
     }
 
     /// A reader fills in what the features of partitions and `fs-label`
@@ -1774,24 +1784,15 @@ mod tests {
         let m = read_whole(&sequence(&[root, r#"{"name":"a"}"#, TRAILER])).unwrap();
         let mut directory = m.objects[0].clone();
         directory.set_inode_type(InodeType::Directory);
-        Writer::begin(Vec::new(), &m.root)
-            .unwrap()
-            .write_file(&directory)
-            .unwrap();
+        begun(Vec::new(), &m.root).unwrap().write_file(&directory).unwrap();
         let mut read_only = m.objects[0].clone();
         read_only.inode_mut().set_read_only(Some(true));
         let mut other = m.root.clone();
         other.set_features(Features::READ_ONLY);
-        Writer::begin(Vec::new(), &other)
-            .unwrap()
-            .write_file(&read_only)
-            .unwrap();
+        begun(Vec::new(), &other).unwrap().write_file(&read_only).unwrap();
         // Where the manifest records gptFlags, gptFlags that are not there
         // are 0, which a read-only file contradicts.
-        let e = Writer::begin(Vec::new(), &m.root)
-            .unwrap()
-            .write_file(&read_only)
-            .unwrap_err();
+        let e = begun(Vec::new(), &m.root).unwrap().write_file(&read_only).unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
             (
@@ -1831,22 +1832,22 @@ mod tests {
         assert_eq!(write_whole(&m).unwrap(), bytes);
         // Under a manifest that records none of the features, on a fifo,
         // and for the root file object.
-        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
         writer.write_file(object).unwrap();
         let mut fifo = object.clone();
         fifo.set_inode_type(InodeType::Fifo);
-        let mut writer = Writer::begin(Vec::new(), &m.root).unwrap();
+        let mut writer = begun(Vec::new(), &m.root).unwrap();
         writer.write_file(&fifo).unwrap();
         let mut root = m.root.clone();
         root.set_features(Features::DEFAULT);
-        Writer::begin(Vec::new(), &root).unwrap();
+        begun(Vec::new(), &root).unwrap();
         // Set by a caller, the cleared flag is stated and needs its
         // feature, so the manifest says it is cleared.
         let mut set = object.clone();
         set.set_flag_hidden(Some(false));
         assert!(!set.filled_in().contains(Field::FlagHidden));
         assert_eq!(set.stated_features(), Features::FLAG_HIDDEN);
-        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
         let e = writer.write_file(&set).unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
@@ -1855,7 +1856,7 @@ mod tests {
                 Some(Field::FlagHidden)
             )
         );
-        let mut writer = Writer::begin(Vec::new(), &m.root).unwrap();
+        let mut writer = begun(Vec::new(), &m.root).unwrap();
         writer.write_file(&set).unwrap();
     }
 
@@ -2195,7 +2196,7 @@ mod tests {
             assert_eq!((e.kind(), e.record_number()), (kind, Some(1)), "{}", label);
             let mut object = FileObject::new(name("x"));
             give(&mut object);
-            let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+            let mut writer = begun(Vec::new(), &root).unwrap();
             let w = writer.write_file(&object).unwrap_err();
             assert_eq!(
                 (w.kind(), w.record_number()),
@@ -2212,7 +2213,7 @@ mod tests {
             (e.kind(), e.record_number()),
             (ErrorKind::Manifest(ManifestProblem::InvalidString), Some(2))
         );
-        let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+        let mut writer = begun(Vec::new(), &root).unwrap();
         writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
         let mut object = FileObject::new(name("x"));
         object.inode_mut().set_user_name(Some(format!("u{}", noncharacter())));
@@ -2221,7 +2222,7 @@ mod tests {
         // A file object after a signature object, before a missing name.
         let e = read_whole(&sequence(&[root_text, SIGNATURE, r#"{"uid":65535}"#, TRAILER])).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::FileAfterSignature));
-        let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+        let mut writer = begun(Vec::new(), &root).unwrap();
         writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
         let mut nameless = FileObject::new(NameBuf::default());
         nameless.inode_mut().set_uid(Some(65535));
@@ -2247,7 +2248,7 @@ mod tests {
         };
         root.file_system.label = Some("a\tb".into());
         root.inode.set_uid(Some(65535));
-        let w = Writer::begin(Vec::new(), &root).unwrap_err();
+        let w = begun(Vec::new(), &root).unwrap_err();
         assert_eq!(
             (w.kind(), w.field(), w.record_number()),
             (e.kind(), e.field(), e.record_number())
@@ -2464,7 +2465,7 @@ mod tests {
         for (give, problem, field) in cases {
             let mut object = FileObject::new(name("x"));
             give(&mut object);
-            let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+            let mut writer = begun(Vec::new(), &root).unwrap();
             let e = writer.write_file(&object).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field(), e.record_number(), e.name()),
@@ -2490,7 +2491,7 @@ mod tests {
         // those the specification added last.
         let mut object = FileObject::new(name("x"));
         object.inode_mut().set_read_only(Some(true));
-        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
         let e = writer.write_file(&object).unwrap_err();
         assert_eq!(
             (e.kind(), e.field()),
@@ -2510,7 +2511,7 @@ mod tests {
                 ..RootObject::default()
             };
             root.file_system.label = Some(label.into());
-            let e = Writer::begin(Vec::new(), &root).unwrap_err();
+            let e = begun(Vec::new(), &root).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field(), e.record_number()),
                 (ErrorKind::Manifest(problem), Some(Field::FsLabel), Some(0)),
@@ -2519,7 +2520,7 @@ mod tests {
             );
         }
         // The mechanism of a signature.
-        let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+        let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
         let e = writer
             .write_signature(&SignatureObject::new("pkcs7\u{fffe}"))
             .unwrap_err();
@@ -2537,7 +2538,7 @@ mod tests {
         object.inode_mut().set_gid(Some(u32::MAX - 1));
         object.inode_mut().set_user_name(Some("Domain Users".into()));
         object.put_contents(vec![headers(&[("A", "b"), ("B", "")]); MAX_CONTENTS]);
-        let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+        let mut writer = begun(Vec::new(), &root).unwrap();
         writer.write_file(&object).unwrap();
         let m = read_whole(&writer.finish().unwrap()).unwrap();
         let read = &m.objects[0];
@@ -2767,7 +2768,7 @@ mod tests {
         for (give, problem, field) in cases {
             let mut object = FileObject::new(name("x"));
             give(&mut object);
-            let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+            let mut writer = begun(Vec::new(), &root).unwrap();
             let e = writer.write_file(&object).unwrap_err();
             assert_eq!(
                 (e.kind(), e.field(), e.record_number(), e.name()),
@@ -2804,7 +2805,7 @@ mod tests {
             "manifest record 1 (x): the data in literal contents does not match 'sha256'".to_string(),
         );
         for object in [&contents_first, &hash_first] {
-            let mut writer = Writer::begin(Vec::new(), &RootObject::default()).unwrap();
+            let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
             assert_eq!(facts(writer.write_file(object).unwrap_err()), expected, "{:?}", object);
         }
         let record = format!(
@@ -2920,7 +2921,7 @@ mod tests {
             objects: vec![directory("a"), object],
             signatures: vec![signature],
         };
-        let mut writer = Writer::begin_with_tee(Vec::new(), &whole.root, Vec::new()).unwrap();
+        let mut writer = begun_with_tee(Vec::new(), &whole.root, Vec::new()).unwrap();
         for object in &whole.objects {
             writer.write_file(object).unwrap();
         }
@@ -2957,7 +2958,7 @@ mod tests {
             root: reader
                 .next()
                 .and_then(|root| match root {
-                    Ok(crate::Object::Root(root)) => Some(*root),
+                    Ok(crate::Object::Root(root)) => Some(*root.into_value()),
                     _ => None,
                 })
                 .unwrap(),
@@ -2966,7 +2967,7 @@ mod tests {
         };
         for object in &mut reader {
             match object.unwrap() {
-                crate::Object::File(object) => read.objects.push(*object),
+                crate::Object::File(object) => read.objects.push(*object.into_value()),
                 crate::Object::Signature(signature) => read.signatures.push(signature),
                 crate::Object::Root(_) => unreachable!(),
             }
@@ -3021,7 +3022,7 @@ mod tests {
         assert_eq!(sequence(&[&record(&object)]).len(), MAX_RECORD_SIZE);
         object.set_extensions(named(MAX_RECORD_SIZE - frame + 1));
         let (root, _) = recording_all();
-        let mut writer = Writer::begin(Vec::new(), &root).unwrap();
+        let mut writer = begun(Vec::new(), &root).unwrap();
         let e = writer.write_file(&object).unwrap_err();
         assert_eq!((e.kind(), e.name()), (ErrorKind::TooLarge, Some("a")));
         // The largest value there is, a string of MAX_RECORD_SIZE bytes
@@ -3039,7 +3040,7 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::TooLarge);
         let mut large = root.clone();
         large.set_extensions(named(largest));
-        let e = Writer::begin(Vec::new(), &large).unwrap_err();
+        let e = begun(Vec::new(), &large).unwrap_err();
         assert_eq!((e.kind(), e.name()), (ErrorKind::TooLarge, Some("")));
     }
 

@@ -4,8 +4,9 @@
  * Reads a manifest in an event loop: a child writes MANIFEST into a pipe a
  * byte at a time, and the reader reads from the end of the pipe that does
  * not block, as far as it comes, whenever epoll says there is something.
- * It checks the signature of the manifest against what the reader hands to
- * its callback, as signed.c does: epoll MANIFEST
+ * Its verifier judges each signature object of the stand-in inside the
+ * read that hands it out, and the reader ends the manifest only where one
+ * checked out: epoll MANIFEST
  *
  * The signature is the one of the stand-in of signed.c, under the
  * mechanism "x-example", which is no signature at all, see stand_in().
@@ -57,15 +58,42 @@ static void stand_in(uint64_t count, char ret[32]) {
         snprintf(ret, 32, "%" PRIu64 " bytes", count);
 }
 
+/* Judges a signature of the stand-in against the count of count_piece(),
+ * which `userdata` is, as signed.c does. A check that takes time runs here
+ * all the same: a local check of a signature takes milliseconds. */
+static int judge(const uapi16_signature_object *signature, void *userdata,
+                 uapi16_verdict_t *ret_verdict) {
+        const void *data;
+        char expected[32];
+        size_t size;
+        int r;
+
+        stand_in(*(const uint64_t *) userdata, expected);
+        r = uapi16_signature_object_data(signature, &data, &size);
+        /* -ENODATA says that the object carries no signature, which is a
+         * bad one. *ret_verdict holds UAPI16_VERDICT_BAD already. */
+        if (r < 0 && r != -ENODATA)
+                return r;
+        if (r >= 0 && size == strlen(expected) && !memcmp(data, expected, size))
+                *ret_verdict = UAPI16_VERDICT_VERIFIED;
+        return 0;
+}
+
+/* The verifier: count_piece() takes the signed part, and judge() judges the
+ * signature objects of the stand-in against what it counted. */
+static const uapi16_verifier_ops_t ops = {
+        .signed_part = count_piece,
+        .verify = judge,
+};
+
+static const char *const mechanisms[] = { MECHANISM };
+
 /* What the loop keeps from one call of drive() to the next. */
 struct verify {
         uapi16_reader *reader;
         uint64_t count;
         uapi16_file_object *object;
         uapi16_signature_object *signature;
-        char expected[32];
-        bool in_signatures;
-        bool verified;
         /* The names of the file objects, which count only once the
          * manifest is complete and its signature checked out. */
         char **names;
@@ -95,16 +123,14 @@ static int stage(struct verify *v) {
 /*
  * Reads as far as the input goes, and goes on where it stopped with the
  * next call: the root and the file objects, then the signature objects.
- * Returns 0 where it needs more, 1 once the manifest is complete, or a
- * negative errno.
+ * Returns 0 where it needs more input, 1 once the manifest is complete and
+ * a signature checked out, or a negative errno.
  */
 static int drive(struct verify *v, uapi16_error **reterr_error) {
-        const char *mechanism;
-        const void *data;
-        size_t size;
+        bool in_signatures = v->signature != NULL;
         int r;
 
-        while (!v->in_signatures) {
+        while (!in_signatures) {
                 r = uapi16_reader_next(v->reader, &v->object, reterr_error);
                 switch (r) {
                 case -EAGAIN:
@@ -119,17 +145,14 @@ static int drive(struct verify *v, uapi16_error **reterr_error) {
                                 return r;
                         break;
                 case UAPI16_READ_SIGNATURES_BEGIN:
-                        /* The callback had all that the signature objects
-                         * sign. */
-                        stand_in(v->count, v->expected);
-                        v->in_signatures = true;
+                        /* The signature objects come one at a time now, and
+                         * the verifier judges each of the stand-in. */
+                        in_signatures = true;
                         break;
-                case UAPI16_READ_END:
-                        /* The manifest is complete, and it is not signed. */
-                        return 1;
                 default:
-                        /* A negative errno, or a number that this program
-                         * does not know. */
+                        /* A negative errno, also -ENOKEY at the end of a
+                         * manifest without a signature, or a number that
+                         * this program does not know. */
                         return r < 0 ? r : -EOPNOTSUPP;
                 }
         }
@@ -138,25 +161,16 @@ static int drive(struct verify *v, uapi16_error **reterr_error) {
                                                  reterr_error);
                 if (r == -EAGAIN)
                         return 0;
+                /* Also -EKEYREJECTED at the trailer, where no verdict
+                 * checked out. */
                 if (r < 0)
                         return r;
                 if (r == UAPI16_READ_END)
-                        /* The trailer was read and checked. */
+                        /* The trailer was read, and a signature checked
+                         * out. */
                         return 1;
                 if (r != UAPI16_READ_SIGNATURE)
                         return -EOPNOTSUPP;
-                r = uapi16_signature_object_mechanism(v->signature, &mechanism);
-                if (r < 0)
-                        return r;
-                /* -ENODATA says that the object carries no signature, which
-                 * is a bad one, and so is one of a mechanism this program
-                 * does not check. */
-                r = uapi16_signature_object_data(v->signature, &data, &size);
-                if (r < 0 && r != -ENODATA)
-                        return r;
-                if (r >= 0 && !strcmp(mechanism, MECHANISM) &&
-                    size == strlen(v->expected) && !memcmp(data, v->expected, size))
-                        v->verified = true;
         }
 }
 
@@ -179,7 +193,7 @@ static int write_slowly(const char *path, int fd) {
 
 int main(int argc, char *argv[]) {
         /* The reader borrows the end of the pipe until it is freed, and its
-         * callback takes the count in `v` until then. */
+         * verifier takes the count in `v` until then. */
         _cleanup_(closep) int from = -1, epfd = -1;
         struct verify v = { .reader = NULL };
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
@@ -213,10 +227,14 @@ int main(int argc, char *argv[]) {
         /* The reader reads what the pipe has, and never waits for more. */
         r = fcntl(from, F_SETFL, fcntl(from, F_GETFL) | O_NONBLOCK);
         /* Making the reader reads nothing, so it is made before anything is
-         * there. */
+         * there. Its verifier takes the signed part, so it needs no callback
+         * of its own. */
         if (r >= 0)
-                r = uapi16_reader_open(from, count_piece, &v.count, &reader, &error);
+                r = uapi16_reader_open(from, &reader, &error);
+        if (r >= 0)
+                r = uapi16_reader_set_verifier(reader, mechanisms, 1, &ops, sizeof(ops), &v.count);
         epfd = epoll_create1(EPOLL_CLOEXEC);
+        event.data.fd = from;
         if (r >= 0 && (epfd < 0 || epoll_ctl(epfd, EPOLL_CTL_ADD, from, &event) < 0))
                 r = -errno;
         v.reader = reader;
@@ -254,10 +272,9 @@ int main(int argc, char *argv[]) {
                 r = -EIO;
         }
         if (r >= 0) {
-                printf("%s\n", v.verified ? "the signature checked out"
-                                          : "no signature checked out");
+                printf("the signature checked out\n");
                 /* Only now do the file objects count. */
-                for (size_t i = 0; v.verified && i < v.n_names; i++) {
+                for (size_t i = 0; i < v.n_names; i++) {
                         fputs_escaped(v.names[i], stdout);
                         putchar('\n');
                 }
@@ -271,5 +288,5 @@ int main(int argc, char *argv[]) {
         for (size_t i = 0; i < v.n_names; i++)
                 free(v.names[i]);
         free(v.names);
-        return r >= 0 && v.verified ? 0 : 1;
+        return r >= 0 ? 0 : 1;
 }

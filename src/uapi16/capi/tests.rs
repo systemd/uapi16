@@ -3,8 +3,9 @@
 
 use super::*;
 use super::{sha256_context::*, writer::*};
-use crate::testing::TempDir;
-use crate::{ExtensionName, ExtensionValue, NameBuf};
+use crate::seeded::{self, Case, Judging, Manifest};
+use crate::testing::{Random, TempDir};
+use crate::{ExtensionName, ExtensionValue, NameBuf, SignatureVerifier};
 use std::fs;
 use std::io::Seek;
 use std::mem::MaybeUninit;
@@ -63,6 +64,104 @@ impl uapi16_manifest_options {
         let mut writer = unsafe { self.create_at(dir, name) }?;
         writer.add_tree(top, flags)?;
         writer.finish()
+    }
+}
+
+impl uapi16_writer {
+    /// A writer of records of the manifest it writes to `fd`, which began
+    /// it with `root`: what uapi16_writer_open() and uapi16_writer_begin()
+    /// do, or the error of the first of them that failed.
+    ///
+    /// # Safety
+    ///
+    /// As for [`uapi16_writer::open`].
+    unsafe fn begun(
+        fd: Descriptor<'_>,
+        root: Option<&uapi16_file_object>,
+        callback: SignedPartFn,
+    ) -> Result<uapi16_writer, uapi16_error> {
+        // SAFETY: as the caller says.
+        let mut writer = unsafe { uapi16_writer::open(fd) }?;
+        if !callback.is_none() {
+            writer.set_signed_part_fn(callback)?;
+        }
+        writer.begin(root)?;
+        Ok(writer)
+    }
+}
+
+/// What uapi16_writer_open() and uapi16_writer_begin() do together, for the
+/// tests of what a writer writes once it began: returns what the first of
+/// them that fails returns, with its error in `reterr_error`, and stores
+/// the writer in `ret_writer` only where both worked.
+///
+/// # Safety
+///
+/// As for the two calls.
+unsafe fn new_and_begin(
+    fd: c_int,
+    root: *const uapi16_file_object,
+    r#fn: uapi16_signed_part_fn_t,
+    userdata: *mut c_void,
+    ret_writer: *mut *mut uapi16_writer,
+    reterr_error: *mut *mut uapi16_error,
+) -> c_int {
+    let mut writer = ptr::null_mut();
+    let place = if ret_writer.is_null() {
+        ptr::null_mut()
+    } else {
+        &mut writer
+    };
+    // SAFETY: as the caller says, and the writer is freed once, where the
+    // caller does not get it.
+    unsafe {
+        let made = uapi16_writer_open(fd, place, reterr_error);
+        if made < 0 {
+            return made;
+        }
+        if r#fn.is_some() {
+            let set = uapi16_writer_set_signed_part_fn(writer, r#fn, userdata);
+            if set < 0 {
+                uapi16_writer_free(writer);
+                return set;
+            }
+        }
+        let begun = uapi16_writer_begin(writer, root, reterr_error);
+        if begun < 0 {
+            uapi16_writer_free(writer);
+            return begun;
+        }
+        *ret_writer = writer;
+        begun
+    }
+}
+
+/// What uapi16_writer_open() and uapi16_writer_begin_signatures() do
+/// together, for a writer without a callback, as [`new_and_begin`] has it.
+///
+/// # Safety
+///
+/// As for the two calls.
+unsafe fn new_behind(fd: c_int, ret_writer: *mut *mut uapi16_writer, reterr_error: *mut *mut uapi16_error) -> c_int {
+    let mut writer = ptr::null_mut();
+    let place = if ret_writer.is_null() {
+        ptr::null_mut()
+    } else {
+        &mut writer
+    };
+    // SAFETY: as the caller says.
+    unsafe {
+        let made = uapi16_writer_open(fd, place, reterr_error);
+        if made < 0 {
+            return made;
+        }
+        let begun = uapi16_writer_begin_signatures(writer, reterr_error);
+        if begun < 0 {
+            uapi16_writer_free(writer);
+            return begun;
+        }
+        *ret_writer = writer;
+        begun
     }
 }
 
@@ -794,6 +893,9 @@ fn numbers() {
         (UAPI16_ERROR_NOT_YET_VALID, 20),
         (UAPI16_ERROR_EXPIRED, 21),
         (UAPI16_ERROR_CALLBACK, 22),
+        (UAPI16_ERROR_UNSIGNED, 23),
+        (UAPI16_ERROR_NOT_VERIFIED, 24),
+        (UAPI16_ERROR_TOO_MANY_SIGNATURES, 25),
     ];
     for (kind, number) in kinds {
         assert_eq!(kind as u64, number, "{:?}", kind);
@@ -884,6 +986,19 @@ fn numbers() {
     assert_eq!(uapi16_read_t::UAPI16_READ_FILE as u64, 1);
     assert_eq!(uapi16_read_t::UAPI16_READ_SIGNATURES_BEGIN as u64, 2);
     assert_eq!(uapi16_read_t::UAPI16_READ_SIGNATURE as u64, 3);
+    // The verdicts: no `return 0`, `1` or `true` verifies by accident.
+    let verdicts = uapi16_verdict_t::ALL.map(|c| c as u64);
+    assert_eq!(verdicts, [0, 1, 0x5645_5249]);
+    assert_eq!(&0x5645_5249_u32.to_be_bytes(), b"VERI");
+    for c in uapi16_verdict_t::ALL {
+        let verified = matches!(uapi16_verdict_t::rust_of(c as u64), Some(Verdict::Verified(_)));
+        assert_eq!(verified, c == uapi16_verdict_t::UAPI16_VERDICT_VERIFIED);
+    }
+    for number in [2, 0x5645_5248, 0x5645_524a, u64::MAX] {
+        assert!(uapi16_verdict_t::rust_of(number).is_none());
+    }
+    assert_eq!(uapi16_verify_flag_t::UAPI16_VERIFY_NONE as u64, 0);
+    assert_eq!(uapi16_verify_flag_t::UAPI16_VERIFY_EVERY_MECHANISM as u64, 1);
     // What a manifest has of the two kinds of flags is what the kernel
     // has for them.
     let inode_flags = uapi16_file_object::INODE_FLAGS.map(|(flag, _, _)| flag.bits());
@@ -929,13 +1044,31 @@ fn kinds_and_errnos() {
         (ErrorKind::NotYetValid, UAPI16_ERROR_NOT_YET_VALID, libc::EKEYEXPIRED),
         (ErrorKind::Expired, UAPI16_ERROR_EXPIRED, libc::EKEYEXPIRED),
         (ErrorKind::Callback, UAPI16_ERROR_CALLBACK, libc::EIO),
+        (ErrorKind::Unsigned, UAPI16_ERROR_UNSIGNED, libc::ENOKEY),
+        (ErrorKind::NotVerified, UAPI16_ERROR_NOT_VERIFIED, libc::EKEYREJECTED),
+        (
+            ErrorKind::TooManySignatures,
+            UAPI16_ERROR_TOO_MANY_SIGNATURES,
+            libc::E2BIG,
+        ),
     ];
     for (kind, c, errno) in kinds {
         assert_eq!(kind_and_errno(of(kind)), (c, errno), "{:?}", kind);
     }
     // Each number of uapi16_error_kind_t once.
     let numbers: BTreeSet<u64> = kinds.iter().map(|&(_, c, _)| c as u64).collect();
-    assert_eq!(numbers, (1..=14).chain(19..=22).collect());
+    assert_eq!(numbers, (1..=14).chain(19..=25).collect());
+    // A manifest without a signature, one whose signatures don't verify
+    // and one with too many signature objects break no rule of the
+    // specification, which lets a tool pick a signature and says nothing
+    // of how many there may be.
+    for kind in [
+        ErrorKind::Unsigned,
+        ErrorKind::NotVerified,
+        ErrorKind::TooManySignatures,
+    ] {
+        assert_eq!(uapi16_error::from(of(kind)).problem, None, "{:?}", kind);
+    }
     // Every rule of the specification is the one kind, with the name of
     // the rule. A record that is too large is a kind of its own, which
     // names the rule of the size of a record.
@@ -1305,6 +1438,36 @@ fn checks_what_a_caller_passes() {
         };
         misuse(huge.copy().unwrap_err());
         assert!(none.copy().unwrap().is_empty());
+    }
+
+    // The calls that configure a reader or a writer take no NULL.
+    // SAFETY: NULL is no object, and nothing is read through it.
+    unsafe {
+        assert_eq!(uapi16_reader_set_max_signatures(ptr::null_mut(), 1), -libc::EINVAL);
+        // A callback of the signed part takes no NULL either.
+        let reader_fn = uapi16_reader_set_signed_part_fn(ptr::null_mut(), Some(take), ptr::null_mut());
+        assert_eq!(reader_fn, -libc::EINVAL);
+        let manifest_fn = uapi16_manifest_writer_set_signed_part_fn(ptr::null_mut(), Some(take), ptr::null_mut());
+        assert_eq!(manifest_fn, -libc::EINVAL);
+        assert_eq!(uapi16_reader_set_verify_flags(ptr::null_mut(), 0), -libc::EINVAL);
+        let mechanisms = [c"pkcs7".as_ptr()];
+        let ops = size_of::<uapi16_verifier_ops_t>();
+        let set = uapi16_reader_set_verifier(
+            ptr::null_mut(),
+            mechanisms.as_ptr(),
+            1,
+            &JUDGE_OPS,
+            ops,
+            ptr::null_mut(),
+        );
+        assert_eq!(set, -libc::EINVAL);
+        assert_eq!(uapi16_writer_set_max_signatures(ptr::null_mut(), 1), -libc::EINVAL);
+        let writer_fn = uapi16_writer_set_signed_part_fn(ptr::null_mut(), Some(take), ptr::null_mut());
+        assert_eq!(writer_fn, -libc::EINVAL);
+        assert_eq!(
+            uapi16_manifest_writer_set_max_signatures(ptr::null_mut(), 1),
+            -libc::EINVAL
+        );
     }
 }
 
@@ -2114,7 +2277,8 @@ fn roots() {
     // with what only a manifest that was read can say of it, as in Rust.
     let stage = || {
         let out = File::options().write(true).open("/dev/null").unwrap();
-        WriterStage::Adding(ManifestOptions::new().open(Output::NewFile(out)).unwrap())
+        let writer = ManifestOptions::new().open(Output::NewFile(out)).unwrap();
+        WriterStage::Adding(writer.of_caller(WriterOps::none()))
     };
     let e = stage().add_root(&handed_out.to_root(None).unwrap()).unwrap_err();
     assert_eq!(
@@ -2158,7 +2322,7 @@ fn errors_about_the_root() {
         file.write_all(format!("\x1e{}\n", root).as_bytes()).unwrap();
         file.rewind().unwrap();
         // SAFETY: the reader is dropped before the file.
-        let reader = unsafe { uapi16_reader::open(descriptor(&file), SignedPartFn::none()) };
+        let reader = unsafe { uapi16_reader::open(descriptor(&file)) };
         reader.unwrap().next(Kept::new().place()).unwrap_err().into_error()
     };
     let refused = open("{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"size\":1}");
@@ -2218,7 +2382,7 @@ fn root_adds() {
         // A writer of records refuses the root as the record it would
         // have been, the first one, whoever finds what is wrong with it.
         // SAFETY: no writer is made, so nothing keeps `into`.
-        let begun = unsafe { uapi16_writer::begin(descriptor(&into), Some(&refused), SignedPartFn::none()) };
+        let begun = unsafe { uapi16_writer::begun(descriptor(&into), Some(&refused), SignedPartFn::none()) };
         let begun = begun.unwrap_err();
         assert_eq!(begun.problem, Some(ManifestProblem::UnlistedFeature));
         assert_eq!(begun.path.as_deref(), Some(c""));
@@ -2226,7 +2390,7 @@ fn root_adds() {
         let mut with_size = object(c"");
         with_size.file_mut().unwrap().set_size(Some(1));
         // SAFETY: as above.
-        let begun = unsafe { uapi16_writer::begin(descriptor(&into), Some(&with_size), SignedPartFn::none()) };
+        let begun = unsafe { uapi16_writer::begun(descriptor(&into), Some(&with_size), SignedPartFn::none()) };
         let begun = begun.unwrap_err();
         assert_eq!(begun.problem, Some(ManifestProblem::FieldNotPermitted));
         assert_eq!(begun.record_number, Some(ROOT_RECORD));
@@ -2252,7 +2416,7 @@ fn root_adds() {
     (&into).rewind().unwrap();
     // SAFETY: the reader is dropped before `into`.
     let reader = unsafe { reader_of(&into) };
-    let read = reader.reader.root().unwrap();
+    let read = reader.reader.root().unwrap().unverified();
     assert_eq!(read.inode().mode().map(Mode::bits), Some(0o750));
     assert_eq!(read.file_system().label(), Some("label"));
     assert_eq!(read.file_system().uuid(), Some(Uuid::new([3; Uuid::SIZE])));
@@ -2280,7 +2444,7 @@ fn extension_fields_written_and_read() {
     let into = tempfile(&out);
     {
         // SAFETY: `into` is open until the writer was dropped.
-        let writer = unsafe { uapi16_writer::begin(descriptor(&into), Some(&root), SignedPartFn::none()) };
+        let writer = unsafe { uapi16_writer::begun(descriptor(&into), Some(&root), SignedPartFn::none()) };
         let mut writer = writer.unwrap();
         writer.write_file(&file).unwrap();
         writer.write_signature(&signature).unwrap();
@@ -2299,7 +2463,7 @@ fn extension_fields_written_and_read() {
     (&into).rewind().unwrap();
     // SAFETY: the reader is dropped before `into`.
     let reader = unsafe { reader_of(&into) };
-    let handed_out = reader.reader.root().unwrap();
+    let handed_out = reader.reader.root().unwrap().unverified();
     assert_eq!(
         handed_out.extension_value("xRoot").map(ExtensionValue::as_str),
         Some("[1.0]")
@@ -2373,10 +2537,7 @@ fn extensions_through_pointers() {
 
         let mut reader = ptr::null_mut();
         let (data, size) = (manifest.as_ptr().cast(), manifest.len());
-        assert_eq!(
-            uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
         let (mut object, mut signature) = (ptr::null_mut(), ptr::null_mut());
         assert_eq!(
             uapi16_reader_next(reader, &mut object, ptr::null_mut()),
@@ -2660,7 +2821,7 @@ fn another_process() {
     let mut contents = in_file(c"blobs/1");
     let mut sha256 = uapi16_sha256_context::new();
     // SAFETY: as above.
-    let records = unsafe { uapi16_writer::begin(descriptor(&nowhere), None, SignedPartFn::none()) };
+    let records = unsafe { uapi16_writer::begun(descriptor(&nowhere), None, SignedPartFn::none()) };
     let mut records = records.unwrap();
     let mut root = object(c"");
     // A reader at the end of its manifest, which has its root.
@@ -2714,7 +2875,7 @@ fn another_process() {
     unsafe {
         child(options.create_at(descriptor(&dir), "n".into()).err().unwrap());
         child(options.open(descriptor(&nowhere)).err().unwrap());
-        child(uapi16_writer::begin(descriptor(&nowhere), Some(&root), SignedPartFn::none()).unwrap_err());
+        child(uapi16_writer::begun(descriptor(&nowhere), Some(&root), SignedPartFn::none()).unwrap_err());
     }
     child(created.add_object(&object(c"x")).unwrap_err());
     child(created.finish().unwrap_err());
@@ -2835,7 +2996,39 @@ fn another_process() {
     child(sha256.update(b"x").unwrap_err());
     child(sha256.finish().unwrap_err());
     child(records.write_file(&object(c"x")).unwrap_err());
+    child(records.set_max_signatures(1).unwrap_err());
+    // SAFETY: the callback is not called here.
+    let callback = unsafe { SignedPartFn::new(Some(take), ptr::null_mut()) };
+    child(records.set_signed_part_fn(callback).unwrap_err());
     child(records.finish().unwrap_err());
+    child(records.finish_unsigned().unwrap_err());
+    // The calls that configure an object fail for the process first, also
+    // where the object takes no configuration any more.
+    child(reader.set_max_signatures(1).unwrap_err());
+    // SAFETY: the callbacks are not called here.
+    let (own, ours) = unsafe {
+        (
+            SignedPartFn::new(Some(take), ptr::null_mut()),
+            SignedPartFn::new(Some(take), ptr::null_mut()),
+        )
+    };
+    child(reader.set_signed_part_fn(own).unwrap_err());
+    child(created.set_signed_part_fn(ours).unwrap_err());
+    child(reader.set_verify_flags(0).unwrap_err());
+    // SAFETY: the callbacks are those of a Judge, and are not called here.
+    let (signed_part, verify) = unsafe {
+        (
+            SignedPartFn::new(Some(judge_signed_part), ptr::null_mut()),
+            VerifyFn::new(Some(judge_verify), ptr::null_mut()),
+        )
+    };
+    child(
+        reader
+            .set_verifier(vec!["pkcs7".into()], signed_part, verify, false)
+            .unwrap_err(),
+    );
+    child(created.set_max_signatures(1).unwrap_err());
+    child(created.finish_unsigned().unwrap_err());
     // The root of a reader fails for the process where it is asked its
     // order. Whether the manifest records a feature can't fail, and is
     // answered as in its own process.
@@ -2852,7 +3045,7 @@ fn another_process() {
         // SAFETY: as above.
         let mut to_descriptor = unsafe { here.open(descriptor(&nowhere)) }.unwrap();
         // SAFETY: as above.
-        let of_records = unsafe { uapi16_writer::begin(descriptor(&nowhere), None, SignedPartFn::none()) };
+        let of_records = unsafe { uapi16_writer::begun(descriptor(&nowhere), None, SignedPartFn::none()) };
         let mut of_records = of_records.unwrap();
         let mut foreign = object(c"");
         foreign.process = elsewhere;
@@ -2860,7 +3053,7 @@ fn another_process() {
         child(to_descriptor.add_object(&foreign).unwrap_err());
         child(of_records.write_file(&file).unwrap_err());
         // SAFETY: as above.
-        let refused = unsafe { uapi16_writer::begin(descriptor(&nowhere), Some(&foreign), SignedPartFn::none()) };
+        let refused = unsafe { uapi16_writer::begun(descriptor(&nowhere), Some(&foreign), SignedPartFn::none()) };
         child(refused.unwrap_err());
         let mut signature = uapi16_signature_object::new("openpgp".into());
         signature.process = elsewhere;
@@ -3098,6 +3291,7 @@ fn the_functions() {
     let into = tempfile(&out);
     // SAFETY: `into` is open until the writer was dropped.
     let mut writer = unsafe { options.open(descriptor(&into)) }.unwrap();
+    writer.set_max_signatures(0).unwrap();
     for object in &objects {
         writer.add_object(object).unwrap();
     }
@@ -3111,16 +3305,38 @@ fn the_functions() {
     let report = writer.finish().unwrap().report;
     assert_eq!((report.files(), report.directories(), report.bytes()), (2, 2, 8));
     assert_eq!(writer.finish().unwrap().report, report);
+    assert_eq!(writer.finish_unsigned().unwrap().report, report);
     assert_eq!(writer.add_object(&objects[0]).unwrap_err().errno, libc::ESTALE);
+    assert_eq!(writer.set_max_signatures(0).unwrap_err().errno, libc::ESTALE);
     drop(writer);
+    // A manifest writer with a callback of the signed part writes for a
+    // signer: its finish writes the signed part, which the callback gets,
+    // and fails without a signature object.
+    let signed = tempfile(&out);
+    let taken = Box::into_raw(Box::<Taken>::default());
+    // SAFETY: `signed` is open until the writer was dropped, and the Taken
+    // is there until then, which only the callback uses meanwhile.
+    unsafe {
+        let mut writer = options.open(descriptor(&signed)).unwrap();
+        writer.add_object(&objects[0]).unwrap();
+        assert_eq!(
+            uapi16_manifest_writer_set_signed_part_fn(&mut writer, Some(take), taken.cast()),
+            0
+        );
+        assert_eq!(writer.finish().unwrap_err().errno, libc::ENOKEY);
+        drop(writer);
+        assert!((*taken).calls > 0);
+        drop(Box::from_raw(taken));
+    }
     let built = read(into);
 
     // The record writer takes them in the order of the manifest.
     let records = tempfile(&out);
     let root = root_recording(features);
     // SAFETY: `records` is open until the writer was dropped.
-    let record_writer = unsafe { uapi16_writer::begin(descriptor(&records), Some(&root), SignedPartFn::none()) };
+    let record_writer = unsafe { uapi16_writer::begun(descriptor(&records), Some(&root), SignedPartFn::none()) };
     let mut record_writer = record_writer.unwrap();
+    record_writer.set_max_signatures(0).unwrap();
     // An object that is refused is not written, and the writer goes
     // on as if it had not been given it.
     let misplaced = record_writer.write_file(&objects[1]).unwrap_err();
@@ -3130,10 +3346,129 @@ fn the_functions() {
     record_writer.write_file(&objects[0]).unwrap();
     record_writer.finish().unwrap();
     record_writer.finish().unwrap();
+    record_writer.finish_unsigned().unwrap();
     assert_eq!(record_writer.write_file(&objects[0]).unwrap_err().errno, libc::ESTALE);
+    assert_eq!(record_writer.set_max_signatures(0).unwrap_err().errno, libc::ESTALE);
     drop(record_writer);
     let written = read(records);
     assert_eq!(String::from_utf8_lossy(&written), String::from_utf8_lossy(&built));
+
+    // A reader of it, which takes no signature object, as the writers
+    // wrote none.
+    // SAFETY: the reader is made once and freed once, and the bytes are
+    // there until then. The place is a local, whose object is freed once.
+    unsafe {
+        let mut reader = ptr::null_mut();
+        let (data, size) = (written.as_ptr().cast(), written.len());
+        let opened = uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut());
+        assert_eq!(opened, 0);
+        // The callback of the signed part gets what the writers wrote.
+        let taken = Box::into_raw(Box::<Taken>::default());
+        assert_eq!(uapi16_reader_set_signed_part_fn(reader, Some(take), taken.cast()), 0);
+        assert_eq!(uapi16_reader_set_max_signatures(reader, 0), 0);
+        let mut object = ptr::null_mut();
+        let end = uapi16_read_t::UAPI16_READ_END as c_int;
+        let mut read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+        while read > 0 && read != end {
+            read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+        }
+        assert_eq!(read, end);
+        uapi16_file_object_free(object);
+        uapi16_reader_free(reader);
+        drop(Box::from_raw(taken));
+    }
+
+    // With a verifier, which needs a signature object of each of its
+    // mechanisms, the reader of it fails at the trailer: it has none.
+    let (_names, list) = mechanism_list(&["pkcs7"]);
+    let judge = Box::into_raw(Box::<Judge>::default());
+    // SAFETY: as above, and the Judge is there until the reader is freed.
+    unsafe {
+        let mut reader = ptr::null_mut();
+        let (data, size) = (written.as_ptr().cast(), written.len());
+        let opened = uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut());
+        assert_eq!(opened, 0);
+        let ops = size_of::<uapi16_verifier_ops_t>();
+        assert_eq!(
+            uapi16_reader_set_verifier(reader, list.as_ptr(), 1, &JUDGE_OPS, ops, judge.cast()),
+            0
+        );
+        let every = uapi16_verify_flag_t::UAPI16_VERIFY_EVERY_MECHANISM as u64;
+        assert_eq!(uapi16_reader_set_verify_flags(reader, every), 0);
+        let mut object = ptr::null_mut();
+        let mut read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+        while read > 0 {
+            read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+        }
+        assert_eq!(read, -libc::ENOKEY);
+        uapi16_file_object_free(object);
+        uapi16_reader_free(reader);
+        drop(Box::from_raw(judge));
+    }
+
+    // A writer of records is made first, and begins after, to write the
+    // same.
+    let again = tempfile(&out);
+    // SAFETY: the writer is made once and freed once, and the descriptor
+    // and the root are there until then.
+    unsafe {
+        let mut writer = ptr::null_mut();
+        assert_eq!(uapi16_writer_open(again.as_raw_fd(), &mut writer, ptr::null_mut()), 0);
+        // With a callback of the signed part, the writer writes for a signer,
+        // and finishes without a signature object only unsigned.
+        let taken = Box::into_raw(Box::<Taken>::default());
+        assert_eq!(uapi16_writer_set_signed_part_fn(writer, Some(take), taken.cast()), 0);
+        assert_eq!(uapi16_writer_begin(writer, &root, ptr::null_mut()), 0);
+        for object in [&objects[2], &objects[1], &objects[0]] {
+            assert_eq!(uapi16_writer_write_file(writer, object, ptr::null_mut()), 0);
+        }
+        assert_eq!(uapi16_writer_finish_unsigned(writer, ptr::null_mut()), 0);
+        uapi16_writer_free(writer);
+        assert!((*taken).calls > 0);
+        drop(Box::from_raw(taken));
+    }
+    assert_eq!(read(again), written);
+
+    // Writers with a verifier, set before they write the signed part,
+    // which it takes: a writer of records, and a manifest writer that
+    // writes it in its finish.
+    let (verifies, verified) = (tempfile(&out), tempfile(&out));
+    let judges = [
+        Box::into_raw(Box::<Judge>::default()),
+        Box::into_raw(Box::<Judge>::default()),
+    ];
+    // SAFETY: each writer is made once and freed once, and the
+    // descriptors, the root, the options and the Judges are there until
+    // then, which only the callbacks of the writers use meanwhile.
+    unsafe {
+        let ops = size_of::<uapi16_verifier_ops_t>();
+        let mut writer = ptr::null_mut();
+        assert_eq!(
+            uapi16_writer_open(verifies.as_raw_fd(), &mut writer, ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            uapi16_writer_set_verifier(writer, list.as_ptr(), 1, &JUDGE_OPS, ops, judges[0].cast()),
+            0
+        );
+        assert_eq!(uapi16_writer_begin(writer, &root, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+        uapi16_writer_free(writer);
+        let mut manifest_writer = ptr::null_mut();
+        let opened = uapi16_manifest_writer_open(&options, verified.as_raw_fd(), &mut manifest_writer, ptr::null_mut());
+        assert_eq!(opened, 0);
+        let set =
+            uapi16_manifest_writer_set_verifier(manifest_writer, list.as_ptr(), 1, &JUDGE_OPS, ops, judges[1].cast());
+        assert_eq!(set, 0);
+        let finished = uapi16_manifest_writer_finish(manifest_writer, ptr::null_mut(), ptr::null_mut());
+        assert_eq!(finished, 0);
+        uapi16_manifest_writer_free(manifest_writer);
+        for (judge, file) in judges.into_iter().zip([verifies, verified]) {
+            let judge = Box::from_raw(judge);
+            let written = read(file);
+            assert!(!judge.signed.is_empty() && written.starts_with(&judge.signed));
+        }
+    }
     drop(tmp);
 }
 
@@ -3206,7 +3541,7 @@ unsafe fn reader_of(file: &File) -> uapi16_reader {
 unsafe fn opened(file: &File) -> uapi16_reader {
     // SAFETY: `file` stays open until the reader is dropped, as the
     // caller says.
-    unsafe { uapi16_reader::open(descriptor(file), SignedPartFn::none()) }.unwrap()
+    unsafe { uapi16_reader::open(descriptor(file)) }.unwrap()
 }
 
 impl Unread {
@@ -3244,16 +3579,8 @@ fn readers_of_memory() {
     unsafe {
         let mut reader = ptr::null_mut();
         let lent = manifest.clone();
-        let (null, nothing) = (None, ptr::null_mut());
         assert_eq!(
-            uapi16_reader_open_memory(
-                lent.as_ptr().cast(),
-                lent.len(),
-                null,
-                nothing,
-                &mut reader,
-                ptr::null_mut()
-            ),
+            uapi16_reader_open_memory(lent.as_ptr().cast(), lent.len(), &mut reader, ptr::null_mut()),
             0
         );
         match (*reader).reader.get_ref() {
@@ -3287,10 +3614,7 @@ fn readers_of_memory() {
         // No bytes are no manifest, which the first read finds, and NULL
         // with a size is no bytes.
         let mut error = ptr::null_mut();
-        assert_eq!(
-            uapi16_reader_open_memory(ptr::null(), 0, null, nothing, &mut reader, &mut error),
-            0
-        );
+        assert_eq!(uapi16_reader_open_memory(ptr::null(), 0, &mut reader, &mut error), 0);
         assert!(error.is_null());
         let mut none: *mut uapi16_file_object = ptr::null_mut();
         assert_eq!(uapi16_reader_next(reader, &mut none, &mut error), -libc::EBADMSG);
@@ -3302,12 +3626,12 @@ fn readers_of_memory() {
         assert!(uapi16_error_free(error).is_null());
         reader = uapi16_reader_free(reader);
         assert_eq!(
-            uapi16_reader_open_memory(ptr::null(), 1, null, nothing, &mut reader, ptr::null_mut()),
+            uapi16_reader_open_memory(ptr::null(), 1, &mut reader, ptr::null_mut()),
             -libc::EINVAL
         );
         let (data, size) = (manifest.as_ptr().cast(), manifest.len());
         assert_eq!(
-            uapi16_reader_open_memory(data, size, null, nothing, ptr::null_mut(), ptr::null_mut()),
+            uapi16_reader_open_memory(data, size, ptr::null_mut(), ptr::null_mut()),
             -libc::EINVAL
         );
         assert!(reader.is_null());
@@ -3505,7 +3829,7 @@ fn refilled_objects() {
     let manifest = tempfile(&out);
     {
         // SAFETY: `manifest` is open until the writer was dropped.
-        let writer = unsafe { uapi16_writer::begin(descriptor(&manifest), Some(&root), SignedPartFn::none()) };
+        let writer = unsafe { uapi16_writer::begun(descriptor(&manifest), Some(&root), SignedPartFn::none()) };
         let mut writer = writer.unwrap();
         writer.write_file(&full).unwrap();
         writer.write_file(&object(c"plain")).unwrap();
@@ -3616,7 +3940,7 @@ fn refilled_objects() {
     let attributes = tempfile(&out);
     {
         // SAFETY: `attributes` is open until the writer was dropped.
-        let writer = unsafe { uapi16_writer::begin(descriptor(&attributes), Some(&root), SignedPartFn::none()) };
+        let writer = unsafe { uapi16_writer::begun(descriptor(&attributes), Some(&root), SignedPartFn::none()) };
         let mut writer = writer.unwrap();
         writer.write_file(&named(c"a", c"one")).unwrap();
         writer.write_file(&named(c"b", c"two")).unwrap();
@@ -3670,7 +3994,7 @@ fn lent_descriptors() {
         drop(no_manifest);
         assert!(open(&empty));
 
-        let mut writer = uapi16_writer::begin(descriptor(&records), None, SignedPartFn::none()).unwrap();
+        let mut writer = uapi16_writer::begun(descriptor(&records), None, SignedPartFn::none()).unwrap();
         let lent = writer.writer.working().unwrap().get_ref().as_raw_fd();
         assert_eq!(lent, records.as_raw_fd());
         writer.finish().unwrap();
@@ -3756,7 +4080,7 @@ fn through_a_pipe() {
     let open = |file: &File| rustix::io::fcntl_getfd(file).is_ok();
     {
         // SAFETY: `into` is open until the writer was dropped.
-        let writer = unsafe { uapi16_writer::begin(descriptor(&into), None, SignedPartFn::none()) };
+        let writer = unsafe { uapi16_writer::begun(descriptor(&into), None, SignedPartFn::none()) };
         let mut writer = writer.unwrap();
         let lent = writer.writer.working().unwrap().get_ref().as_raw_fd();
         assert_eq!(lent, into.as_raw_fd());
@@ -3817,7 +4141,38 @@ fn through_a_pipe() {
     }
 }
 
-/// A reader of a pipe that does not block fails with EAGAIN while
+/// Two ends of a channel that does not block: the one a reader reads, and
+/// the one the test writes into. A stream socket, as a child that another
+/// test forks while this one runs inherits a copy of the end the test
+/// writes into, which can keep a pipe from its end, while shutdown() ends
+/// a socket for every copy. Under Miri, which has no shutdown() and runs
+/// one test at a time, a pipe.
+fn channel() -> (File, File) {
+    let mut ends = [0; 2];
+    #[cfg(not(miri))]
+    // SAFETY: socketpair() stores two descriptors in the array.
+    let made = unsafe {
+        let socket = libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
+        libc::socketpair(libc::AF_UNIX, socket, 0, ends.as_mut_ptr())
+    };
+    #[cfg(miri)]
+    // SAFETY: pipe2() stores two descriptors in the array.
+    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
+    assert_eq!(made, 0);
+    // SAFETY: the two are new descriptors, which nothing else has.
+    unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) }
+}
+
+/// Ends the channel of [`channel`] whose end the test writes into is
+/// `into`: the reader of the other one finds its end once it read all.
+fn end_channel(into: File) {
+    #[cfg(not(miri))]
+    // SAFETY: the descriptor is the socket of `into`, which is open.
+    assert_eq!(unsafe { libc::shutdown(into.as_raw_fd(), libc::SHUT_WR) }, 0);
+    drop(into);
+}
+
+/// A reader of a channel that does not block fails with EAGAIN while
 /// nothing is there to read, from the first byte on. That does not end
 /// it: it lost nothing, and it reads on with the next call, also where
 /// half a record came in between. The object of the caller stays as it
@@ -3825,12 +4180,7 @@ fn through_a_pipe() {
 #[test]
 fn no_blocking() {
     use uapi16_read_t::*;
-    let mut ends = [0; 2];
-    // SAFETY: pipe2() stores two descriptors in the array.
-    let made = unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) };
-    assert_eq!(made, 0);
-    // SAFETY: the two are new descriptors, which nothing else has.
-    let (from, mut into) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+    let (from, mut into) = channel();
     let begin = concat!(
         "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"order\":\"codepoint\"}\n",
         "\x1e{\"name\":\"a\"}\n",
@@ -3871,7 +4221,7 @@ fn no_blocking() {
         assert!(error.is_null());
     }
     into.write_all(rest.as_bytes()).unwrap();
-    drop(into);
+    end_channel(into);
     assert_eq!(reader.next(kept.place()).unwrap(), UAPI16_READ_FILE);
     let read = &kept.get().unwrap().file;
     assert_eq!((read.name().as_str(), read.size()), ("b", Some(7)));
@@ -3939,8 +4289,9 @@ fn signed_part_callbacks() {
             let taken = Box::into_raw(Box::<Taken>::default());
             let mut reader = ptr::null_mut();
             let (data, size) = (manifest.as_ptr().cast(), manifest.len());
-            let opened = uapi16_reader_open_memory(data, size, Some(take), taken.cast(), &mut reader, ptr::null_mut());
+            let opened = uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut());
             assert_eq!(opened, 0);
+            assert_eq!(uapi16_reader_set_signed_part_fn(reader, Some(take), taken.cast()), 0);
             assert_eq!((*taken).calls, 0);
             let mut object = ptr::null_mut();
             let mut reads = Vec::new();
@@ -3983,9 +4334,9 @@ fn signed_part_callbacks() {
                 }));
                 let mut reader = ptr::null_mut();
                 let (data, size) = (manifest.as_ptr().cast(), manifest.len());
-                let opened =
-                    uapi16_reader_open_memory(data, size, Some(take), taken.cast(), &mut reader, ptr::null_mut());
+                let opened = uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut());
                 assert_eq!(opened, 0);
+                assert_eq!(uapi16_reader_set_signed_part_fn(reader, Some(take), taken.cast()), 0);
                 let mut object = ptr::null_mut();
                 for _ in 0..before {
                     assert!(uapi16_reader_next(reader, &mut object, ptr::null_mut()) > 0);
@@ -4035,7 +4386,7 @@ fn writer_callbacks() {
     unsafe {
         let taken = Box::into_raw(Box::<Taken>::default());
         let callback = SignedPartFn::new(Some(take), taken.cast());
-        let mut writer = Writer::begin_with_tee(Vec::new(), &root, callback).unwrap();
+        let mut writer = crate::testing::begun_with_tee(Vec::new(), &root, callback).unwrap();
         writer.write_file(&file).unwrap();
         let signed = writer.get_ref().clone();
         writer.write_signature(&SignatureObject::new("pkcs7")).unwrap();
@@ -4049,7 +4400,7 @@ fn writer_callbacks() {
             ..Taken::default()
         }));
         let callback = SignedPartFn::new(Some(take), taken.cast());
-        let mut writer = Writer::begin_with_tee(Vec::new(), &root, callback).unwrap();
+        let mut writer = crate::testing::begun_with_tee(Vec::new(), &root, callback).unwrap();
         let e = uapi16_error::from(writer.write_file(&file).unwrap_err());
         assert_eq!(
             (e.kind, e.errno),
@@ -4066,7 +4417,7 @@ fn writer_callbacks() {
         writer.add_object(&file).unwrap();
         let callback = SignedPartFn::new(Some(take), taken.cast());
         let (signed, _) = writer.finish_signed_part(callback).unwrap();
-        let (manifest, _) = signed.finish().unwrap();
+        let (manifest, _) = signed.finish_unsigned().unwrap();
         assert_eq!((*taken).bytes, manifest[..manifest.len() - trailer.len()]);
         drop(Box::from_raw(taken));
     }
@@ -4104,17 +4455,26 @@ fn writers_through_pointers() {
 
         let taken = Box::into_raw(Box::<Taken>::default());
         let mut writer = ptr::null_mut();
-        let begun = uapi16_writer_begin(fd, ptr::null(), Some(take), taken.cast(), &mut writer, ptr::null_mut());
+        let begun = new_and_begin(fd, ptr::null(), Some(take), taken.cast(), &mut writer, ptr::null_mut());
         assert_eq!(begun, 0);
         assert_eq!(uapi16_writer_write_file(writer, object, ptr::null_mut()), 0);
         assert_eq!(uapi16_writer_write_signature(writer, pkcs7, ptr::null_mut()), 0);
+        // One that wrote a signature object finishes with it.
+        let mut error = ptr::null_mut();
+        assert_eq!(uapi16_writer_finish_unsigned(writer, &mut error), -libc::EINVAL);
+        assert_eq!(
+            uapi16_error_kind(error),
+            uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT as u64
+        );
+        uapi16_error_free(error);
         assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_finish_unsigned(writer, ptr::null_mut()), 0);
         uapi16_writer_free(writer);
         assert_eq!(((*taken).bytes.as_slice(), (*taken).calls), (signed.as_bytes(), 2));
         drop(Box::from_raw(taken));
 
         let mut behind = ptr::null_mut();
-        assert_eq!(uapi16_writer_begin_signatures(fd, &mut behind, ptr::null_mut()), 0);
+        assert_eq!(new_behind(fd, &mut behind, ptr::null_mut()), 0);
         assert_eq!(uapi16_writer_write_signature(behind, pkcs7, ptr::null_mut()), 0);
         assert_eq!(uapi16_writer_finish(behind, ptr::null_mut()), 0);
         uapi16_writer_free(behind);
@@ -4133,9 +4493,12 @@ fn writers_through_pointers() {
         );
         uapi16_error_free(error);
         let mut reports = [ptr::null_mut(); 2];
+        assert_eq!(
+            uapi16_manifest_writer_set_signed_part_fn(sorting, Some(take), taken.cast()),
+            0
+        );
         for report in &mut reports {
-            let ended =
-                uapi16_manifest_writer_finish_signed_part(sorting, Some(take), taken.cast(), report, ptr::null_mut());
+            let ended = uapi16_manifest_writer_finish_signed_part(sorting, report, ptr::null_mut());
             assert_eq!(ended, 0);
             let mut files = 0;
             assert_eq!(uapi16_manifest_report_files(*report, &mut files), 0);
@@ -4181,11 +4544,2666 @@ fn writers_through_pointers() {
     );
 }
 
+/// Reads the end `from` of a pipe to its end, a read at a time, as
+/// read_to_end() asks the size of a file first, which Miri can't.
+fn drained(mut from: File) -> Vec<u8> {
+    let (mut drained, mut buffer) = (Vec::new(), [0; 4096]);
+    loop {
+        let n = from.read(&mut buffer).unwrap();
+        if n == 0 {
+            return drained;
+        }
+        drained.extend_from_slice(&buffer[..n]);
+    }
+}
+
+/// What `write` writes to a pipe of its own, whose end it gets: all of it,
+/// read once `write` is done and the end is closed.
+fn written_by(write: impl FnOnce(c_int)) -> Vec<u8> {
+    let mut ends = [0; 2];
+    // SAFETY: `ends` has room for the two descriptors pipe2() makes.
+    assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // SAFETY: the descriptors are new, and nothing else owns them.
+    let (from, into) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+    write(into.as_raw_fd());
+    drop(into);
+    drained(from)
+}
+
+/// The writers of C that wrote their signed part for a signer finish only
+/// with a signature object: a writer of records with a callback, one behind
+/// a signed part and a sorting writer after its signed part, with a
+/// callback or without one. Their finish fails with UAPI16_ERROR_UNSIGNED
+/// and ENOKEY, writes no trailer, and is the end of the writer. The finish
+/// without one writes the trailer, and fails with -EINVAL and changes
+/// nothing after a signature object. This test needs no file system, so it
+/// runs under Miri as well.
+#[test]
+fn unsigned_finishes() {
+    let root = "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\",\"order\":\"codepoint\"}\n";
+    let signature = "\x1e{\"mechanism\":\"pkcs7\",\"mediaType\":\"application/vnd.uapi.16.signature\"}\n";
+    let trailer = "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+    let unsigned = uapi16_error_kind_t::UAPI16_ERROR_UNSIGNED as u64;
+    let mut ends = [0; 2];
+    // SAFETY: `ends` has room for the two descriptors pipe2() makes.
+    assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // SAFETY: the descriptors are new, and nothing else owns them.
+    let (from, into) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+    let fd = into.as_raw_fd();
+    // SAFETY: each object is made once, freed once, and not used after
+    // that, and the places are locals. The Taken of a callback is there
+    // until its writer is freed, and only the callback uses it meanwhile.
+    // The pipe is open until the writers are freed.
+    unsafe {
+        let (mut options, mut pkcs7) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(uapi16_manifest_options_new(&mut options), 0);
+        assert_eq!(uapi16_signature_object_new(c"pkcs7".as_ptr(), &mut pkcs7), 0);
+        let taken = Box::into_raw(Box::<Taken>::default());
+
+        // A writer of records takes one callback, never NULL, and only
+        // before it began: uapi16_writer_begin_signatures() refuses a
+        // writer with one, whose callback would get nothing.
+        let written = written_by(|fd| {
+            let set = |writer: *mut uapi16_writer, r#fn: uapi16_signed_part_fn_t| {
+                uapi16_writer_set_signed_part_fn(writer, r#fn, taken.cast())
+            };
+            let mut writer = ptr::null_mut();
+            assert_eq!(set(writer, Some(take)), -libc::EINVAL);
+            assert_eq!(uapi16_writer_open(fd, &mut writer, ptr::null_mut()), 0);
+            assert_eq!(set(writer, None), -libc::EINVAL);
+            assert_eq!(set(writer, Some(take)), 0);
+            assert_eq!(set(writer, Some(take)), -libc::EINVAL);
+            assert_eq!(uapi16_writer_begin_signatures(writer, ptr::null_mut()), -libc::EINVAL);
+            writer = uapi16_writer_free(writer);
+            assert_eq!(uapi16_writer_open(fd, &mut writer, ptr::null_mut()), 0);
+            assert_eq!(uapi16_writer_begin(writer, ptr::null(), ptr::null_mut()), 0);
+            assert_eq!(set(writer, Some(take)), -libc::EINVAL);
+            assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+            uapi16_writer_free(writer);
+        });
+        assert_eq!(written, [root, trailer].concat().as_bytes());
+
+        // A writer of records with a callback: the root, and then no
+        // trailer. The finish is the end of the writer, and a finish that
+        // comes again, either one, returns what it returned.
+        let mut writer = ptr::null_mut();
+        let begun = new_and_begin(fd, ptr::null(), Some(take), taken.cast(), &mut writer, ptr::null_mut());
+        assert_eq!(begun, 0);
+        let mut error = ptr::null_mut();
+        assert_eq!(uapi16_writer_finish(writer, &mut error), -libc::ENOKEY);
+        assert_eq!(uapi16_error_kind(error), unsigned);
+        assert!(got(uapi16_error_record_number, error).is_err());
+        error = uapi16_error_free(error);
+        assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), -libc::ENOKEY);
+        assert_eq!(uapi16_writer_finish_unsigned(writer, ptr::null_mut()), -libc::ENOKEY);
+        assert_eq!(
+            uapi16_writer_write_signature(writer, pkcs7, ptr::null_mut()),
+            -libc::ESTALE
+        );
+        writer = uapi16_writer_free(writer);
+        // Without a signature object, and as without a callback.
+        let begun = new_and_begin(fd, ptr::null(), Some(take), taken.cast(), &mut writer, ptr::null_mut());
+        assert_eq!(begun, 0);
+        assert_eq!(uapi16_writer_finish_unsigned(writer, ptr::null_mut()), 0);
+        writer = uapi16_writer_free(writer);
+        let begun = new_and_begin(fd, ptr::null(), None, ptr::null_mut(), &mut writer, ptr::null_mut());
+        assert_eq!(begun, 0);
+        assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+        writer = uapi16_writer_free(writer);
+        // Behind a signed part: the signature objects alone.
+        assert_eq!(new_behind(fd, &mut writer, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), -libc::ENOKEY);
+        writer = uapi16_writer_free(writer);
+        assert_eq!(new_behind(fd, &mut writer, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_write_signature(writer, pkcs7, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_finish_unsigned(writer, &mut error), -libc::EINVAL);
+        error = uapi16_error_free(error);
+        assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+        uapi16_writer_free(writer);
+        assert_eq!(
+            uapi16_writer_finish_unsigned(ptr::null_mut(), ptr::null_mut()),
+            -libc::EINVAL
+        );
+
+        // A sorting writer, after its signed part, with a callback and
+        // without one. Before it, the finish without a signature is the
+        // finish.
+        for with_callback in [true, false] {
+            let mut sorting = ptr::null_mut();
+            assert_eq!(
+                uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+                0
+            );
+            // A manifest writer takes one callback, never NULL, and only
+            // before its signed part.
+            let set =
+                |r#fn: uapi16_signed_part_fn_t| uapi16_manifest_writer_set_signed_part_fn(sorting, r#fn, taken.cast());
+            if with_callback {
+                assert_eq!(set(None), -libc::EINVAL);
+                assert_eq!(set(Some(take)), 0);
+                assert_eq!(set(Some(take)), -libc::EINVAL);
+            }
+            let (no_report, no_error) = (ptr::null_mut(), ptr::null_mut());
+            let ended = uapi16_manifest_writer_finish_signed_part(sorting, no_report, no_error);
+            assert_eq!(ended, 0);
+            assert_eq!(set(Some(take)), -libc::EINVAL);
+            let finished = uapi16_manifest_writer_finish(sorting, ptr::null_mut(), &mut error);
+            assert_eq!(finished, -libc::ENOKEY);
+            assert_eq!(uapi16_error_kind(error), unsigned);
+            error = uapi16_error_free(error);
+            let again = uapi16_manifest_writer_finish_unsigned(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(again, -libc::ENOKEY);
+            uapi16_manifest_writer_free(sorting);
+        }
+        assert_eq!(
+            uapi16_manifest_writer_set_signed_part_fn(ptr::null_mut(), Some(take), taken.cast()),
+            -libc::EINVAL
+        );
+        // Where uapi16_manifest_writer_finish_signed_part() never came, the
+        // finish without a signature hands the signed part to the callback.
+        let before = (*taken).bytes.len();
+        let written = written_by(|fd| {
+            let mut sorting = ptr::null_mut();
+            assert_eq!(
+                uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+                0
+            );
+            let set = uapi16_manifest_writer_set_signed_part_fn(sorting, Some(take), taken.cast());
+            assert_eq!(set, 0);
+            let finished = uapi16_manifest_writer_finish_unsigned(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(finished, 0);
+            uapi16_manifest_writer_free(sorting);
+        });
+        assert_eq!(written, [root, trailer].concat().as_bytes());
+        let bytes = &(*taken).bytes;
+        assert_eq!(&bytes[before..], root.as_bytes());
+        let mut sorting = ptr::null_mut();
+        assert_eq!(
+            uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+            0
+        );
+        let mut report = ptr::null_mut();
+        assert_eq!(
+            uapi16_manifest_writer_finish_unsigned(sorting, &mut report, ptr::null_mut()),
+            0
+        );
+        assert!(!report.is_null());
+        uapi16_manifest_report_free(report);
+        uapi16_manifest_writer_free(sorting);
+        assert_eq!(
+            uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+            0
+        );
+        let ended = uapi16_manifest_writer_finish_signed_part(sorting, ptr::null_mut(), ptr::null_mut());
+        assert_eq!(ended, 0);
+        assert_eq!(
+            uapi16_manifest_writer_finish_unsigned(sorting, ptr::null_mut(), ptr::null_mut()),
+            0
+        );
+        uapi16_manifest_writer_free(sorting);
+        assert_eq!(
+            uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+            0
+        );
+        let ended = uapi16_manifest_writer_finish_signed_part(sorting, ptr::null_mut(), ptr::null_mut());
+        assert_eq!(ended, 0);
+        assert_eq!(uapi16_manifest_writer_add_signature(sorting, pkcs7, ptr::null_mut()), 0);
+        let refused = uapi16_manifest_writer_finish_unsigned(sorting, ptr::null_mut(), &mut error);
+        assert_eq!(refused, -libc::EINVAL);
+        uapi16_error_free(error);
+        assert_eq!(
+            uapi16_manifest_writer_finish(sorting, ptr::null_mut(), ptr::null_mut()),
+            0
+        );
+        uapi16_manifest_writer_free(sorting);
+        assert_eq!(
+            uapi16_manifest_writer_finish_unsigned(ptr::null_mut(), ptr::null_mut(), ptr::null_mut()),
+            -libc::EINVAL
+        );
+
+        // A writer with a verifier writes a signature object that its
+        // ops->verify judges verified, and refuses one that it doesn't with
+        // -EKEYREJECTED: it writes it not, and doesn't count it. Once the
+        // root went out, a verifier with an ops->signed_part would get none
+        // of it, and is refused. The Judge is there until the writers that
+        // use it are freed, and only their callbacks use it meanwhile.
+        let judge = Box::into_raw(Box::<Judge>::default());
+        let (list, size) = ([c"pkcs7".as_ptr()], size_of::<uapi16_verifier_ops_t>());
+        let verify_only = uapi16_verifier_ops_t {
+            signed_part: None,
+            verify: Some(judge_verify),
+        };
+        let noted = |data: &str| {
+            let mut signature = SignatureObject::new("pkcs7");
+            signature.set_data(Some(data.as_bytes().to_vec()));
+            signature.add_extension(
+                ExtensionName::new("xNote").unwrap(),
+                ExtensionValue::parse("1").unwrap(),
+            );
+            uapi16_signature_object::of(signature)
+        };
+        let (bad, good, failing) = (noted("bad"), noted("good"), noted("EPERM"));
+        let mut expected = crate::testing::begun(Vec::new(), &RootObject::default()).unwrap();
+        expected.write_signature(&good.signature).unwrap();
+        let expected = expected.finish().unwrap();
+        let written = written_by(|fd| {
+            for before_root in [true, false] {
+                let mut writer = ptr::null_mut();
+                assert_eq!(uapi16_writer_open(fd, &mut writer, ptr::null_mut()), 0);
+                let verifier = |ops: &uapi16_verifier_ops_t| {
+                    uapi16_writer_set_verifier(writer, list.as_ptr(), 1, ops, size, judge.cast())
+                };
+                if before_root {
+                    assert_eq!(verifier(&JUDGE_OPS), 0);
+                }
+                assert_eq!(uapi16_writer_begin(writer, ptr::null(), ptr::null_mut()), 0);
+                if !before_root {
+                    assert_eq!(verifier(&JUDGE_OPS), -libc::EINVAL);
+                    assert_eq!(verifier(&verify_only), 0);
+                }
+                let refused = uapi16_writer_write_signature(writer, &bad, ptr::null_mut());
+                assert_eq!(refused, -libc::EKEYREJECTED);
+                assert_eq!(uapi16_writer_write_signature(writer, &good, ptr::null_mut()), 0);
+                assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+                uapi16_writer_free(writer);
+            }
+        });
+        assert_eq!(written, [&expected[..], &expected[..]].concat());
+        let ended = uapi16_error_kind_t::UAPI16_ERROR_ENDED as u64;
+        let written = written_by(|fd| {
+            let mut sorting = ptr::null_mut();
+            assert_eq!(
+                uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+                0
+            );
+            let set = uapi16_manifest_writer_set_verifier(sorting, list.as_ptr(), 1, &JUDGE_OPS, size, judge.cast());
+            assert_eq!(set, 0);
+            let signed = uapi16_manifest_writer_finish_signed_part(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(signed, 0);
+            let refused = uapi16_manifest_writer_add_signature(sorting, &bad, ptr::null_mut());
+            assert_eq!(refused, -libc::EKEYREJECTED);
+            assert_eq!(uapi16_manifest_writer_add_signature(sorting, &good, ptr::null_mut()), 0);
+            let finished = uapi16_manifest_writer_finish(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(finished, 0);
+            uapi16_manifest_writer_free(sorting);
+
+            // A verify that fails ends the manifest writer: every call
+            // after it says what the verify failed with, about the record
+            // of its signature object.
+            assert_eq!(
+                uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+                0
+            );
+            let signed = uapi16_manifest_writer_finish_signed_part(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(signed, 0);
+            let set = uapi16_manifest_writer_set_verifier(sorting, list.as_ptr(), 1, &verify_only, size, judge.cast());
+            assert_eq!(set, 0);
+            let failed = uapi16_manifest_writer_add_signature(sorting, &failing, ptr::null_mut());
+            assert_eq!(failed, -libc::EPERM);
+            let mut error = ptr::null_mut();
+            let after = uapi16_manifest_writer_add_signature(sorting, &good, &mut error);
+            assert_eq!(after, -libc::ESTALE);
+            assert_eq!(uapi16_error_kind(error), ended);
+            assert_eq!(got(uapi16_error_record_number, error), Ok(1));
+            uapi16_error_free(error);
+            assert_eq!(uapi16_manifest_writer_set_max_signatures(sorting, 1), -libc::ESTALE);
+            let again = uapi16_manifest_writer_finish_signed_part(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(again, -libc::ESTALE);
+            uapi16_manifest_writer_free(sorting);
+        });
+        let root_alone = crate::testing::begun(Vec::new(), &RootObject::default())
+            .unwrap()
+            .get_ref()
+            .clone();
+        assert_eq!(written, [&expected[..], &root_alone[..]].concat());
+        assert_eq!(
+            (*judge).judged,
+            [
+                "pkcs7:bad",
+                "pkcs7:good",
+                "pkcs7:bad",
+                "pkcs7:good",
+                "pkcs7:bad",
+                "pkcs7:good",
+                "pkcs7:EPERM"
+            ]
+        );
+        drop(Box::from_raw(judge));
+
+        uapi16_signature_object_free(pkcs7);
+        uapi16_manifest_options_free(options);
+        drop(Box::from_raw(taken));
+    }
+    drop(into);
+    // The writers of records: the root without a trailer, the root with
+    // one twice, nothing, and a signature object with the trailer. The
+    // sorting writers: twice the root without a trailer, then twice with
+    // one, and the root with a signature object and the trailer.
+    let records = [root, root, trailer, root, trailer, signature, trailer].concat();
+    let sorting = [root, root, root, trailer, root, trailer, root, signature, trailer].concat();
+    assert_eq!(drained(from), format!("{}{}", records, sorting).as_bytes());
+}
+
+/// The manifest of the root with `signatures` signature objects, of the
+/// mechanisms pkcs7, openpgp and x-other in turn.
+fn with_signatures(signatures: usize) -> String {
+    let mut manifest = "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n".to_string();
+    for i in 0..signatures {
+        let mechanism = ["pkcs7", "openpgp", "x-other"][i % 3];
+        manifest += &format!(
+            "\x1e{{\"mediaType\":\"application/vnd.uapi.16.signature\",\"mechanism\":\"{}\"}}\n",
+            mechanism
+        );
+    }
+    manifest + "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n"
+}
+
+/// What a reader of C makes of `manifest`, with the most signature objects
+/// `max` where that is not None: how many signature objects
+/// uapi16_reader_next_signature() handed out, and what the read after them
+/// returned, with the kind and the record of its error.
+fn read_signatures(manifest: &str, max: Option<u64>) -> (usize, c_int, u64, Option<u64>) {
+    use uapi16_read_t::*;
+    // SAFETY: the places are locals, each object is made once, freed once,
+    // and not used after that, and the bytes are there and as they are
+    // until the reader that borrows them is freed.
+    unsafe {
+        let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+        let mut reader = ptr::null_mut();
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
+        if let Some(max) = max {
+            assert_eq!(uapi16_reader_set_max_signatures(reader, max), 0);
+        }
+        let (mut object, mut signature, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        let mut read = uapi16_reader_next(reader, &mut object, &mut error);
+        assert_eq!(read, UAPI16_READ_ROOT as c_int);
+        read = uapi16_reader_next(reader, &mut object, &mut error);
+        let mut signatures = 0;
+        if read == UAPI16_READ_SIGNATURES_BEGIN as c_int {
+            loop {
+                read = uapi16_reader_next_signature(reader, &mut signature, &mut error);
+                if read != UAPI16_READ_SIGNATURE as c_int {
+                    break;
+                }
+                signatures += 1;
+            }
+        }
+        let kind = uapi16_error_kind(error);
+        let record = got(uapi16_error_record_number, error).ok();
+        if read < 0 {
+            // The reader is ended, and never says -EAGAIN.
+            assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::ESTALE);
+            let again = uapi16_reader_next_signature(reader, &mut signature, ptr::null_mut());
+            assert_eq!(again, -libc::ESTALE);
+        }
+        uapi16_error_free(error);
+        uapi16_signature_object_free(signature);
+        uapi16_file_object_free(object);
+        uapi16_reader_free(reader);
+        (signatures, read, kind, record)
+    }
+}
+
+/// The most signature objects as C has them: a reader takes 16 unless it
+/// is told otherwise before its first read, of any mechanism, and fails
+/// the read of one more with UAPI16_ERROR_TOO_MANY_SIGNATURES about its
+/// record, which ends the reader. The writers write as many, refuse one
+/// more and go on, and take how many before the first one. This test
+/// needs no file system, so it runs under Miri as well.
+#[test]
+fn signature_objects_past_the_most() {
+    let too_many = uapi16_error_kind_t::UAPI16_ERROR_TOO_MANY_SIGNATURES as u64;
+    let end = uapi16_read_t::UAPI16_READ_END as c_int;
+    assert_eq!(read_signatures(&with_signatures(16), None), (16, end, 0, None));
+    let past = (16, -libc::E2BIG, too_many, Some(17));
+    assert_eq!(read_signatures(&with_signatures(17), None), past);
+    assert_eq!(read_signatures(&with_signatures(1), Some(1)), (1, end, 0, None));
+    assert_eq!(read_signatures(&with_signatures(2), Some(1)).1, -libc::E2BIG);
+    assert_eq!(read_signatures(&with_signatures(40), Some(u64::MAX)).0, 40);
+    assert_eq!(read_signatures(&with_signatures(0), Some(0)), (0, end, 0, None));
+    let (_, read, kind, record) = read_signatures(&with_signatures(1), Some(0));
+    assert_eq!((read, kind, record), (-libc::E2BIG, too_many, Some(1)));
+
+    let manifest = with_signatures(2);
+    let mut ends = [0; 2];
+    // SAFETY: `ends` has room for the two descriptors pipe2() makes.
+    assert_eq!(unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // SAFETY: the descriptors are new, and nothing else owns them.
+    let (from, into) = unsafe { (File::from_raw_fd(ends[0]), File::from_raw_fd(ends[1])) };
+    let fd = into.as_raw_fd();
+    // SAFETY: each object is made once, freed once, and not used after
+    // that, and the places are locals. The bytes of a reader are there
+    // until it is freed, and the pipe until the writers are.
+    unsafe {
+        // A reader is configured before its first read, whatever that
+        // returned: -EAGAIN of a fed reader as well. Feeding it reads
+        // nothing, and neither does a call that is not valid.
+        let (mut reader, mut object) = (ptr::null_mut(), ptr::null_mut());
+        let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+        let opened = uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut());
+        assert_eq!(opened, 0);
+        assert_eq!(uapi16_reader_set_max_signatures(reader, 1), 0);
+        assert_eq!(uapi16_reader_set_max_signatures(reader, 1), 0);
+        // So is the callback of its signed part, which it takes once, and
+        // never NULL.
+        let taken = Box::into_raw(Box::<Taken>::default());
+        let set = |reader: *mut uapi16_reader, r#fn: uapi16_signed_part_fn_t| {
+            uapi16_reader_set_signed_part_fn(reader, r#fn, taken.cast())
+        };
+        assert_eq!(set(ptr::null_mut(), Some(take)), -libc::EINVAL);
+        assert_eq!(set(reader, None), -libc::EINVAL);
+        assert_eq!(set(reader, Some(take)), 0);
+        assert_eq!(set(reader, Some(take)), -libc::EINVAL);
+        assert!(uapi16_reader_next(reader, &mut object, ptr::null_mut()) > 0);
+        assert_eq!(uapi16_reader_set_max_signatures(reader, 2), -libc::EINVAL);
+        uapi16_reader_free(reader);
+        assert_eq!(uapi16_reader_new(&mut reader), 0);
+        let mut fed = 0;
+        assert_eq!(uapi16_reader_feed(reader, data, 1, &mut fed, ptr::null_mut()), 0);
+        assert_eq!(
+            uapi16_reader_next(reader, ptr::null_mut(), ptr::null_mut()),
+            -libc::EINVAL
+        );
+        assert_eq!(uapi16_reader_set_max_signatures(reader, 1), 0);
+        assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::EAGAIN);
+        assert_eq!(uapi16_reader_set_max_signatures(reader, 2), -libc::EINVAL);
+        assert_eq!(set(reader, Some(take)), -libc::EINVAL);
+        uapi16_reader_free(reader);
+        assert!(object.is_null());
+        assert!(!(*taken).bytes.is_empty());
+        drop(Box::from_raw(taken));
+
+        // A writer of records refuses the one past the most, about the
+        // record it would have been, and goes on: a file object can
+        // follow it.
+        let (mut pkcs7, mut openpgp, mut a) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        assert_eq!(uapi16_signature_object_new(c"pkcs7".as_ptr(), &mut pkcs7), 0);
+        assert_eq!(uapi16_signature_object_new(c"openpgp".as_ptr(), &mut openpgp), 0);
+        assert_eq!(uapi16_file_object_new(c"a".as_ptr(), &mut a, ptr::null_mut()), 0);
+        let mut writer = ptr::null_mut();
+        let begun = new_and_begin(fd, ptr::null(), None, ptr::null_mut(), &mut writer, ptr::null_mut());
+        assert_eq!(begun, 0);
+        assert_eq!(uapi16_writer_set_max_signatures(writer, 0), 0);
+        let mut error = ptr::null_mut();
+        assert_eq!(uapi16_writer_write_signature(writer, pkcs7, &mut error), -libc::E2BIG);
+        assert_eq!(uapi16_error_kind(error), too_many);
+        assert_eq!(got(uapi16_error_record_number, error), Ok(1));
+        error = uapi16_error_free(error);
+        assert_eq!(uapi16_writer_write_file(writer, a, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_set_max_signatures(writer, 1), 0);
+        assert_eq!(uapi16_writer_write_signature(writer, pkcs7, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_write_signature(writer, openpgp, &mut error), -libc::E2BIG);
+        assert_eq!(got(uapi16_error_record_number, error), Ok(3));
+        uapi16_error_free(error);
+        assert_eq!(uapi16_writer_set_max_signatures(writer, 2), -libc::EINVAL);
+        assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+        assert_eq!(uapi16_writer_set_max_signatures(writer, 2), -libc::ESTALE);
+        uapi16_writer_free(writer);
+
+        // A manifest writer takes how many before its signed part and
+        // after it, and none once it added one or finished. The same
+        // signature object again is not added, and doesn't count.
+        let mut options = ptr::null_mut();
+        assert_eq!(uapi16_manifest_options_new(&mut options), 0);
+        for before in [true, false] {
+            let mut sorting = ptr::null_mut();
+            assert_eq!(
+                uapi16_manifest_writer_open(options, fd, &mut sorting, ptr::null_mut()),
+                0
+            );
+            if before {
+                assert_eq!(uapi16_manifest_writer_set_max_signatures(sorting, 1), 0);
+            }
+            let (no_report, no_error) = (ptr::null_mut(), ptr::null_mut());
+            let ended = uapi16_manifest_writer_finish_signed_part(sorting, no_report, no_error);
+            assert_eq!(ended, 0);
+            if !before {
+                assert_eq!(uapi16_manifest_writer_set_max_signatures(sorting, 1), 0);
+            }
+            for _ in 0..2 {
+                assert_eq!(uapi16_manifest_writer_add_signature(sorting, pkcs7, ptr::null_mut()), 0);
+            }
+            let mut error = ptr::null_mut();
+            assert_eq!(
+                uapi16_manifest_writer_add_signature(sorting, openpgp, &mut error),
+                -libc::E2BIG
+            );
+            assert_eq!(got(uapi16_error_record_number, error), Ok(2));
+            uapi16_error_free(error);
+            assert_eq!(uapi16_manifest_writer_set_max_signatures(sorting, 2), -libc::EINVAL);
+            let finished = uapi16_manifest_writer_finish(sorting, ptr::null_mut(), ptr::null_mut());
+            assert_eq!(finished, 0);
+            assert_eq!(uapi16_manifest_writer_set_max_signatures(sorting, 2), -libc::ESTALE);
+            uapi16_manifest_writer_free(sorting);
+        }
+        uapi16_manifest_options_free(options);
+        uapi16_file_object_free(a);
+        uapi16_signature_object_free(openpgp);
+        uapi16_signature_object_free(pkcs7);
+    }
+    drop((from, into));
+}
+
+/// A manifest of a file object with the signature objects `signatures`
+/// behind it, each a mechanism and its data, where data of the form
+/// "KEY:DATA" gives the signature object the key KEY as well. Each has an
+/// extension field, which a verifier can read.
+fn signed_by(signatures: &[(&str, &str)]) -> Vec<u8> {
+    let mut writer = crate::testing::begun(Vec::new(), &crate::testing::unordered_root()).unwrap();
+    writer.set_max_signatures(u64::MAX).unwrap();
+    writer.write_file(&FileObject::new(crate::testing::name("a"))).unwrap();
+    for &(mechanism, data) in signatures {
+        let mut signature = SignatureObject::new(mechanism);
+        let (key, data) = data
+            .split_once(':')
+            .map_or((None, data), |(key, data)| (Some(key), data));
+        signature.set_key(key.map(|key| key.as_bytes().to_vec()));
+        signature.set_data(Some(data.as_bytes().to_vec()));
+        signature.add_extension(
+            ExtensionName::new("xNote").unwrap(),
+            ExtensionValue::parse("1").unwrap(),
+        );
+        writer.write_signature(&signature).unwrap();
+    }
+    writer.finish().unwrap()
+}
+
+/// The signed part of `manifest`, as the tee of a reader gets it.
+fn signed_part_of(manifest: &[u8]) -> Vec<u8> {
+    let mut reader = Reader::open_with_tee(manifest, Vec::new());
+    reader.by_ref().for_each(drop);
+    reader.into_parts().1
+}
+
+/// Where the two callbacks of a reader with a verifier note the pieces of
+/// the signed part they take, in order: that of uapi16_reader_open() as
+/// "own", and the one of the verifier as "verifier". The own one fails its
+/// piece `fail_at`, which counts from 1, with -EPERM.
+#[derive(Debug, Default)]
+struct PieceLog {
+    pieces: Vec<(&'static str, Vec<u8>)>,
+    own: usize,
+    fail_at: usize,
+}
+
+/// The callback of uapi16_reader_open() of the test of the pair, which
+/// notes each piece in the [`PieceLog`] that `userdata` points to.
+unsafe extern "C-unwind" fn log_own(data: *const c_void, size: usize, userdata: *mut c_void) -> c_int {
+    // SAFETY: `userdata` is the PieceLog of the test, which nothing else
+    // uses during the call, and `data` holds the `size` bytes of the piece.
+    let (log, piece) = unsafe {
+        (
+            &mut *userdata.cast::<PieceLog>(),
+            slice::from_raw_parts(data.cast::<u8>(), size),
+        )
+    };
+    log.own += 1;
+    if log.own == log.fail_at {
+        return -libc::EPERM;
+    }
+    log.pieces.push(("own", piece.to_vec()));
+    0
+}
+
+/// What a verifier of the tests keeps, which its callbacks get as
+/// `userdata`: the signed part it took and in how many pieces, and each
+/// signature object it judged, as its mechanism and its data. Its
+/// signed_part fails its piece `fail_at`, which counts from 1, with
+/// `returns`, and notes each piece in `log` as well, where the test has
+/// one. Its verify judges as [`judge_verify`] says.
+#[derive(Debug, Default)]
+struct Judge {
+    signed: Vec<u8>,
+    pieces: usize,
+    fail_at: usize,
+    returns: c_int,
+    judged: Vec<String>,
+    log: Option<*mut PieceLog>,
+    /// Whether the verifier needs four keys that all have to sign, and
+    /// which of them signed so far, as bits.
+    four: bool,
+    signed_by: u8,
+    /// Whether the verifier reads another manifest and hashes the data
+    /// of each signature object it judges.
+    nested: bool,
+}
+
+/// The signed_part of a [`Judge`], which holds each piece to what a piece
+/// is: not empty, and no larger than a record.
+unsafe extern "C-unwind" fn judge_signed_part(data: *const c_void, size: usize, userdata: *mut c_void) -> c_int {
+    assert!(size > 0 && size <= UAPI16_RECORD_SIZE_MAX, "{}", size);
+    // SAFETY: `userdata` is the Judge of the test, which nothing else uses
+    // during the call, and `data` holds the `size` bytes of the piece.
+    let (judge, piece) = unsafe {
+        (
+            &mut *userdata.cast::<Judge>(),
+            slice::from_raw_parts(data.cast::<u8>(), size),
+        )
+    };
+    judge.pieces += 1;
+    if judge.pieces == judge.fail_at {
+        return judge.returns;
+    }
+    judge.signed.extend_from_slice(piece);
+    if let Some(log) = judge.log {
+        // SAFETY: the PieceLog of the test is there, and only the callbacks
+        // of the reader use it while the reader reads.
+        unsafe { (*log).pieces.push(("verifier", piece.to_vec())) };
+    }
+    0
+}
+
+/// The verify of a [`Judge`]. It reads the signature object with the
+/// getters, its key and its extension field as well, which fills the
+/// caches of the object the reader hands to it, notes it, and judges it by
+/// its data: "good" is UAPI16_VERDICT_VERIFIED and "declined"
+/// UAPI16_VERDICT_DECLINED, "one" and "true" store 1, "nothing" stores
+/// nothing, "positive" is UAPI16_VERDICT_VERIFIED with a return of 7,
+/// "two" stores 2, which is no verdict, "EPERM", "EAGAIN", "EINTR" and
+/// "low" return -EPERM, -EAGAIN, -EINTR and -4096, and anything else is
+/// UAPI16_VERDICT_BAD. A verifier of four keys takes the data "good" as a
+/// signature that holds, by the key "k1" to "k4" that made it, and says
+/// UAPI16_VERDICT_DECLINED for it until the four signed, and
+/// UAPI16_VERDICT_VERIFIED for the one that completes them, as the docs of
+/// uapi16_reader_set_verifier() have it.
+unsafe extern "C-unwind" fn judge_verify(
+    signature: *const uapi16_signature_object,
+    userdata: *mut c_void,
+    ret_verdict: *mut VerdictNumber,
+) -> c_int {
+    use uapi16_verdict_t::*;
+    // SAFETY: `userdata` is the Judge of the test, which nothing else uses
+    // during the call, and `ret_verdict` is where the call takes the
+    // verdict from, which only the callback uses meanwhile.
+    let (judge, verdict) = unsafe { (&mut *userdata.cast::<Judge>(), &mut *ret_verdict) };
+    assert_eq!(*verdict, UAPI16_VERDICT_BAD as VerdictNumber);
+    // SAFETY: the signature object is there during the call, and the
+    // callback only reads it, with its getters.
+    let (mechanism, key, data) = unsafe {
+        let mut mechanism = ptr::null();
+        assert_eq!(uapi16_signature_object_mechanism(signature, &mut mechanism), 0);
+        let mechanism = CStr::from_ptr(mechanism).to_str().unwrap().to_string();
+        let key = got_bytes(uapi16_signature_object_key, signature).unwrap_or_default();
+        let data = got_bytes(uapi16_signature_object_data, signature).unwrap_or_default();
+        assert_eq!(got(uapi16_signature_object_extensions, signature), Ok(1));
+        let mut value = ptr::null();
+        assert_eq!(
+            uapi16_signature_object_extension_value(signature, c"xNote".as_ptr(), &mut value),
+            0
+        );
+        assert_eq!(CStr::from_ptr(value), c"1");
+        (mechanism, key, String::from_utf8(data).unwrap())
+    };
+    judge.judged.push(format!("{}:{}", mechanism, data));
+    if judge.nested {
+        // The callback may use the library on other objects: another
+        // reader, and a computation of a hash.
+        let other = signed_by(&[]);
+        // SAFETY: the reader is the callback's own, freed before it
+        // returns, and the bytes are there until then.
+        unsafe {
+            let mut reader = ptr::null_mut();
+            let (bytes, size) = (other.as_ptr().cast(), other.len());
+            assert_eq!(uapi16_reader_open_memory(bytes, size, &mut reader, ptr::null_mut()), 0);
+            let mut object = ptr::null_mut();
+            while uapi16_reader_next(reader, &mut object, ptr::null_mut()) != uapi16_read_t::UAPI16_READ_END as c_int {}
+            uapi16_file_object_free(object);
+            uapi16_reader_free(reader);
+        }
+        let mut sha256 = uapi16_sha256_context::new();
+        sha256.update(data.as_bytes()).unwrap();
+        sha256.finish().unwrap();
+    }
+    if judge.four {
+        if data == "good" {
+            let index = match &key[..] {
+                b"k1" => 0,
+                b"k2" => 1,
+                b"k3" => 2,
+                b"k4" => 3,
+                // A signature by another key decides nothing here.
+                _ => {
+                    *verdict = UAPI16_VERDICT_DECLINED as VerdictNumber;
+                    return 0;
+                }
+            };
+            judge.signed_by |= 1 << index;
+            // Good, but only the signature that completes the four decides.
+            *verdict = if judge.signed_by == 0xf {
+                UAPI16_VERDICT_VERIFIED as VerdictNumber
+            } else {
+                UAPI16_VERDICT_DECLINED as VerdictNumber
+            };
+        }
+        return 0;
+    }
+    match data.as_str() {
+        "good" => *verdict = UAPI16_VERDICT_VERIFIED as VerdictNumber,
+        "declined" => *verdict = UAPI16_VERDICT_DECLINED as VerdictNumber,
+        "one" => *verdict = 1,
+        "true" => *verdict = VerdictNumber::from(true),
+        "nothing" => {}
+        "positive" => {
+            *verdict = UAPI16_VERDICT_VERIFIED as VerdictNumber;
+            return 7;
+        }
+        "two" => *verdict = 2,
+        "EPERM" => return -libc::EPERM,
+        "EAGAIN" => return -libc::EAGAIN,
+        "EINTR" => return -libc::EINTR,
+        "low" => return -4096,
+        _ => *verdict = UAPI16_VERDICT_BAD as VerdictNumber,
+    }
+    0
+}
+
+/// The callbacks of a [`Judge`] as one static table, which every reader of
+/// the tests shares, each with a Judge of its own.
+static JUDGE_OPS: uapi16_verifier_ops_t = uapi16_verifier_ops_t {
+    signed_part: Some(judge_signed_part),
+    verify: Some(judge_verify),
+};
+
+/// How a test reads the signature objects of a manifest in C: with
+/// uapi16_reader_next(), which passes over them, or with
+/// uapi16_reader_next_signature(), which hands them out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Through {
+    Next,
+    NextSignature,
+}
+
+/// Why a reader came to no end: the errno of a configuration that it
+/// refused, or the kind, the errno, the record and the message of the
+/// error of the read that ended it.
+#[derive(Debug, PartialEq, Eq)]
+enum Ending {
+    Refused(c_int),
+    Failed(u64, c_int, Option<u64>, String),
+}
+
+impl Ending {
+    /// The ending of a reader that the error `error` of C ended.
+    ///
+    /// # Safety
+    ///
+    /// `error` is an error of the C API, which nothing changes during the
+    /// call.
+    unsafe fn of(error: *const uapi16_error) -> Ending {
+        // SAFETY: `error` is as the caller says, and its message lives as
+        // long as it does.
+        unsafe {
+            let message = CStr::from_ptr(uapi16_error_message(error))
+                .to_str()
+                .unwrap()
+                .to_string();
+            let record = got(uapi16_error_record_number, error).ok();
+            Ending::Failed(uapi16_error_kind(error), uapi16_error_errno(error), record, message)
+        }
+    }
+}
+
+/// The mechanisms `mechanisms` as C passes them: copies of the strings,
+/// which live as long as the first, and the list of pointers to them.
+fn mechanism_list(mechanisms: &[&str]) -> (Vec<CString>, Vec<*const c_char>) {
+    let names: Vec<_> = mechanisms
+        .iter()
+        .map(|mechanism| CString::new(*mechanism).unwrap())
+        .collect();
+    let list = names.iter().map(|name| name.as_ptr()).collect();
+    (names, list)
+}
+
+/// Reads the reader `reader`, whose first read this is, to the end of its
+/// manifest, through `through`, and says how many signature objects it
+/// handed out, or the error that ended it. Either way every read after
+/// that says the same, and a reader that failed is never -EAGAIN.
+///
+/// # Safety
+///
+/// `reader` is a reader of the C API that nothing else uses during the
+/// call, and whose input has the whole manifest.
+unsafe fn read_through(reader: *mut uapi16_reader, through: Through) -> Result<usize, Ending> {
+    use uapi16_read_t::*;
+    // SAFETY: `reader` is as the caller says, and the places are locals,
+    // whose objects are freed once, here.
+    unsafe {
+        let (mut object, mut signature, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        let mut handed_out = 0;
+        let mut read = uapi16_reader_next(reader, &mut object, &mut error);
+        while read == UAPI16_READ_ROOT as c_int || read == UAPI16_READ_FILE as c_int {
+            read = uapi16_reader_next(reader, &mut object, &mut error);
+        }
+        if read == UAPI16_READ_SIGNATURES_BEGIN as c_int {
+            read = match through {
+                Through::Next => uapi16_reader_next(reader, &mut object, &mut error),
+                Through::NextSignature => loop {
+                    let read = uapi16_reader_next_signature(reader, &mut signature, &mut error);
+                    if read != UAPI16_READ_SIGNATURE as c_int {
+                        break read;
+                    }
+                    handed_out += 1;
+                },
+            };
+        }
+        let ended = if read == UAPI16_READ_END as c_int {
+            assert!(error.is_null());
+            assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), read);
+            assert_eq!(
+                uapi16_reader_next_signature(reader, &mut signature, ptr::null_mut()),
+                read
+            );
+            Ok(handed_out)
+        } else {
+            assert!(read < 0 && read != -libc::EAGAIN, "{}", read);
+            assert_eq!(read, -uapi16_error_errno(error));
+            assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::ESTALE);
+            let again = uapi16_reader_next_signature(reader, &mut signature, ptr::null_mut());
+            assert_eq!(again, -libc::ESTALE);
+            Err(Ending::of(error))
+        };
+        uapi16_error_free(error);
+        uapi16_signature_object_free(signature);
+        uapi16_file_object_free(object);
+        ended
+    }
+}
+
+/// What a reader of C with the [`Judge`] `judge` as the verifier of
+/// `mechanisms`, and the verify flags `flags`, comes to for `manifest`,
+/// read through `through`, and the Judge after it.
+fn judged_in_c(
+    manifest: &[u8],
+    mechanisms: &[&str],
+    flags: uapi16_verify_flags_t,
+    through: Through,
+    judge: Judge,
+) -> (Result<usize, Ending>, Judge) {
+    let (_names, list) = mechanism_list(mechanisms);
+    let judge = Box::into_raw(Box::new(judge));
+    // SAFETY: the reader is made once and freed once, the bytes are there
+    // until then, and so is the Judge, which only the callbacks use
+    // meanwhile. The list and its strings are there during the call that
+    // copies them.
+    let read = unsafe {
+        let mut reader = ptr::null_mut();
+        let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+        let opened = uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut());
+        assert_eq!(opened, 0);
+        let size = size_of::<uapi16_verifier_ops_t>();
+        let mut set = uapi16_reader_set_verifier(reader, list.as_ptr(), list.len(), &JUDGE_OPS, size, judge.cast());
+        if set == 0 {
+            set = uapi16_reader_set_verify_flags(reader, flags);
+        }
+        let read = match set {
+            0 => read_through(reader, through),
+            _ => Err(Ending::Refused(-set)),
+        };
+        uapi16_reader_free(reader);
+        read
+    };
+    // SAFETY: the reader that used the Judge is gone.
+    (read, *unsafe { Box::from_raw(judge) })
+}
+
+/// The verifier of Rust that judges as [`judge_verify`] does with "good",
+/// "declined" and anything else, for the tests that hold the verifiers of
+/// C and of Rust to the same ends.
+#[derive(Debug, Default)]
+struct RustJudge {
+    mechanisms: Vec<String>,
+    signed: Vec<u8>,
+    judged: Vec<String>,
+}
+
+impl Write for RustJudge {
+    fn write(&mut self, piece: &[u8]) -> io::Result<usize> {
+        self.signed.extend_from_slice(piece);
+        Ok(piece.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl SignatureVerifier for RustJudge {
+    fn mechanisms(&self) -> Vec<String> {
+        self.mechanisms.clone()
+    }
+
+    fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict> {
+        let data = String::from_utf8(signature.data().unwrap_or_default().to_vec()).unwrap();
+        self.judged.push(format!("{}:{}", signature.mechanism(), data));
+        Ok(match data.as_str() {
+            "good" => Verdict::Verified(SignatureVerified::assertion()),
+            "declined" => Verdict::Declined,
+            _ => Verdict::Bad,
+        })
+    }
+}
+
+/// What a reader of Rust with a [`RustJudge`] of `mechanisms` and the
+/// flags of C `flags` comes to for `manifest`, as [`judged_in_c`] has it,
+/// and the RustJudge after it. A verifier it refuses is the errno C has
+/// for that.
+fn judged_in_rust(
+    manifest: &[u8],
+    mechanisms: &[&str],
+    flags: uapi16_verify_flags_t,
+) -> (Result<usize, Ending>, RustJudge) {
+    let judge = RustJudge {
+        mechanisms: mechanisms.iter().map(|mechanism| mechanism.to_string()).collect(),
+        ..RustJudge::default()
+    };
+    let mut reader = Reader::open_with_verifier(manifest, judge);
+    reader.set_verify_flags(VerifyFlags::from_bits(flags).unwrap()).unwrap();
+    let mut signatures = 0;
+    let read = loop {
+        match reader.next() {
+            Some(Ok(ReadObject::Signature(_))) => signatures += 1,
+            Some(Ok(_)) => {}
+            Some(Err(e)) => break Err(e),
+            None => break Ok(signatures),
+        }
+    };
+    assert!(reader.next().is_none());
+    assert_eq!(reader.is_complete(), read.is_ok());
+    let read = read.map_err(|e| {
+        let e = uapi16_error::from(e);
+        match e.kind {
+            uapi16_error_kind_t::UAPI16_ERROR_INVALID_ARGUMENT => Ending::Refused(e.errno),
+            kind => Ending::Failed(
+                kind as u64,
+                e.errno,
+                e.record_number,
+                e.message.to_str().unwrap().to_string(),
+            ),
+        }
+    });
+    (read, reader.into_parts().1)
+}
+
+/// The verifier in C and in Rust come to the same end for the same
+/// manifests and configurations, with the same verdicts on the same
+/// signature objects, also where they refuse the configuration: one
+/// signature object that verified is enough, unless every mechanism needs
+/// one, and without one the read of the trailer fails, unsigned before
+/// not verified, and says what came. A verifier judges each signature
+/// object of its mechanisms in the order of the manifest, until the end
+/// is decided, also where C passes over them, and gets all of the signed
+/// part.
+#[test]
+fn verifiers_of_c_and_rust_agree() {
+    let manifests: [&[(&str, &str)]; 12] = [
+        &[],
+        &[("pkcs7", "good")],
+        &[
+            ("pkcs7", "bad"),
+            ("x-other", "good"),
+            ("pkcs7", "declined"),
+            ("pkcs7", "good"),
+            ("pkcs7", "good"),
+        ],
+        &[("pkcs7", "bad"), ("pkcs7", "bad")],
+        &[("pkcs7", "declined"), ("pkcs7", "declined")],
+        &[("pkcs7", "bad"), ("pkcs7", "declined"), ("openpgp", "bad")],
+        &[("x-other", "good"), ("x-other", "bad")],
+        &[
+            ("openpgp", "good"),
+            ("pkcs7", "bad"),
+            ("pkcs7", "good"),
+            ("openpgp", "good"),
+        ],
+        &[("pkcs7", "good"), ("pkcs7", "good"), ("openpgp", "declined")],
+        &[("", "good")],
+        &[("PKCS7", "good"), ("pkcs7", "declined")],
+        &[
+            ("openpgp", "bad"),
+            ("x-other", "bad"),
+            ("pkcs7", "good"),
+            ("openpgp", "good"),
+        ],
+    ];
+    let every = uapi16_verify_flag_t::UAPI16_VERIFY_EVERY_MECHANISM as u64;
+    let configurations: [(&[&str], u64); 10] = [
+        (&["pkcs7"], 0),
+        (&["pkcs7"], every),
+        (&["pkcs7", "openpgp"], 0),
+        (&["pkcs7", "openpgp"], every),
+        (&["openpgp", "pkcs7", "openpgp"], every),
+        (&["x-none"], 0),
+        (&[""], 0),
+        (&[], 0),
+        (&["pkcs7\u{fffe}"], 0),
+        (&["pkcs7\u{10ffff}", "pkcs7"], 0),
+    ];
+    for signatures in manifests {
+        let manifest = signed_by(signatures);
+        for (mechanisms, flags) in configurations {
+            let (rust, judge) = judged_in_rust(&manifest, mechanisms, flags);
+            for through in [Through::Next, Through::NextSignature] {
+                let (c, judged) = judged_in_c(&manifest, mechanisms, flags, through, Judge::default());
+                let at = (signatures, mechanisms, flags, through);
+                match (&c, &rust) {
+                    (Ok(handed_out), Ok(signatures)) => {
+                        let handed = if through == Through::Next { 0 } else { *signatures };
+                        assert_eq!(*handed_out, handed, "{:?}", at);
+                    }
+                    _ => assert_eq!(c, rust, "{:?}", at),
+                }
+                assert_eq!(judged.judged, judge.judged, "{:?}", at);
+                assert_eq!(judged.signed, judge.signed, "{:?}", at);
+            }
+        }
+    }
+}
+
+/// What a reader of C with a [`Judge`] of `mechanisms` and the flags
+/// `flags` comes to for `manifest` as [`judged_in_c`] has it, where the
+/// manifest comes through a channel that does not block, see [`channel`],
+/// one byte each time the reader found nothing, so that it finds nothing
+/// at every place, or is fed to a reader of uapi16_reader_new() in pieces
+/// of `piece` bytes where that is not None.
+fn judged_in_pieces(
+    manifest: &[u8],
+    mechanisms: &[&str],
+    flags: uapi16_verify_flags_t,
+    through: Through,
+    piece: Option<usize>,
+) -> (Result<usize, Ending>, Judge) {
+    let (_names, list) = mechanism_list(mechanisms);
+    let (from, into) = channel();
+    let judge = Box::into_raw(Box::<Judge>::default());
+    // SAFETY: the reader is made once and freed once, and the channel and
+    // the Judge are there until then, which only the callbacks use
+    // meanwhile.
+    let read = unsafe {
+        let mut reader = ptr::null_mut();
+        match piece {
+            Some(_) => assert_eq!(uapi16_reader_new(&mut reader), 0),
+            None => {
+                let opened = uapi16_reader_open(from.as_raw_fd(), &mut reader, ptr::null_mut());
+                assert_eq!(opened, 0);
+            }
+        }
+        let size = size_of::<uapi16_verifier_ops_t>();
+        assert_eq!(
+            uapi16_reader_set_verifier(reader, list.as_ptr(), list.len(), &JUDGE_OPS, size, judge.cast()),
+            0
+        );
+        assert_eq!(uapi16_reader_set_verify_flags(reader, flags), 0);
+        let read = match piece {
+            Some(piece) => fed_through(reader, manifest, piece, through),
+            None => {
+                let (mut at, mut into) = (0, Some(into));
+                read_in_pieces(reader, through, &mut |_| {
+                    let file = into.as_mut().expect("the reader found nothing after the end");
+                    file.write_all(&manifest[at..at + 1]).unwrap();
+                    at += 1;
+                    if at == manifest.len() {
+                        end_channel(into.take().unwrap());
+                    }
+                })
+            }
+        };
+        uapi16_reader_free(reader);
+        read
+    };
+    drop(from);
+    // SAFETY: the reader that used the Judge is gone.
+    (read, *unsafe { Box::from_raw(judge) })
+}
+
+/// A verifier in C judges the same signature objects in the same order,
+/// and a reader with it comes to the same end, whether the manifest comes
+/// whole, through a channel that does not block and has nothing at every
+/// place, or fed in pieces of any size.
+#[test]
+fn verifiers_in_pieces() {
+    let every = uapi16_verify_flag_t::UAPI16_VERIFY_EVERY_MECHANISM as u64;
+    let manifests = [
+        signed_by(&[
+            ("pkcs7", "bad"),
+            ("x-other", "good"),
+            ("pkcs7", "declined"),
+            ("pkcs7", "good"),
+            ("pkcs7", "good"),
+        ]),
+        signed_by(&[("pkcs7", "bad"), ("openpgp", "good"), ("pkcs7", "EPERM")]),
+        signed_by(&[("openpgp", "bad")]),
+    ];
+    for manifest in &manifests {
+        for (mechanisms, flags) in [(&["pkcs7"][..], 0), (&["pkcs7", "openpgp"][..], every)] {
+            for through in [Through::Next, Through::NextSignature] {
+                let (whole, judge) = judged_in_c(manifest, mechanisms, flags, through, Judge::default());
+                for piece in [None, Some(1), Some(2), Some(3), Some(7), Some(64), Some(manifest.len())] {
+                    let (read, judged) = judged_in_pieces(manifest, mechanisms, flags, through, piece);
+                    let at = (mechanisms, flags, through, piece);
+                    assert_eq!(read, whole, "{:?}", at);
+                    assert_eq!(judged.judged, judge.judged, "{:?}", at);
+                    assert_eq!(judged.signed, judge.signed, "{:?}", at);
+                }
+            }
+        }
+    }
+}
+
+/// Reads the reader `reader` as [`read_through`] does, for a reader whose
+/// input comes in pieces: wherever it says -EAGAIN, `more` gives it the
+/// next one.
+///
+/// # Safety
+///
+/// As for [`read_through`], but for a reader whose input has the next
+/// piece once `more` returned.
+unsafe fn read_in_pieces(
+    reader: *mut uapi16_reader,
+    through: Through,
+    more: &mut dyn FnMut(*mut uapi16_reader),
+) -> Result<usize, Ending> {
+    use uapi16_read_t::*;
+    // SAFETY: `reader` is as the caller says, and the places are locals,
+    // whose objects are freed once, here.
+    unsafe {
+        let (mut object, mut signature, mut error) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        let (mut handed_out, mut begun) = (0, false);
+        let read = loop {
+            let read = match (begun, through) {
+                (true, Through::NextSignature) => uapi16_reader_next_signature(reader, &mut signature, &mut error),
+                _ => uapi16_reader_next(reader, &mut object, &mut error),
+            };
+            match read {
+                r if r == -libc::EAGAIN => {
+                    assert!(error.is_null());
+                    more(reader);
+                }
+                r if r == UAPI16_READ_SIGNATURES_BEGIN as c_int => begun = true,
+                r if r == UAPI16_READ_SIGNATURE as c_int => handed_out += 1,
+                r if r == UAPI16_READ_ROOT as c_int || r == UAPI16_READ_FILE as c_int => {}
+                r => break r,
+            }
+        };
+        let ended = if read == UAPI16_READ_END as c_int {
+            assert!(error.is_null());
+            Ok(handed_out)
+        } else {
+            assert!(read < 0, "{}", read);
+            assert_eq!(read, -uapi16_error_errno(error));
+            assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::ESTALE);
+            let again = uapi16_reader_next_signature(reader, &mut signature, ptr::null_mut());
+            assert_eq!(again, -libc::ESTALE);
+            Err(Ending::of(error))
+        };
+        uapi16_error_free(error);
+        uapi16_signature_object_free(signature);
+        uapi16_file_object_free(object);
+        ended
+    }
+}
+
+/// Feeds the reader of uapi16_reader_new() `reader` the bytes `bytes`
+/// wherever it needs them, in pieces of `piece` bytes at most, and reads
+/// the manifest as [`read_through`] does. A reader that failed takes
+/// nothing more.
+///
+/// # Safety
+///
+/// As for [`read_through`], but for a reader that its caller feeds.
+unsafe fn fed_through(
+    reader: *mut uapi16_reader,
+    bytes: &[u8],
+    piece: usize,
+    through: Through,
+) -> Result<usize, Ending> {
+    let mut at = 0;
+    let mut feed = |reader| {
+        let size = piece.min(bytes.len() - at);
+        let mut fed = 0;
+        // SAFETY: `reader` is as the caller of fed_through() says, and the
+        // bytes are there during the call, which copies what it takes.
+        unsafe {
+            let fed_now = uapi16_reader_feed(reader, bytes[at..].as_ptr().cast(), size, &mut fed, ptr::null_mut());
+            assert_eq!(fed_now, 0);
+            at += fed;
+            if at == bytes.len() {
+                assert_eq!(uapi16_reader_feed_end(reader), 0);
+            }
+        }
+    };
+    // SAFETY: as the caller says.
+    let read = unsafe { read_in_pieces(reader, through, &mut feed) };
+    if read.is_err() {
+        let mut fed = 0;
+        // SAFETY: as above.
+        let r = unsafe { uapi16_reader_feed(reader, bytes.as_ptr().cast(), 1, &mut fed, ptr::null_mut()) };
+        assert_eq!(
+            r,
+            if at == bytes.len() {
+                -libc::EINVAL
+            } else {
+                -libc::ESTALE
+            }
+        );
+    }
+    read
+}
+
+/// The callback form in C: the verifier gets the signed part and judges
+/// each signature object of its mechanisms as the call that consumes it
+/// runs, the first one as well, which waited for that since the read
+/// that said that signature objects follow. What a callback stores counts
+/// only where it is UAPI16_VERDICT_VERIFIED, and a number that is no
+/// verdict fails as a callback that fails does: the read fails with
+/// UAPI16_ERROR_CALLBACK, about the record of the signature object, which
+/// the call stores nowhere, and the reader is ended. The two callbacks of
+/// a reader get the same pieces, its own first, and one that fails ends
+/// the reader before the other has the piece. One static table serves
+/// readers that read side by side, each with its own state, and a
+/// verifier may use the library on other objects. A verifier of four keys
+/// that all have to sign ends a manifest only once all four did. This
+/// test needs no file system, so it runs under Miri as well, which finds
+/// a read of the signature object a verifier is given after it moved on.
+#[test]
+fn verifier_callbacks() {
+    use uapi16_read_t::*;
+    let callback = uapi16_error_kind_t::UAPI16_ERROR_CALLBACK as u64;
+    let not_verified = uapi16_error_kind_t::UAPI16_ERROR_NOT_VERIFIED as u64;
+    let pkcs7 = &["pkcs7"][..];
+
+    // What a callback stores, and what it returns where it judged.
+    let manifest = signed_by(&[
+        ("pkcs7", "nothing"),
+        ("pkcs7", "one"),
+        ("pkcs7", "true"),
+        ("pkcs7", "positive"),
+    ]);
+    let (read, judge) = judged_in_c(&manifest, pkcs7, 0, Through::NextSignature, Judge::default());
+    assert_eq!(read, Ok(4));
+    assert_eq!(judge.judged.len(), 4);
+    let manifest = signed_by(&[("pkcs7", "nothing"), ("pkcs7", "one"), ("pkcs7", "true")]);
+    let (read, _) = judged_in_c(&manifest, pkcs7, 0, Through::Next, Judge::default());
+    let said = "no signature object of pkcs7 verified: 3 came, 1 bad, 2 declined";
+    match read {
+        Err(Ending::Failed(kind, errno, Some(5), message)) => {
+            assert_eq!((kind, errno), (not_verified, libc::EKEYREJECTED));
+            assert!(message.contains(said), "{}", message);
+        }
+        other => panic!("{:?}", other),
+    }
+
+    // A verdict this library doesn't have, and a callback that fails,
+    // fail the read that consumes the signature object, about its record,
+    // and end the reader. The first signature object, record 2, waited
+    // since the read that returned UAPI16_READ_SIGNATURES_BEGIN.
+    for (data, errno) in [
+        ("two", libc::EOPNOTSUPP),
+        ("EPERM", libc::EPERM),
+        ("EAGAIN", libc::EIO),
+        ("EINTR", libc::EIO),
+        ("low", libc::EIO),
+    ] {
+        for first in [true, false] {
+            let signatures = if first {
+                vec![("pkcs7", data), ("pkcs7", "good")]
+            } else {
+                vec![("pkcs7", "bad"), ("pkcs7", data), ("pkcs7", "good")]
+            };
+            let manifest = signed_by(&signatures);
+            let record = if first { 2 } else { 3 };
+            for through in [Through::Next, Through::NextSignature] {
+                let (read, judge) = judged_in_c(&manifest, pkcs7, 0, through, Judge::default());
+                match read {
+                    Err(Ending::Failed(kind, got, at, message)) => {
+                        assert_eq!((kind, got, at), (callback, errno, Some(record)), "{}", data);
+                        assert!(message.contains("judging a signature object failed"), "{}", message);
+                    }
+                    other => panic!("{} {:?}", data, other),
+                }
+                assert_eq!(judge.judged.last().unwrap(), &format!("pkcs7:{}", data));
+            }
+        }
+    }
+
+    // The first signature object is judged by the call that consumes it,
+    // and a read that fails stores no signature object: the caller's is
+    // as it was.
+    let manifest = signed_by(&[("pkcs7", "EPERM")]);
+    let judge = Box::into_raw(Box::<Judge>::default());
+    let (_names, list) = mechanism_list(pkcs7);
+    // SAFETY: each object is made once, freed once, and not used after
+    // that. The bytes are there until the reader is freed, and so is the
+    // Judge, which only the callbacks use meanwhile.
+    unsafe {
+        let mut reader = ptr::null_mut();
+        let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
+        let size = size_of::<uapi16_verifier_ops_t>();
+        assert_eq!(
+            uapi16_reader_set_verifier(reader, list.as_ptr(), 1, &JUDGE_OPS, size, judge.cast()),
+            0
+        );
+        let mut object = ptr::null_mut();
+        for read in [UAPI16_READ_ROOT, UAPI16_READ_FILE, UAPI16_READ_SIGNATURES_BEGIN] {
+            assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), read as c_int);
+        }
+        assert!((*judge).judged.is_empty());
+        let mut mine = ptr::null_mut();
+        assert_eq!(uapi16_signature_object_new(c"mine".as_ptr(), &mut mine), 0);
+        let kept = mine;
+        assert_eq!(
+            uapi16_reader_next_signature(reader, &mut mine, ptr::null_mut()),
+            -libc::EPERM
+        );
+        assert_eq!(mine, kept);
+        let mut mechanism = ptr::null();
+        assert_eq!(uapi16_signature_object_mechanism(mine, &mut mechanism), 0);
+        assert_eq!(CStr::from_ptr(mechanism), c"mine");
+        assert_eq!((*judge).judged, ["pkcs7:EPERM"]);
+        assert_eq!(
+            uapi16_reader_next_signature(reader, &mut mine, ptr::null_mut()),
+            -libc::ESTALE
+        );
+        uapi16_signature_object_free(mine);
+        uapi16_file_object_free(object);
+        uapi16_reader_free(reader);
+        drop(Box::from_raw(judge));
+    }
+
+    // A fed reader whose verifier failed takes nothing more either, and
+    // one that is fed in pieces is judged the same.
+    for (signatures, piece) in [
+        (&[("pkcs7", "EPERM"), ("pkcs7", "good")][..], 7),
+        (&[("pkcs7", "good")][..], 1),
+    ] {
+        let manifest = signed_by(signatures);
+        let judge = Box::into_raw(Box::<Judge>::default());
+        // SAFETY: as above.
+        let read = unsafe {
+            let mut reader = ptr::null_mut();
+            assert_eq!(uapi16_reader_new(&mut reader), 0);
+            let size = size_of::<uapi16_verifier_ops_t>();
+            assert_eq!(
+                uapi16_reader_set_verifier(reader, list.as_ptr(), 1, &JUDGE_OPS, size, judge.cast()),
+                0
+            );
+            let read = fed_through(reader, &manifest, piece, Through::NextSignature);
+            uapi16_reader_free(reader);
+            read
+        };
+        // SAFETY: the reader that used the Judge is gone.
+        let judge = unsafe { Box::from_raw(judge) };
+        assert_eq!(judge.signed, signed_part_of(&manifest));
+        match signatures[0].1 {
+            "good" => assert_eq!(read, Ok(1)),
+            _ => assert!(matches!(read, Err(Ending::Failed(kind, libc::EPERM, Some(2), _)) if kind == callback)),
+        }
+    }
+
+    // The two callbacks of a reader get the same pieces, its own first.
+    // One that fails ends the reader with its errno, before the other
+    // got the piece where the own one failed.
+    let manifest = signed_by(&[("pkcs7", "good")]);
+    let signed_part = signed_part_of(&manifest);
+    for (own_fails, verifier_fails) in [(0, 0), (2, 0), (0, 2)] {
+        let log = Box::into_raw(Box::new(PieceLog {
+            fail_at: own_fails,
+            ..PieceLog::default()
+        }));
+        let judge = Box::into_raw(Box::new(Judge {
+            log: Some(log),
+            fail_at: verifier_fails,
+            returns: -libc::EPERM,
+            ..Judge::default()
+        }));
+        // SAFETY: as above, with the PieceLog, which only the callbacks
+        // use while the reader reads.
+        let read = unsafe {
+            let mut reader = ptr::null_mut();
+            let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+            assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
+            assert_eq!(uapi16_reader_set_signed_part_fn(reader, Some(log_own), log.cast()), 0);
+            let size = size_of::<uapi16_verifier_ops_t>();
+            assert_eq!(
+                uapi16_reader_set_verifier(reader, list.as_ptr(), 1, &JUDGE_OPS, size, judge.cast()),
+                0
+            );
+            let read = read_through(reader, Through::Next);
+            uapi16_reader_free(reader);
+            read
+        };
+        // SAFETY: the reader that used them is gone.
+        let (log, judge) = unsafe { (Box::from_raw(log), Box::from_raw(judge)) };
+        let own: Vec<_> = log
+            .pieces
+            .iter()
+            .filter(|(who, _)| *who == "own")
+            .map(|(_, piece)| piece.clone())
+            .collect();
+        let theirs: Vec<_> = log
+            .pieces
+            .iter()
+            .filter(|(who, _)| *who == "verifier")
+            .map(|(_, piece)| piece.clone())
+            .collect();
+        match (own_fails, verifier_fails) {
+            (0, 0) => {
+                assert_eq!(read, Ok(0));
+                assert_eq!(own, theirs);
+                assert_eq!(own.concat(), signed_part);
+                // Each piece goes to the own callback first.
+                for pair in log.pieces.chunks(2) {
+                    assert_eq!((pair[0].0, pair[1].0), ("own", "verifier"));
+                    assert_eq!(pair[0].1, pair[1].1);
+                }
+            }
+            (2, 0) => {
+                assert!(matches!(read, Err(Ending::Failed(kind, libc::EPERM, _, _)) if kind == callback));
+                // The verifier never had the piece the own callback failed.
+                assert_eq!((own.len(), theirs.len()), (1, 1));
+            }
+            _ => {
+                assert!(matches!(read, Err(Ending::Failed(kind, libc::EPERM, _, _)) if kind == callback));
+                // The own callback had that piece, as it comes first.
+                assert_eq!((own.len(), theirs.len()), (2, 1));
+            }
+        }
+        assert_eq!(judge.signed, theirs.concat());
+    }
+
+    // One static table, two readers read side by side, each with its
+    // own Judge, and each verdict of its own manifest.
+    let good = signed_by(&[("pkcs7", "bad"), ("pkcs7", "good")]);
+    let bad = signed_by(&[("pkcs7", "declined"), ("pkcs7", "bad")]);
+    let (a, b) = (
+        Box::into_raw(Box::<Judge>::default()),
+        Box::into_raw(Box::<Judge>::default()),
+    );
+    // SAFETY: as above.
+    unsafe {
+        let (mut first, mut second) = (ptr::null_mut(), ptr::null_mut());
+        assert_eq!(
+            uapi16_reader_open_memory(good.as_ptr().cast(), good.len(), &mut first, ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            uapi16_reader_open_memory(bad.as_ptr().cast(), bad.len(), &mut second, ptr::null_mut()),
+            0
+        );
+        let size = size_of::<uapi16_verifier_ops_t>();
+        assert_eq!(
+            uapi16_reader_set_verifier(first, list.as_ptr(), 1, &JUDGE_OPS, size, a.cast()),
+            0
+        );
+        assert_eq!(
+            uapi16_reader_set_verifier(second, list.as_ptr(), 1, &JUDGE_OPS, size, b.cast()),
+            0
+        );
+        let (mut object, mut signature) = (ptr::null_mut(), ptr::null_mut());
+        for _ in 0..3 {
+            assert!(uapi16_reader_next(first, &mut object, ptr::null_mut()) > 0);
+            assert!(uapi16_reader_next(second, &mut object, ptr::null_mut()) > 0);
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                uapi16_reader_next_signature(first, &mut signature, ptr::null_mut()),
+                UAPI16_READ_SIGNATURE as c_int
+            );
+            assert_eq!(
+                uapi16_reader_next_signature(second, &mut signature, ptr::null_mut()),
+                UAPI16_READ_SIGNATURE as c_int
+            );
+        }
+        assert_eq!(
+            uapi16_reader_next_signature(first, &mut signature, ptr::null_mut()),
+            UAPI16_READ_END as c_int
+        );
+        assert_eq!(
+            uapi16_reader_next_signature(second, &mut signature, ptr::null_mut()),
+            -libc::EKEYREJECTED
+        );
+        assert_eq!((*a).judged, ["pkcs7:bad", "pkcs7:good"]);
+        assert_eq!((*b).judged, ["pkcs7:declined", "pkcs7:bad"]);
+        uapi16_signature_object_free(signature);
+        uapi16_file_object_free(object);
+        uapi16_reader_free(first);
+        uapi16_reader_free(second);
+        drop((Box::from_raw(a), Box::from_raw(b)));
+    }
+
+    // A verifier may use the library on other objects while it judges.
+    let manifest = signed_by(&[("pkcs7", "bad"), ("pkcs7", "good")]);
+    let nested = Judge {
+        nested: true,
+        ..Judge::default()
+    };
+    let (read, judge) = judged_in_c(&manifest, pkcs7, 0, Through::NextSignature, nested);
+    assert_eq!((read, judge.judged.len()), (Ok(2), 2));
+
+    // Four keys that all have to sign, in any order, with signatures by
+    // other keys and bad ones between them, and a key that signed twice.
+    // With three of them, the good signatures count among the declined.
+    let four = || Judge {
+        four: true,
+        ..Judge::default()
+    };
+    let all = signed_by(&[
+        ("pkcs7", "k3:good"),
+        ("pkcs7", "k1:bad"),
+        ("pkcs7", "k9:good"),
+        ("pkcs7", "k1:good"),
+        ("pkcs7", "k3:good"),
+        ("pkcs7", "k4:good"),
+        ("pkcs7", "k2:good"),
+        ("pkcs7", "k2:good"),
+    ]);
+    let (read, judge) = judged_in_c(&all, pkcs7, 0, Through::Next, four());
+    assert_eq!((read, judge.judged.len(), judge.signed_by), (Ok(0), 7, 0xf));
+    let three = signed_by(&[
+        ("pkcs7", "k1:good"),
+        ("pkcs7", "k2:bad"),
+        ("pkcs7", "k2:good"),
+        ("pkcs7", "k4:good"),
+    ]);
+    let (read, judge) = judged_in_c(&three, pkcs7, 0, Through::NextSignature, four());
+    let said = "no signature object of pkcs7 verified: 4 came, 1 bad, 3 declined";
+    assert!(
+        matches!(&read, Err(Ending::Failed(kind, _, _, message)) if *kind == not_verified && message.contains(said)),
+        "{:?}",
+        read
+    );
+    assert_eq!(judge.signed_by, 0xb);
+}
+
+/// The verifier of a caller in C, as uapi16_reader_set_verifier() takes
+/// it: its ops are read by their size, as copy_struct_from_user() reads a
+/// struct, so a size below that of the first struct fails, and a larger
+/// struct of a later header fails with -E2BIG where it sets a field this
+/// library doesn't know, after what fails with -EINVAL and before the
+/// process, and sets nothing. Its mechanisms are copied, so the caller can
+/// free them once the call returned: no mechanism, NULL, and one that is
+/// not UTF-8 or that no signature object can have fail, and one that comes
+/// twice counts once. A reader takes one verifier, which gets the signed
+/// part and judges, before its first read, -EAGAIN included, and the same
+/// goes for its flags, of which a later library may have more. This test
+/// needs no file system, so it runs under Miri as well, which finds a read
+/// past what the caller passed.
+#[test]
+fn verifier_ops() {
+    /// The ops of a later header, with a field this library doesn't know.
+    #[repr(C)]
+    struct Later {
+        ops: uapi16_verifier_ops_t,
+        later: [u8; 16],
+    }
+    let every = uapi16_verify_flag_t::UAPI16_VERIFY_EVERY_MECHANISM as u64;
+    let manifest = signed_by(&[("pkcs7", "good")]);
+    let (data, size) = (manifest.as_ptr().cast::<c_void>(), manifest.len());
+    let (_names, pkcs7) = mechanism_list(&["pkcs7"]);
+    let ops = size_of::<uapi16_verifier_ops_t>();
+    let judge = Box::into_raw(Box::<Judge>::default());
+    let userdata = judge.cast::<c_void>();
+    // SAFETY: each reader is made once, freed once, and not used after
+    // that, and the bytes are there until then, and so is the Judge, which
+    // only the callbacks use meanwhile. The ops and the lists are there
+    // during the calls that copy them, and as long as they say.
+    unsafe {
+        let open = || {
+            let mut reader = ptr::null_mut();
+            let opened = uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut());
+            assert_eq!(opened, 0);
+            reader
+        };
+        let set = |reader, list: &[*const c_char], ops: *const uapi16_verifier_ops_t, size| {
+            uapi16_reader_set_verifier(reader, list.as_ptr(), list.len(), ops, size, userdata)
+        };
+
+        // The size: below that of the first struct, or more than memory
+        // has, and NULL fail.
+        assert_eq!(set(ptr::null_mut(), &pkcs7, &JUDGE_OPS, ops), -libc::EINVAL);
+        let reader = open();
+        for size in [0, 1, OpsPlace::SIZE_VER0 - 1, isize::MAX as usize + 1, usize::MAX] {
+            assert_eq!(set(reader, &pkcs7, &JUDGE_OPS, size), -libc::EINVAL);
+        }
+        assert_eq!(set(reader, &pkcs7, ptr::null(), ops), -libc::EINVAL);
+        // A larger struct with a byte past the fields of this library that
+        // is not 0, in each place, is one of a later header that sets a
+        // field this library doesn't know. A NULL list fails first.
+        let mut later = Later {
+            ops: JUDGE_OPS,
+            later: [0; 16],
+        };
+        for at in 0..later.later.len() {
+            later.later[at] = 0x80;
+            let place = (&raw const later).cast::<uapi16_verifier_ops_t>();
+            assert_eq!(set(reader, &pkcs7, place, size_of::<Later>()), -libc::E2BIG);
+            let null_list = uapi16_reader_set_verifier(reader, ptr::null(), 1, place, size_of::<Later>(), userdata);
+            assert_eq!(null_list, -libc::EINVAL);
+            later.later[at] = 0;
+        }
+        // Those set nothing, so a call with the zeros of a later struct
+        // works, and the reader takes one verifier.
+        let place = (&raw const later).cast::<uapi16_verifier_ops_t>();
+        assert_eq!(set(reader, &pkcs7, place, size_of::<Later>()), 0);
+        assert_eq!(set(reader, &pkcs7, place, size_of::<Later>()), -libc::EINVAL);
+        assert_eq!(set(reader, &pkcs7, &JUDGE_OPS, ops), -libc::EINVAL);
+        assert_eq!(read_through(reader, Through::NextSignature), Ok(1));
+        uapi16_reader_free(reader);
+
+        // The list, and the callbacks the reader needs.
+        let reader = open();
+        let not_utf8 = CString::new(b"pkcs\xff".to_vec()).unwrap();
+        let noncharacter = CString::new("pkcs7\u{fffe}").unwrap();
+        for list in [
+            &[][..],
+            &[ptr::null()],
+            &[not_utf8.as_ptr()],
+            &[pkcs7[0], noncharacter.as_ptr()],
+        ] {
+            assert_eq!(set(reader, list, &JUDGE_OPS, ops), -libc::EINVAL);
+        }
+        assert_eq!(set(reader, &pkcs7[..1], &JUDGE_OPS, ops).min(0), 0);
+        uapi16_reader_free(reader);
+        let reader = open();
+        let too_many = uapi16_reader_set_verifier(reader, pkcs7.as_ptr(), usize::MAX, &JUDGE_OPS, ops, userdata);
+        assert_eq!(too_many, -libc::EINVAL);
+        let without_part = uapi16_verifier_ops_t {
+            signed_part: None,
+            ..JUDGE_OPS
+        };
+        assert_eq!(set(reader, &pkcs7, &without_part, ops), -libc::EINVAL);
+        let without_verify = uapi16_verifier_ops_t {
+            verify: None,
+            ..JUDGE_OPS
+        };
+        assert_eq!(set(reader, &pkcs7, &without_verify, ops), -libc::EINVAL);
+        // A mechanism that comes twice counts once, also where every
+        // mechanism needs a signature object of its own. The list and its
+        // strings can go once the call returned.
+        let (names, twice) = mechanism_list(&["pkcs7", "pkcs7"]);
+        assert_eq!(set(reader, &twice, &JUDGE_OPS, ops), 0);
+        drop((names, twice));
+        assert_eq!(uapi16_reader_set_verify_flags(reader, every), 0);
+        assert_eq!(read_through(reader, Through::Next), Ok(0));
+        uapi16_reader_free(reader);
+
+        // The flags, which a later library may have more of.
+        assert_eq!(uapi16_reader_set_verify_flags(ptr::null_mut(), 0), -libc::EINVAL);
+        let reader = open();
+        assert_eq!(uapi16_reader_set_verify_flags(reader, 1 << 1), -libc::EOPNOTSUPP);
+        assert_eq!(
+            uapi16_reader_set_verify_flags(reader, every | (1 << 63)),
+            -libc::EOPNOTSUPP
+        );
+        assert_eq!(uapi16_reader_set_verify_flags(reader, every), 0);
+        assert_eq!(uapi16_reader_set_verify_flags(reader, every), 0);
+        assert_eq!(uapi16_reader_set_verify_flags(reader, 0), 0);
+        // The first read closes the configuration, whatever it returns.
+        let mut object = ptr::null_mut();
+        assert!(uapi16_reader_next(reader, &mut object, ptr::null_mut()) > 0);
+        assert_eq!(set(reader, &pkcs7, &JUDGE_OPS, ops), -libc::EINVAL);
+        assert_eq!(uapi16_reader_set_verify_flags(reader, 0), -libc::EINVAL);
+        uapi16_reader_free(reader);
+        let mut reader = ptr::null_mut();
+        assert_eq!(uapi16_reader_new(&mut reader), 0);
+        assert_eq!(uapi16_reader_next(reader, &mut object, ptr::null_mut()), -libc::EAGAIN);
+        assert_eq!(set(reader, &pkcs7, &JUDGE_OPS, ops), -libc::EINVAL);
+        assert_eq!(uapi16_reader_set_verify_flags(reader, 0), -libc::EINVAL);
+        uapi16_reader_free(reader);
+        assert!(object.is_null());
+
+        // In another process, what the call is given is checked first:
+        // -EINVAL, then -E2BIG and -EOPNOTSUPP, then -ECHILD.
+        if let Some(elsewhere) = Process::elsewhere() {
+            let reader = open();
+            (*reader).process = elsewhere;
+            later.later[0] = 1;
+            let place = (&raw const later).cast::<uapi16_verifier_ops_t>();
+            assert_eq!(set(reader, &[], place, size_of::<Later>()), -libc::EINVAL);
+            assert_eq!(set(reader, &pkcs7, place, size_of::<Later>()), -libc::E2BIG);
+            assert_eq!(set(reader, &pkcs7, &JUDGE_OPS, ops), -libc::ECHILD);
+            assert_eq!(uapi16_reader_set_verify_flags(reader, 1 << 1), -libc::EOPNOTSUPP);
+            assert_eq!(uapi16_reader_set_verify_flags(reader, 0), -libc::ECHILD);
+            uapi16_reader_free(reader);
+        }
+        drop(Box::from_raw(judge));
+    }
+}
+
+/// The calls of a reader of C in each of its states, with what each
+/// returns and the state it leaves, which the call after it shows: a
+/// reader takes its configuration until its first read, also one that
+/// found nothing to read yet, reads the signature objects once the file
+/// objects are done, and says how it ended to every call after the end.
+/// In another process every call fails with -ECHILD first, and changes
+/// nothing.
+#[test]
+fn reader_orders() {
+    use uapi16_read_t::*;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum State {
+        Made,
+        Started,
+        Files,
+        Waiting,
+        Signatures,
+        End,
+        Failed,
+    }
+    #[derive(Clone, Copy, Debug)]
+    enum Call {
+        SetVerifier,
+        SetVerifyFlags,
+        SetMaxSignatures,
+        Next,
+        NextSignature,
+        Root,
+    }
+    use Call::*;
+    let (root, file, begin) = (
+        UAPI16_READ_ROOT as c_int,
+        UAPI16_READ_FILE as c_int,
+        UAPI16_READ_SIGNATURES_BEGIN as c_int,
+    );
+    let (signature, end) = (UAPI16_READ_SIGNATURE as c_int, UAPI16_READ_END as c_int);
+    let (invalid, again, ended, no_root) = (-libc::EINVAL, -libc::EAGAIN, -libc::ESTALE, -libc::ENODATA);
+    let verified = signed_by(&[("pkcs7", "bad"), ("pkcs7", "good")]);
+    let refused = signed_by(&[("pkcs7", "bad")]);
+    let (_names, pkcs7) = mechanism_list(&["pkcs7"]);
+    let ops = size_of::<uapi16_verifier_ops_t>();
+    // Each call in each state: what it returns, and a call after it, with
+    // what that returns in the state the first one left.
+    type Row = [(Call, c_int, Call, c_int); 6];
+    let configured = |result, then, after| -> [(Call, c_int, Call, c_int); 3] {
+        [
+            (SetVerifier, result, then, after),
+            (SetVerifyFlags, result, then, after),
+            (SetMaxSignatures, result, then, after),
+        ]
+    };
+    let row = |configuring: [(Call, c_int, Call, c_int); 3], reading: [(Call, c_int, Call, c_int); 3]| -> Row {
+        [
+            configuring[0],
+            configuring[1],
+            configuring[2],
+            reading[0],
+            reading[1],
+            reading[2],
+        ]
+    };
+    let mut made = configured(0, Next, root);
+    made[0] = (SetVerifier, 0, SetVerifier, invalid);
+    let table: [(State, Row, (Call, c_int)); 7] = [
+        (
+            State::Made,
+            row(
+                made,
+                [
+                    (Next, root, Next, file),
+                    (NextSignature, invalid, Next, root),
+                    (Root, no_root, Next, root),
+                ],
+            ),
+            (Next, root),
+        ),
+        (
+            State::Started,
+            row(
+                configured(invalid, Next, again),
+                [
+                    (Next, again, Root, no_root),
+                    (NextSignature, invalid, Next, again),
+                    (Root, no_root, Next, again),
+                ],
+            ),
+            (Next, again),
+        ),
+        (
+            State::Files,
+            row(
+                configured(invalid, Next, file),
+                [
+                    (Next, file, Next, begin),
+                    (NextSignature, invalid, Next, file),
+                    (Root, 0, Next, file),
+                ],
+            ),
+            (Next, file),
+        ),
+        (
+            State::Waiting,
+            row(
+                configured(invalid, NextSignature, signature),
+                [
+                    (Next, end, Next, end),
+                    (NextSignature, signature, NextSignature, signature),
+                    (Root, 0, NextSignature, signature),
+                ],
+            ),
+            (NextSignature, signature),
+        ),
+        (
+            State::Signatures,
+            row(
+                configured(invalid, NextSignature, signature),
+                [
+                    (Next, end, NextSignature, end),
+                    (NextSignature, signature, NextSignature, end),
+                    (Root, 0, NextSignature, signature),
+                ],
+            ),
+            (NextSignature, signature),
+        ),
+        (
+            State::End,
+            row(
+                configured(invalid, Next, end),
+                [
+                    (Next, end, NextSignature, end),
+                    (NextSignature, end, Next, end),
+                    (Root, 0, Next, end),
+                ],
+            ),
+            (Next, end),
+        ),
+        (
+            State::Failed,
+            row(
+                configured(invalid, Next, ended),
+                [
+                    (Next, ended, NextSignature, ended),
+                    (NextSignature, ended, Next, ended),
+                    (Root, 0, Next, ended),
+                ],
+            ),
+            (Next, ended),
+        ),
+    ];
+    let judge = Box::into_raw(Box::<Judge>::default());
+    // SAFETY: each reader is made once, freed once, and not used after
+    // that, and the bytes are there until then, and so is the Judge, which
+    // only the callbacks use meanwhile. The places are locals, and the
+    // objects stored there are freed once.
+    unsafe {
+        let call = |reader: *mut uapi16_reader, call: Call| match call {
+            SetVerifier => uapi16_reader_set_verifier(reader, pkcs7.as_ptr(), 1, &JUDGE_OPS, ops, judge.cast()),
+            SetVerifyFlags => uapi16_reader_set_verify_flags(reader, 0),
+            SetMaxSignatures => uapi16_reader_set_max_signatures(reader, 16),
+            Next => {
+                let mut object = ptr::null_mut();
+                let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+                uapi16_file_object_free(object);
+                read
+            }
+            NextSignature => {
+                let mut signature = ptr::null_mut();
+                let read = uapi16_reader_next_signature(reader, &mut signature, ptr::null_mut());
+                uapi16_signature_object_free(signature);
+                read
+            }
+            Root => {
+                let mut root = ptr::null();
+                uapi16_reader_root(reader, &mut root)
+            }
+        };
+        // A reader in the state `state`: one with a verifier but in Made,
+        // and in Started a fed one that has nothing yet.
+        let reader_in = |state: State| {
+            let mut reader = ptr::null_mut();
+            let manifest = if state == State::Failed { &refused } else { &verified };
+            if state == State::Started {
+                assert_eq!(uapi16_reader_new(&mut reader), 0);
+            } else {
+                let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+                let opened = uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut());
+                assert_eq!(opened, 0);
+            }
+            if state != State::Made {
+                assert_eq!(call(reader, SetVerifier), 0);
+            }
+            let steps: &[(Call, c_int)] = match state {
+                State::Made => &[],
+                State::Started => &[(Next, again)],
+                State::Files => &[(Next, root)],
+                State::Waiting => &[(Next, root), (Next, file), (Next, begin)],
+                State::Signatures => &[(Next, root), (Next, file), (Next, begin), (NextSignature, signature)],
+                State::End => &[(Next, root), (Next, file), (Next, begin), (Next, end)],
+                State::Failed => &[(Next, root), (Next, file), (Next, begin), (Next, -libc::EKEYREJECTED)],
+            };
+            for &(step, read) in steps {
+                assert_eq!(call(reader, step), read, "{:?}", state);
+            }
+            reader
+        };
+        for (state, calls, stays) in table {
+            for (first, read, then, after) in calls {
+                let reader = reader_in(state);
+                assert_eq!(call(reader, first), read, "{:?} {:?}", state, first);
+                assert_eq!(call(reader, then), after, "{:?} {:?} {:?}", state, first, then);
+                uapi16_reader_free(reader);
+            }
+            // In another process each call fails for that first, and
+            // changes nothing.
+            if let Some(elsewhere) = Process::elsewhere() {
+                let reader = reader_in(state);
+                (*reader).process = elsewhere;
+                for each in [SetVerifier, SetVerifyFlags, SetMaxSignatures, Next, NextSignature, Root] {
+                    assert_eq!(call(reader, each), -libc::ECHILD, "{:?} {:?}", state, each);
+                }
+                (*reader).process = Process::current();
+                assert_eq!(call(reader, stays.0), stays.1, "{:?}", state);
+                uapi16_reader_free(reader);
+            }
+        }
+        drop(Box::from_raw(judge));
+    }
+}
+
+/// The verify of a [`Judge`] for the seeded cases of the gate, see
+/// crate::seeded: it notes each signature object it judges as its
+/// mechanism and its data, which it reads with the getters, and judges it
+/// by its data as a [`Script`](crate::testing::Script) does: "good" is
+/// UAPI16_VERDICT_VERIFIED and "declined" UAPI16_VERDICT_DECLINED, "fail"
+/// returns -EPERM and "block" -EAGAIN, which fails the read with EIO, and
+/// anything else is UAPI16_VERDICT_BAD.
+unsafe extern "C-unwind" fn seeded_verify(
+    signature: *const uapi16_signature_object,
+    userdata: *mut c_void,
+    ret_verdict: *mut VerdictNumber,
+) -> c_int {
+    use uapi16_verdict_t::*;
+    // SAFETY: `userdata` is the Judge of the test, which nothing else uses
+    // during the call, and `ret_verdict` is where the call takes the
+    // verdict from, which only the callback uses meanwhile.
+    let (judge, verdict) = unsafe { (&mut *userdata.cast::<Judge>(), &mut *ret_verdict) };
+    assert_eq!(*verdict, UAPI16_VERDICT_BAD as VerdictNumber);
+    // SAFETY: the signature object is there during the call, and the
+    // callback only reads it, with its getters.
+    let noted = unsafe { noted(signature) };
+    let returned = match noted.split_once(':').map(|(_, data)| data) {
+        Some("good") => {
+            *verdict = UAPI16_VERDICT_VERIFIED as VerdictNumber;
+            0
+        }
+        Some("declined") => {
+            *verdict = UAPI16_VERDICT_DECLINED as VerdictNumber;
+            0
+        }
+        Some("fail") => -libc::EPERM,
+        Some("block") => -libc::EAGAIN,
+        _ => 0,
+    };
+    judge.judged.push(noted);
+    returned
+}
+
+/// The callbacks of a [`Judge`] that judges the seeded cases of the gate.
+static SEEDED_OPS: uapi16_verifier_ops_t = uapi16_verifier_ops_t {
+    signed_part: Some(judge_signed_part),
+    verify: Some(seeded_verify),
+};
+
+/// The signature object `signature` as a Script notes one that it judges:
+/// "MECHANISM:DATA".
+///
+/// # Safety
+///
+/// `signature` is a signature object of the C API that nothing changes
+/// during the call.
+unsafe fn noted(signature: *const uapi16_signature_object) -> String {
+    // SAFETY: `signature` is as the caller says, and the string and the
+    // bytes the getters store live as long as it does.
+    unsafe {
+        let mut mechanism = ptr::null();
+        assert_eq!(uapi16_signature_object_mechanism(signature, &mut mechanism), 0);
+        let mechanism = CStr::from_ptr(mechanism).to_str().unwrap();
+        let data = got_bytes(uapi16_signature_object_data, signature).unwrap_or_default();
+        format!("{}:{}", mechanism, String::from_utf8(data).unwrap())
+    }
+}
+
+/// The name of the file object `object`.
+///
+/// # Safety
+///
+/// `object` is a file object of the C API that nothing changes during the
+/// call.
+unsafe fn name_of(object: *const uapi16_file_object) -> String {
+    // SAFETY: `object` is as the caller says, and its name lives as long
+    // as it does.
+    unsafe {
+        let mut name = ptr::null();
+        assert_eq!(uapi16_file_object_name(object, &mut name), 0);
+        CStr::from_ptr(name).to_str().unwrap().to_string()
+    }
+}
+
+/// One of the objects `pool` holds, taken out of it, for a read to fill
+/// again, or NULL for a new one, as `random` picks.
+fn place_in<T>(pool: &mut Vec<*mut T>, random: &mut Random) -> *mut T {
+    match pool.is_empty() || random.below(2) == 0 {
+        true => ptr::null_mut(),
+        false => pool.swap_remove(random.below(pool.len() as u64) as usize),
+    }
+}
+
+/// Frees one of the file objects `files` or of the signature objects
+/// `signatures`, as `random` picks, where there is one.
+///
+/// # Safety
+///
+/// The objects are objects of the C API that nothing else uses.
+unsafe fn free_one(
+    files: &mut Vec<*mut uapi16_file_object>,
+    signatures: &mut Vec<*mut uapi16_signature_object>,
+    random: &mut Random,
+) {
+    let file = match (files.is_empty(), signatures.is_empty()) {
+        (true, true) => return,
+        (empty_files, empty_signatures) => !empty_files && (empty_signatures || random.below(2) == 0),
+    };
+    // SAFETY: the object is as the caller says, and it leaves its list.
+    unsafe {
+        match file {
+            true => {
+                uapi16_file_object_free(files.swap_remove(random.below(files.len() as u64) as usize));
+            }
+            false => {
+                uapi16_signature_object_free(signatures.swap_remove(random.below(signatures.len() as u64) as usize));
+            }
+        }
+    }
+}
+
+/// Where a reader of the C API of a seeded case reads its manifest from: a
+/// channel that does not block, see [`channel`], which has all of it, or
+/// which the test writes a piece of up to `largest` bytes into each time
+/// the reader found it empty, and ends after the last, or the test, which
+/// feeds a reader of uapi16_reader_new() a piece of up to `largest` bytes
+/// each time it needs more.
+enum Source<'a> {
+    Channel {
+        from: File,
+        into: Option<File>,
+        rest: &'a [u8],
+        largest: u64,
+    },
+    Fed {
+        rest: &'a [u8],
+        largest: u64,
+        ended: bool,
+    },
+}
+
+impl Source<'_> {
+    /// Gives the reader `reader`, which found nothing, the next piece of
+    /// its input or its end. A reader of a channel finds nothing only where
+    /// the channel is empty and its writer has more, as it makes no -EAGAIN
+    /// of its own, and a fed reader never wants more after the end.
+    ///
+    /// # Safety
+    ///
+    /// `reader` is the reader of the C API of this source, which nothing
+    /// else uses during the call.
+    unsafe fn more(&mut self, reader: *mut uapi16_reader, random: &mut Random) {
+        match self {
+            Source::Channel {
+                from,
+                into,
+                rest,
+                largest,
+            } => {
+                // Miri has no FIONREAD.
+                #[cfg(not(miri))]
+                {
+                    let mut queued: c_int = 0;
+                    // SAFETY: FIONREAD stores an int there.
+                    assert_eq!(unsafe { libc::ioctl(from.as_raw_fd(), libc::FIONREAD, &mut queued) }, 0);
+                    assert_eq!(queued, 0, "the reader of a channel that is not empty found nothing");
+                }
+                #[cfg(miri)]
+                let _ = from;
+                let file = into
+                    .as_mut()
+                    .expect("the reader of a channel that has all of the manifest found nothing");
+                let piece = (1 + random.below(*largest) as usize).min(rest.len());
+                file.write_all(&rest[..piece]).unwrap();
+                *rest = &rest[piece..];
+                if rest.is_empty() {
+                    end_channel(into.take().unwrap());
+                }
+            }
+            Source::Fed { rest, largest, ended } => {
+                assert!(!*ended, "a fed reader wants more after the end of its input");
+                // SAFETY: `reader` is as the caller says, and the bytes are
+                // there during the call, which copies what it takes.
+                unsafe {
+                    if rest.is_empty() {
+                        assert_eq!(uapi16_reader_feed_end(reader), 0);
+                        *ended = true;
+                        return;
+                    }
+                    let piece = (1 + random.below(*largest) as usize).min(rest.len());
+                    let mut taken = 0;
+                    let fed = uapi16_reader_feed(reader, rest.as_ptr().cast(), piece, &mut taken, ptr::null_mut());
+                    assert_eq!(fed, 0);
+                    assert!(taken > 0, "a fed reader that wants more took nothing");
+                    *rest = &rest[taken..];
+                }
+            }
+        }
+    }
+}
+
+/// What a reader of the C API of a seeded case came to, see
+/// [`read_in_c`]: the kind, the errno and the message of the error that
+/// ended it, if one did, the signature objects that
+/// uapi16_reader_next_signature() handed out, as a Script notes them, the
+/// Judge of its verifier, and the log of its own callback, where it had
+/// one.
+#[derive(Debug)]
+struct SeenInC {
+    error: Option<(u64, c_int, String)>,
+    handed: Vec<String>,
+    judge: Judge,
+    log: Option<PieceLog>,
+}
+
+/// How a read of a reader of the C API ended: with an object, or what it
+/// says of the reader, -EAGAIN, a call that came too early, which changes
+/// nothing, or the end, with the kind, the errno and the message of the
+/// error where an error ended it.
+enum Step {
+    On,
+    Again,
+    Early,
+    Ended(Option<(u64, c_int, String)>),
+}
+
+/// Reads the manifest `input` of the seeded case `case` with a reader of
+/// the C API, as a C caller does, with the numbers `random` picks. The
+/// reader reads a channel that does not block or is fed, see [`Source`], and
+/// has a callback of its own now and then. Its verifier judges with
+/// [`SEEDED_OPS`], or it has none, as the case says. The reads are
+/// uapi16_reader_next() and, once signature objects come,
+/// uapi16_reader_next_signature() as often, which fails with -EINVAL and
+/// changes nothing before. Each read fills one of the objects that the
+/// caller was handed, or makes a new one, and the caller frees them in an
+/// order of its own.
+///
+/// A read that hands out nothing leaves its place as it was, and stores no
+/// error where it returns -EAGAIN. The verify hands on what it judged to
+/// `*ret_signature` as it was, and the signature objects come out in the
+/// order of the case: the next one, or a later one after a pass over them
+/// that -EAGAIN cut short. Nothing comes after the end: the reads say the
+/// same again, a fed reader takes nothing, and no callback runs.
+/// `at` names the case where an assertion fails.
+fn read_in_c(case: &Case, input: &[u8], random: &mut Random, at: &str) -> SeenInC {
+    use uapi16_error_kind_t::*;
+    use uapi16_read_t::*;
+    let script: Vec<String> = case
+        .signatures
+        .iter()
+        .map(|(mechanism, data)| format!("{}:{}", mechanism, data))
+        .collect();
+    let (_names, list) = mechanism_list(case.mechanisms);
+    let log = (random.below(2) == 0).then(|| Box::into_raw(Box::<PieceLog>::default()));
+    let judge = Box::into_raw(Box::new(Judge {
+        log,
+        ..Judge::default()
+    }));
+    let mut source = match case.input {
+        seeded::Input::Fed { largest } => Source::Fed {
+            rest: input,
+            largest,
+            ended: false,
+        },
+        seeded::Input::Whole | seeded::Input::Pieces { .. } => {
+            let (from, mut into) = channel();
+            let (rest, largest) = match case.input {
+                seeded::Input::Pieces { largest, .. } => (input, largest),
+                _ => {
+                    into.write_all(input).unwrap();
+                    (&input[input.len()..], 1)
+                }
+            };
+            let into = match rest.is_empty() {
+                true => {
+                    end_channel(into);
+                    None
+                }
+                false => Some(into),
+            };
+            Source::Channel {
+                from,
+                into,
+                rest,
+                largest,
+            }
+        }
+    };
+    let (own, own_data): (uapi16_signed_part_fn_t, *mut c_void) = match log {
+        Some(log) => (Some(log_own), log.cast()),
+        None => (None, ptr::null_mut()),
+    };
+    // SAFETY: the reader is made once and freed once, here, and the
+    // source, the Judge and the log are there until then, which only the
+    // callbacks of the reader use while it reads. The objects of the
+    // places are those the reads stored, and each is freed once.
+    let seen = unsafe {
+        let mut reader = ptr::null_mut();
+        match &source {
+            Source::Channel { from, .. } => {
+                let opened = uapi16_reader_open(from.as_raw_fd(), &mut reader, ptr::null_mut());
+                assert_eq!(opened, 0);
+            }
+            Source::Fed { .. } => assert_eq!(uapi16_reader_new(&mut reader), 0),
+        }
+        if own.is_some() {
+            assert_eq!(uapi16_reader_set_signed_part_fn(reader, own, own_data), 0);
+        }
+        let ops = match case.judging {
+            Judging::Callback => Some(&SEEDED_OPS),
+            Judging::Unjudged => None,
+        };
+        if let Some(ops) = ops {
+            let size = size_of::<uapi16_verifier_ops_t>();
+            let set = uapi16_reader_set_verifier(reader, list.as_ptr(), list.len(), ops, size, judge.cast());
+            assert_eq!(set, 0);
+        }
+        let flags = match case.flags.contains(VerifyFlags::EVERY_MECHANISM) {
+            true => uapi16_verify_flag_t::UAPI16_VERIFY_EVERY_MECHANISM as u64,
+            false => 0,
+        };
+        assert_eq!(uapi16_reader_set_verify_flags(reader, flags), 0);
+        if let Some(max) = case.max {
+            assert_eq!(uapi16_reader_set_max_signatures(reader, max), 0);
+        }
+        let (mut files, mut signatures) = (Vec::new(), Vec::new());
+        let (mut begun, mut handed) = (false, Vec::new());
+        // Where in the case the next signature object can come: right
+        // after the last one handed out, or later where a pass over them
+        // that -EAGAIN cut short passed over some. Signature objects of a
+        // case can be alike, so this is a set of places.
+        let (mut nexts, mut unsure) = (vec![0], false);
+        let error = loop {
+            if random.below(4) == 0 {
+                free_one(&mut files, &mut signatures, random);
+            }
+            let by_signature = random.below(if begun { 2 } else { 16 }) == 0;
+            let mut error = ptr::null_mut();
+            let read = if by_signature {
+                let mut place = place_in(&mut signatures, random);
+                let before = (place, (!place.is_null()).then(|| noted(place)));
+                let judged = (*judge).judged.len();
+                let read = uapi16_reader_next_signature(reader, &mut place, &mut error);
+                if read == UAPI16_READ_SIGNATURE as c_int {
+                    assert!(begun && error.is_null() && !place.is_null(), "{}", at);
+                    let got = noted(place);
+                    // The verify judged what the caller got, if anything.
+                    let all_judged: &Vec<String> = &(*judge).judged;
+                    let now = &all_judged[judged..];
+                    assert!(now.is_empty() || now == [got.clone()], "{}: {:?} {}", at, now, got);
+                    let mut after = Vec::new();
+                    for &next in &nexts {
+                        let places = script.iter().enumerate().skip(next);
+                        for (place, noted) in places.take(if unsure { usize::MAX } else { 1 }) {
+                            if *noted == got && !after.contains(&(place + 1)) {
+                                after.push(place + 1);
+                            }
+                        }
+                    }
+                    assert!(!after.is_empty(), "{}: {} comes nowhere after {:?}", at, got, handed);
+                    (nexts, unsure) = (after, false);
+                    handed.push(got);
+                    signatures.push(place);
+                } else {
+                    assert_eq!(place, before.0, "{}", at);
+                    if let Some(noted_before) = before.1 {
+                        assert_eq!(noted(place), noted_before, "{}", at);
+                        signatures.push(place);
+                    }
+                }
+                read
+            } else {
+                let mut place = place_in(&mut files, random);
+                let before = (place, (!place.is_null()).then(|| name_of(place)));
+                let read = uapi16_reader_next(reader, &mut place, &mut error);
+                if read == UAPI16_READ_FILE as c_int {
+                    assert!(!begun && error.is_null() && !place.is_null(), "{}", at);
+                    files.push(place);
+                } else {
+                    assert_eq!(place, before.0, "{}", at);
+                    if let Some(name) = before.1 {
+                        assert_eq!(name_of(place), name, "{}", at);
+                        files.push(place);
+                    }
+                }
+                if read == UAPI16_READ_SIGNATURES_BEGIN as c_int {
+                    assert!(!begun, "{}", at);
+                    begun = true;
+                }
+                // A pass over the signature objects that -EAGAIN cut short
+                // passed over some of them, or none.
+                unsure |= begun && read == -libc::EAGAIN;
+                read
+            };
+            let step = match read {
+                r if r == -libc::EAGAIN => {
+                    assert!(error.is_null(), "{}", at);
+                    Step::Again
+                }
+                r if r == UAPI16_READ_END as c_int => {
+                    assert!(error.is_null(), "{}", at);
+                    Step::Ended(None)
+                }
+                r if r < 0 => {
+                    assert_eq!(r, -uapi16_error_errno(error), "{}", at);
+                    let kind = uapi16_error_kind(error);
+                    let message = CStr::from_ptr(uapi16_error_message(error))
+                        .to_str()
+                        .unwrap()
+                        .to_string();
+                    uapi16_error_free(error);
+                    // Before signature objects came, the call is not one
+                    // to make yet, and changes nothing.
+                    match by_signature && !begun {
+                        true => {
+                            assert_eq!(
+                                (kind, r),
+                                (UAPI16_ERROR_INVALID_ARGUMENT as u64, -libc::EINVAL),
+                                "{}",
+                                at
+                            );
+                            Step::Early
+                        }
+                        false => Step::Ended(Some((kind, -r, message))),
+                    }
+                }
+                r => {
+                    assert!(error.is_null() && r > 0, "{}: {}", at, r);
+                    Step::On
+                }
+            };
+            match step {
+                Step::Again => source.more(reader, random),
+                Step::Ended(end) => break end,
+                Step::On | Step::Early => {}
+            }
+        };
+        // Nothing comes after the end: the reads say the same again, and
+        // no callback runs.
+        let callbacks = ((*judge).pieces, (*judge).judged.len(), log.map(|log| (*log).own));
+        for _ in 0..2 {
+            let (mut object, mut signature, mut failed) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            for by_signature in [false, true] {
+                let read = match by_signature {
+                    false => uapi16_reader_next(reader, &mut object, &mut failed),
+                    true => uapi16_reader_next_signature(reader, &mut signature, &mut failed),
+                };
+                match &error {
+                    None => assert_eq!((read, failed), (UAPI16_READ_END as c_int, ptr::null_mut()), "{}", at),
+                    Some(_) => {
+                        assert_eq!(read, -libc::ESTALE, "{}", at);
+                        assert_eq!(uapi16_error_kind(failed), UAPI16_ERROR_ENDED as u64, "{}", at);
+                        failed = uapi16_error_free(failed);
+                    }
+                }
+            }
+            assert!(object.is_null() && signature.is_null(), "{}", at);
+        }
+        let after = ((*judge).pieces, (*judge).judged.len(), log.map(|log| (*log).own));
+        assert_eq!(after, callbacks, "{}", at);
+        if let Source::Fed { ended, .. } = source {
+            let mut taken = 0;
+            let fed = uapi16_reader_feed(reader, input.as_ptr().cast(), 0, &mut taken, ptr::null_mut());
+            assert_eq!(fed, if ended { -libc::EINVAL } else { -libc::ESTALE }, "{}", at);
+        }
+        while !files.is_empty() || !signatures.is_empty() {
+            free_one(&mut files, &mut signatures, random);
+        }
+        uapi16_reader_free(reader);
+        SeenInC {
+            error,
+            handed,
+            judge: Judge::default(),
+            log: None,
+        }
+    };
+    drop(source);
+    // SAFETY: the reader that used the Judge and the log is gone.
+    let (judge, log) = unsafe { (*Box::from_raw(judge), log.map(|log| *Box::from_raw(log))) };
+    SeenInC { judge, log, ..seen }
+}
+
+/// The kind and the errno of C of the error of the kind `kind` that ends a
+/// reader of a seeded case, whose verify judged `judged` last, where it
+/// failed: -EAGAIN says that nothing was lost, which is not so, and fails
+/// the read with EIO.
+fn in_c(kind: ErrorKind, judged: &[String]) -> (u64, c_int) {
+    use uapi16_error_kind_t::*;
+    match kind {
+        ErrorKind::Unsigned => (UAPI16_ERROR_UNSIGNED as u64, libc::ENOKEY),
+        ErrorKind::NotVerified => (UAPI16_ERROR_NOT_VERIFIED as u64, libc::EKEYREJECTED),
+        ErrorKind::TooManySignatures => (UAPI16_ERROR_TOO_MANY_SIGNATURES as u64, libc::E2BIG),
+        ErrorKind::Callback => {
+            let errno = match judged.last().is_some_and(|last| last.ends_with(":fail")) {
+                true => libc::EPERM,
+                false => libc::EIO,
+            };
+            (UAPI16_ERROR_CALLBACK as u64, errno)
+        }
+        kind => panic!("a seeded case ends with no error of the kind {:?}", kind),
+    }
+}
+
+/// Readers of the C API of manifests that seeds make up, see
+/// crate::seeded, read as a C caller reads them, see [`read_in_c`], come
+/// to what the model of the gate says from the script alone:
+/// UAPI16_READ_END only where the cap was kept and the verdicts allow it,
+/// and else the error of the model, with its errno: ENOKEY for unsigned
+/// before EKEYREJECTED for not verified, E2BIG past the cap, and the
+/// errno of a verify that failed. The error says what the gate counted. A
+/// verify judges exactly the signature objects the model says, in their
+/// order. The verifier takes the signed part whole, in the pieces the
+/// callback of the reader takes, each right after it. A manifest cut in
+/// front of the brace that closes its trailer never ends, and is judged
+/// up to where it is cut at most. A modest number of cases runs, which
+/// come to every end the gate has, a few hundred under Miri, and
+/// UAPI16_FUZZ_ITERATIONS makes them as many as it says.
+#[test]
+fn seeded_c_gates() {
+    use uapi16_error_kind_t::*;
+    let iterations = match std::env::var("UAPI16_FUZZ_ITERATIONS") {
+        Ok(iterations) => iterations.parse().expect("UAPI16_FUZZ_ITERATIONS is a number"),
+        Err(_) if cfg!(miri) => 300,
+        Err(_) => 2000,
+    };
+    let mut seeds = Random::new(0x6361_7069_3136);
+    let mut ends = Vec::new();
+    for _ in 0..iterations {
+        let seed = seeds.next();
+        let mut random = Random::new(seed);
+        let case = Case::random(&mut random);
+        let Manifest {
+            bytes,
+            signed_part,
+            first_signature,
+            brace,
+        } = case.manifest(&mut random);
+        let model = case.model();
+        let cut = match random.below(4) {
+            0 => random.below(brace as u64 + 1) as usize,
+            _ => bytes.len(),
+        };
+        let input = &bytes[..cut];
+        let at = format!("seed {:#x}, cut to {} of {} bytes: {:?}", seed, cut, bytes.len(), case);
+        let seen = read_in_c(&case, input, &mut Random::new(random.next()), &at);
+        // The verifier takes each piece right after the callback of the
+        // reader, the same piece.
+        let own = seen.log.as_ref().map(|log| {
+            if case.judging != Judging::Unjudged {
+                for pair in log.pieces.chunks(2) {
+                    let same = matches!(pair, [("own", own), ("verifier", verifier)] if own == verifier);
+                    assert!(same, "{}: {:?}", at, log.pieces);
+                }
+            }
+            log.pieces
+                .iter()
+                .filter(|(by, _)| *by == "own")
+                .flat_map(|(_, piece)| piece.iter().copied())
+                .collect::<Vec<u8>>()
+        });
+        let signed = match case.judging {
+            Judging::Unjudged => own,
+            Judging::Callback => Some(seen.judge.signed.clone()),
+        };
+        let error = seen.error.as_ref().map(|(kind, errno, _)| (*kind, *errno));
+        if cut < bytes.len() {
+            // An error ends it, and not the one of a trailer.
+            let (kind, _) = error.unwrap_or_else(|| panic!("{}: a manifest without a trailer ended", at));
+            let trailer = [UAPI16_ERROR_UNSIGNED as u64, UAPI16_ERROR_NOT_VERIFIED as u64];
+            assert!(!trailer.contains(&kind), "{}: {:?}", at, seen.error);
+            if [UAPI16_ERROR_TOO_MANY_SIGNATURES as u64, UAPI16_ERROR_CALLBACK as u64].contains(&kind) {
+                assert_eq!(error, model.kind.map(|kind| in_c(kind, &model.judged)), "{}", at);
+            }
+            assert!(
+                model.judged.starts_with(&seen.judge.judged),
+                "{}: {:?}",
+                at,
+                seen.judge.judged
+            );
+            // The tee takes the bytes in their order, and once the text of
+            // the first signature object is whole, the signed part and no
+            // more, see seeded_gates().
+            if let Some(signed) = signed {
+                assert!(input.starts_with(&signed), "{}", at);
+                if first_signature.is_some_and(|end| cut >= end) {
+                    assert_eq!(signed, &bytes[..signed_part], "{}", at);
+                }
+            }
+            continue;
+        }
+        assert_eq!(
+            error,
+            model.kind.map(|kind| in_c(kind, &model.judged)),
+            "{}: {:?}",
+            at,
+            seen.handed
+        );
+        if let (Some((_, _, said)), Some(message)) = (&seen.error, &model.message) {
+            assert!(said.ends_with(message), "{}: {:?} is not {:?}", at, said, message);
+        }
+        assert_eq!(seen.judge.judged, model.judged, "{}", at);
+        if let Some(signed) = signed {
+            assert_eq!(signed, &bytes[..signed_part], "{}", at);
+        }
+        let kind = error.map(|(kind, _)| kind);
+        if !ends.contains(&kind) {
+            ends.push(kind);
+        }
+    }
+    // The cases come to every end there is.
+    if iterations >= 2000 {
+        for kind in [
+            None,
+            Some(UAPI16_ERROR_UNSIGNED as u64),
+            Some(UAPI16_ERROR_NOT_VERIFIED as u64),
+            Some(UAPI16_ERROR_TOO_MANY_SIGNATURES as u64),
+            Some(UAPI16_ERROR_CALLBACK as u64),
+        ] {
+            assert!(ends.contains(&kind), "{:?}", kind);
+        }
+    }
+}
+
+/// The verifier of a writer of the C API, as the writer of the crate holds
+/// it: ops->verify judges the signature object of the caller, which the
+/// call holds as shared while it runs, through its getters, which fill the
+/// caches of that object, and ops->signed_part takes the signed part where
+/// the verifier came before the root. What it refuses is not written, and
+/// a verdict this library doesn't have, or a callback that fails, ends the
+/// writer. This test needs no file system, so it runs under Miri as well.
+#[test]
+fn writer_verifiers() {
+    let judge = Box::into_raw(Box::<Judge>::default());
+    let signature = |data: &str| {
+        let mut signature = SignatureObject::new("pkcs7");
+        signature.set_data(Some(data.as_bytes().to_vec()));
+        signature.add_extension(
+            ExtensionName::new("xNote").unwrap(),
+            ExtensionValue::parse("1").unwrap(),
+        );
+        uapi16_signature_object::of(signature)
+    };
+    // SAFETY: the Judge is there until the writers that use it are
+    // dropped, and only their callbacks use it meanwhile, and the test
+    // after them.
+    unsafe {
+        // The verifier of the C API, set in place, as
+        // uapi16_writer_set_verifier() sets it.
+        let set = |writer: &mut Writer<Vec<u8>, io::Sink, WriterOps>, signed_part: uapi16_signed_part_fn_t| {
+            let takes_signed_part = signed_part.is_some();
+            let judging = WriterVerifier::of_caller(vec!["pkcs7".to_string()], takes_signed_part).unwrap();
+            let ops = WriterOps::new(
+                SignedPartFn::new(signed_part, judge.cast()),
+                VerifyFn::new(Some(judge_verify), judge.cast()),
+            );
+            writer.set_verifier_of(ops, judging)
+        };
+        let mut writer = Writer::open_with_tee_for(Vec::new(), io::sink(), false, WriterOps::none());
+        set(&mut writer, Some(judge_signed_part)).unwrap();
+        writer.begin(&crate::testing::unordered_root()).unwrap();
+        writer.write_file(&FileObject::new(crate::testing::name("a"))).unwrap();
+        assert_eq!((*judge).signed, *writer.get_ref());
+        let written = writer.get_ref().len();
+        for (data, kind) in [("bad", ErrorKind::NotVerified), ("declined", ErrorKind::NotVerified)] {
+            let refused = signature(data);
+            let e = writer
+                .write_signature_judged(&refused.signature, |ops, _| ops.verdict_of(&refused))
+                .unwrap_err();
+            assert_eq!((e.kind(), e.record_number()), (kind, Some(2)));
+        }
+        assert_eq!(writer.get_ref().len(), written);
+        let good = signature("good");
+        writer
+            .write_signature_judged(&good.signature, |ops, _| ops.verdict_of(&good))
+            .unwrap();
+        // The callback read the object of the caller through the getters,
+        // which keep what they made in it.
+        let mut mechanism = ptr::null();
+        assert_eq!(uapi16_signature_object_mechanism(&good, &mut mechanism), 0);
+        assert_eq!(CStr::from_ptr(mechanism), c"pkcs7");
+        assert_eq!((*judge).judged, ["pkcs7:bad", "pkcs7:declined", "pkcs7:good"]);
+        writer.finish().unwrap();
+
+        // A verdict this library doesn't have ends the writer, as a
+        // callback that fails does, about the record the object would
+        // have been.
+        for (data, errno) in [("two", libc::EOPNOTSUPP), ("EPERM", libc::EPERM), ("EINTR", libc::EIO)] {
+            let mut writer = Writer::open_with_tee_for(Vec::new(), io::sink(), false, WriterOps::none());
+            writer.begin(&crate::testing::unordered_root()).unwrap();
+            set(&mut writer, None).unwrap();
+            let failing = signature(data);
+            let e = writer
+                .write_signature_judged(&failing.signature, |ops, _| ops.verdict_of(&failing))
+                .unwrap_err();
+            assert_eq!((e.kind(), e.record_number()), (ErrorKind::Callback, Some(1)));
+            assert_eq!(uapi16_error::from(e).errno, errno);
+            let e = writer
+                .write_file(&FileObject::new(crate::testing::name("a")))
+                .unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::Ended);
+        }
+        drop(Box::from_raw(judge));
+    }
+}
+
 /// A fed reader keeps no buffer of what it is fed: it takes it up to the
 /// end of the record it reads, and the decoder holds that.
 #[test]
 fn fed_readers_have_no_buffer() {
-    let fed = uapi16_reader::new(SignedPartFn::none());
+    let fed = uapi16_reader::new();
     assert_eq!(fed.reader.buffer_capacity(), 0);
 }
 
@@ -4213,7 +7231,8 @@ fn fed_readers() {
         for size in 1..=manifest.len() {
             let taken = Box::into_raw(Box::<Taken>::default());
             let mut reader = ptr::null_mut();
-            assert_eq!(uapi16_reader_new(Some(take), taken.cast(), &mut reader), 0);
+            assert_eq!(uapi16_reader_new(&mut reader), 0);
+            assert_eq!(uapi16_reader_set_signed_part_fn(reader, Some(take), taken.cast()), 0);
             let (mut object, mut error) = (ptr::null_mut(), ptr::null_mut());
             let mut reads = Vec::new();
             for mut piece in manifest.as_bytes().chunks(size) {
@@ -4256,8 +7275,8 @@ fn fed_readers() {
         // What is not valid.
         let mut reader = ptr::null_mut();
         let mut fed = usize::MAX;
-        assert_eq!(uapi16_reader_new(None, ptr::null_mut(), ptr::null_mut()), -libc::EINVAL);
-        assert_eq!(uapi16_reader_new(None, ptr::null_mut(), &mut reader), 0);
+        assert_eq!(uapi16_reader_new(ptr::null_mut()), -libc::EINVAL);
+        assert_eq!(uapi16_reader_new(&mut reader), 0);
         assert_eq!(
             uapi16_reader_feed(ptr::null_mut(), x, 1, &mut fed, ptr::null_mut()),
             -libc::EINVAL
@@ -4289,10 +7308,7 @@ fn fed_readers() {
         uapi16_reader_free(reader);
         // A reader with an input of its own is not fed.
         let (data, size) = (manifest.as_ptr().cast(), manifest.len());
-        assert_eq!(
-            uapi16_reader_open_memory(data, size, None, ptr::null_mut(), &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
         assert_eq!(
             uapi16_reader_feed(reader, x, 1, &mut fed, ptr::null_mut()),
             -libc::EINVAL
@@ -4318,7 +7334,7 @@ fn errors_of_fed_readers() {
     // that. The bytes that are fed are there during each call.
     unsafe {
         let mut reader = ptr::null_mut();
-        assert_eq!(uapi16_reader_new(None, ptr::null_mut(), &mut reader), 0);
+        assert_eq!(uapi16_reader_new(&mut reader), 0);
         let (mut fed, mut error) = (usize::MAX, ptr::null_mut());
         assert_eq!(
             uapi16_reader_feed(ptr::null_mut(), x, 1, &mut fed, &mut error),
@@ -4412,7 +7428,7 @@ fn the_root_of_a_reader() {
         );
         assert_eq!(uapi16_file_object_set_fs_label(root, c"label".as_ptr()), 0);
         let mut writer: *mut uapi16_writer = ptr::null_mut();
-        let begun = uapi16_writer_begin(
+        let begun = new_and_begin(
             into.as_raw_fd(),
             root,
             None,
@@ -4433,11 +7449,7 @@ fn the_root_of_a_reader() {
         drop(into);
 
         let mut reader: *mut uapi16_reader = ptr::null_mut();
-        let (null, nothing) = (None, ptr::null_mut());
-        assert_eq!(
-            uapi16_reader_open(from.as_raw_fd(), null, nothing, &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open(from.as_raw_fd(), &mut reader, ptr::null_mut()), 0);
         // Before the first read the reader has no root.
         assert_eq!(got(uapi16_reader_root, reader), Err(libc::ENODATA));
         let mut kept: *mut uapi16_file_object = ptr::null_mut();
@@ -4500,7 +7512,7 @@ fn no_order() {
     // the writer says to each.
     let write = |root: Option<&uapi16_file_object>, into: &File| {
         // SAFETY: `into` is open until the writer was dropped.
-        let writer = unsafe { uapi16_writer::begin(descriptor(into), root, SignedPartFn::none()) };
+        let writer = unsafe { uapi16_writer::begun(descriptor(into), root, SignedPartFn::none()) };
         let mut writer = writer.unwrap();
         let mut said = Vec::new();
         for (name, st_mode) in [
@@ -5478,12 +8490,8 @@ fn lent_contents_objects() {
         // A reader that fills the object again frees what it lent, and the
         // object lends what it was filled with.
         let mut reader = ptr::null_mut();
-        let (null, nothing) = (None, ptr::null_mut());
         let (data, size) = (manifest.as_ptr().cast(), manifest.len());
-        assert_eq!(
-            uapi16_reader_open_memory(data, size, null, nothing, &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
         let mut object = ptr::null_mut();
         let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
         assert_eq!(read, UAPI16_READ_ROOT as c_int);
@@ -6005,6 +9013,8 @@ fn send_and_sync() {
     send::<uapi16_file_object>();
     sync::<uapi16_file_object>();
     send::<uapi16_reader>();
+    send::<SignedPartFns>();
+    send::<VerifyFn>();
     send::<uapi16_writer>();
     send::<uapi16_signature_object>();
     send::<uapi16_sha256_context>();
@@ -6103,11 +9113,7 @@ fn error_messages() {
         // Those of calls that are not valid, which only C has.
         let mut error = ptr::null_mut();
         let mut reader = ptr::null_mut();
-        let (null, nothing) = (None, ptr::null_mut());
-        assert_eq!(
-            uapi16_reader_open(-1, null, nothing, &mut reader, &mut error),
-            -libc::EBADF
-        );
+        assert_eq!(uapi16_reader_open(-1, &mut reader, &mut error), -libc::EBADF);
         assert_eq!(
             CStr::from_ptr(uapi16_error_message(error)),
             c"a descriptor is negative, which is no descriptor"
@@ -6503,11 +9509,8 @@ fn validity_through_pointers() {
         // the root is in none of its own fields. A revoked root revokes
         // it all the same.
         let mut reader = ptr::null_mut();
-        let (data, size, null, nothing) = (bytes.as_ptr().cast(), bytes.len(), None, ptr::null_mut());
-        assert_eq!(
-            uapi16_reader_open_memory(data, size, null, nothing, &mut reader, ptr::null_mut()),
-            0
-        );
+        let (data, size) = (bytes.as_ptr().cast(), bytes.len());
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
         let mut o: *mut uapi16_file_object = ptr::null_mut();
         let read = uapi16_reader_next(reader, &mut o, ptr::null_mut());
         assert_eq!(read, uapi16_read_t::UAPI16_READ_ROOT as c_int);
@@ -6602,7 +9605,7 @@ fn partitions_written_and_read() {
                 0
             );
             assert_eq!(set(root, field), 0);
-            let begun = uapi16_writer_begin(into.as_raw_fd(), root, None, ptr::null_mut(), &mut writer, &mut e);
+            let begun = new_and_begin(into.as_raw_fd(), root, None, ptr::null_mut(), &mut writer, &mut e);
             assert_eq!(begun, -libc::EBADMSG);
             assert_eq!(CStr::from_ptr(uapi16_error_field(e)), field);
             e = uapi16_error_free(e);
@@ -6614,7 +9617,7 @@ fn partitions_written_and_read() {
             assert_eq!(uapi16_file_object_add_feature(root, feature as FeatureNumber), 0);
         }
         assert_eq!(uapi16_file_object_set_gpt_disk_uuid(root, &uuid(9)), 0);
-        let begun = uapi16_writer_begin(
+        let begun = new_and_begin(
             into.as_raw_fd(),
             root,
             None,
@@ -6668,11 +9671,7 @@ fn partitions_written_and_read() {
         drop(into);
 
         let mut reader: *mut uapi16_reader = ptr::null_mut();
-        let (null, nothing) = (None, ptr::null_mut());
-        assert_eq!(
-            uapi16_reader_open(from.as_raw_fd(), null, nothing, &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open(from.as_raw_fd(), &mut reader, ptr::null_mut()), 0);
         let mut file: *mut uapi16_file_object = ptr::null_mut();
         assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 4);
         let root = got(uapi16_reader_root, reader).unwrap();
@@ -6718,10 +9717,7 @@ fn partitions_written_and_read() {
         into.write_all(text.as_bytes()).unwrap();
         drop(into);
         let mut reader: *mut uapi16_reader = ptr::null_mut();
-        assert_eq!(
-            uapi16_reader_open(from.as_raw_fd(), null, nothing, &mut reader, ptr::null_mut()),
-            0
-        );
+        assert_eq!(uapi16_reader_open(from.as_raw_fd(), &mut reader, ptr::null_mut()), 0);
         assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 4);
         assert_eq!(uapi16_reader_next(reader, &mut file, ptr::null_mut()), 1);
         assert_eq!(named(file), Ok(flags(both, 0)));

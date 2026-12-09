@@ -98,6 +98,18 @@ impl uapi16_error {
         )
     }
 
+    /// The error of a call with a struct of a later header that sets a
+    /// field this library doesn't know, uapi16_verifier_ops_t, which the
+    /// call refuses as copy_struct_from_user() does, rather than have what
+    /// the field is for go unused. A call is checked for it after what
+    /// fails with EINVAL and EBADF, as for a value of a later library.
+    pub(super) fn later_struct() -> uapi16_error {
+        uapi16_error::invalid_argument(
+            libc::E2BIG,
+            c"the call has a struct of a later header that sets a field this library does not know",
+        )
+    }
+
     /// The error of a getter of what its object does not have. Such a
     /// getter takes no `reterr_error`, so only its errno gets to a caller.
     pub(super) fn absent() -> uapi16_error {
@@ -191,6 +203,9 @@ impl uapi16_error {
                 uapi16_error_kind_t::UAPI16_ERROR_CALLBACK,
                 uapi16_error::io_kind_of(error).1,
             ),
+            ErrorKind::Unsigned => (uapi16_error_kind_t::UAPI16_ERROR_UNSIGNED, libc::ENOKEY),
+            ErrorKind::NotVerified => (uapi16_error_kind_t::UAPI16_ERROR_NOT_VERIFIED, libc::EKEYREJECTED),
+            ErrorKind::TooManySignatures => (uapi16_error_kind_t::UAPI16_ERROR_TOO_MANY_SIGNATURES, libc::E2BIG),
         }
     }
 

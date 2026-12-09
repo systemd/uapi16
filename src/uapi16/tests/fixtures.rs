@@ -28,8 +28,9 @@ impl Manifest {
         };
         for object in Reader::open(bytes) {
             match object? {
-                Object::Root(root) => manifest.root = *root,
-                Object::File(file) => manifest.objects.push(*file),
+                // The fixtures are read as they are: nothing verifies them.
+                Object::Root(root) => manifest.root = RootObject::clone(root.unverified()),
+                Object::File(file) => manifest.objects.push(FileObject::clone(file.unverified())),
                 Object::Signature(signature) => manifest.signatures.push(signature),
                 other => panic!("{:?} is neither a file object nor a signature", other),
             }
@@ -59,7 +60,8 @@ impl Manifest {
 
     /// The manifest the writer writes for the objects.
     fn write(&self) -> Result<Vec<u8>, Error> {
-        let mut writer = Writer::begin(Vec::new(), &self.root)?;
+        let mut writer = Writer::open(Vec::new());
+        writer.begin(&self.root)?;
         for file in &self.objects {
             writer.write_file(file)?;
         }

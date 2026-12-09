@@ -71,7 +71,12 @@ capi::tests::threads_read_lent_contents_objects,
 capi::tests::lists_after_adds,
 capi::tests::lists_after_set,
 capi::tests::extensions_through_pointers,
-capi::tests::extension_errors_through_pointers and
+capi::tests::extension_errors_through_pointers,
+capi::tests::through_a_pipe, capi::tests::generations,
+capi::runs::tests, capi::tests::signature_objects_past_the_most,
+capi::tests::unsigned_finishes,
+capi::tests::verifier_ops, capi::tests::verifier_callbacks,
+capi::tests::seeded_c_gates, capi::tests::writer_verifiers and
 capi::tests::checks_what_a_caller_passes.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
@@ -80,7 +85,10 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 - The Rust API and the C API behave the same. A change to what a call
   does goes into both, in the same series.
 - They differ only where the language forces it.
-- The writer takes what the reader takes, and refuses what it refuses.
+- The writer takes what the reader takes, and refuses what it refuses. A
+  writer with a verifier is the one exception: it refuses a signature
+  object that its verifier doesn't judge VERIFIED, which every reader
+  takes, as its caller asked it to.
 
 ## Calls
 
@@ -88,12 +96,16 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   uapi16_reader_next(), uapi16_reader_next_signature() and
   uapi16_file_object_next_source() return what they read instead.
 - What a call is given is checked first, and fails with -EINVAL or
-  -EBADF, and after those with -EOPNOTSUPP, see below. Then the process,
-  which fails with -ECHILD. Then the state of the object and its fields.
+  -EBADF, and after those with -EOPNOTSUPP or -E2BIG, see below. Then
+  the process, which fails with -ECHILD. Then the state of the object
+  and its fields.
 - A call that fails changes nothing and stores nothing, but for one that
   can't be undone: a read or a write that failed, a callback that failed
   and a walk that failed end their object, and
-  uapi16_manifest_writer_finish_signed_part() that failed finishes it.
+  uapi16_manifest_writer_finish_signed_part() that failed finishes it. A
+  finish ends its writer whatever it returns. finish_unsigned() after a
+  signature object is the exception: it changes nothing, and its error
+  hands the writer back in Rust, as the one of add_tree() does.
 - A call that comes again with the same arguments is idempotent, but for
   one that takes an object over.
   uapi16_file_object_add_contents_object() leaves NULL where the
@@ -111,9 +123,17 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   uapi16_manifest_options_add_feature(),
   uapi16_file_object_add_feature() and
   uapi16_manifest_writer_add_object(). uapi16_manifest_writer_add_tree()
-  is the other exception: a writer takes one walk, and a second one fails
-  with -EINVAL. In Rust it fails with ErrorKind::InvalidArgument, and its
-  error hands the writer back.
+  is the other exception: a writer takes one walk, and a second one
+  fails with -EINVAL. In Rust it fails with ErrorKind::InvalidArgument,
+  and its error hands the writer back. uapi16_reader_set_verifier(),
+  uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier()
+  are exceptions as well: an object takes one verifier, and a second
+  call fails with -EINVAL whatever its arguments, as a second walk does.
+  So are uapi16_reader_set_signed_part_fn(),
+  uapi16_writer_set_signed_part_fn() and
+  uapi16_manifest_writer_set_signed_part_fn(), as an object takes one
+  callback for its signed part. A call that failed set nothing, so no
+  caller needs to repeat one that succeeded.
 
 ## Objects
 
@@ -122,8 +142,19 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   writes nothing there where it fails. One that makes an object of what
   it is given alone is named `_new`, such as uapi16_file_object_new().
   The others are named after how they make it, such as
-  uapi16_reader_open(), uapi16_writer_begin() and
+  uapi16_reader_open(), uapi16_writer_open() and
   uapi16_manifest_writer_create_at().
+- Readers and writers have one shape: the call that makes one reads or
+  writes nothing, the calls that configure it come next, and then it
+  acts. A reader acts with its first read, a writer of records with
+  uapi16_writer_begin() or uapi16_writer_begin_signatures(), which write
+  what comes first, and a manifest writer with what it is given.
+- What takes the signed part is set, never given to the call that makes
+  the object: the caller's own callback with the set_signed_part_fn() of
+  the object, and a verifier's ops->signed_part with its set_verifier().
+  Either comes before the signed part does, as a signer or a caller that
+  hashes needs all of it. In Rust, the tee is given at construction, as
+  it is a type parameter.
 - A free function takes NULL and returns NULL.
 - An object is used by one thread at a time. The library takes no locks,
   installs no signal handlers, and runs no thread of its own once a call
@@ -135,6 +166,37 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   caller keeps them open, or alive and unchanged, until the object that
   borrows them is freed. The library never closes a descriptor of the
   caller.
+
+## Signatures
+
+- The library makes and verifies no signature, and hashes nothing for
+  one. It hands the signed part to the caller, takes the caller's
+  verdicts, counts them, and refuses what they don't allow.
+- A verdict that counts is said on purpose: UAPI16_VERDICT_VERIFIED in
+  C, whose number is none of 0, 1 and true, and Verdict::Verified with a
+  SignatureVerified from SignatureVerified::assertion() in Rust. A
+  return value of 0 or more never means verified, and a callback's error
+  is apart from its verdict.
+- One gate, in verify.rs, counts the verdicts of Rust and of C.
+- Who verifies, and how verdicts count, is set by the caller before a
+  reader's first read. Nothing in a manifest selects or relaxes it.
+- A verifier is one unit, set once: in C a uapi16_verifier_ops_t with
+  its mechanisms and its userdata, in Rust an object that is Write and
+  SignatureVerifier. A reader's verifier always gets the signed part.
+- Nothing passes without a verdict: a verifier without verify, or of no
+  mechanism, is refused, and a reader without a verifier verifies
+  nothing, and its end says nothing about signatures.
+- Every error a reader makes itself ends it, as an error of its input
+  does: the cap, the gate, a verifier. None is -EAGAIN.
+- The Rust reader hands out the root and the file objects as Unverified,
+  and only a reader makes the ManifestVerified that takes them out. Only
+  the C layer, whose objects carry no type and whose proof is
+  UAPI16_READ_END, and the tests take an object out without one, with
+  into_value().
+- A reader and a writer take the same number of signature objects.
+- A writer that handed its signed part to a signer finishes only with a
+  signature object, or with finish_unsigned(). A signature object it
+  refused doesn't count.
 
 ## Getters and setters
 
@@ -171,27 +233,41 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   extended attributes of uapi16_file_object_set_user_xattrs().
 - Values that belong together come as one fixed struct, such as
   uapi16_flags_t. A struct that can grow is one that only the library
-  fills. It takes its size as an argument of the call, as uapi16_source_t
-  does, so a caller needs no initializer, and the call fills it as
-  copy_struct_to_user() does.
+  fills, or one that only the library reads. It takes its size as an
+  argument of the call, as uapi16_source_t and uapi16_verifier_ops_t do.
+  The call fills the first as copy_struct_to_user() does, so a caller
+  needs no initializer, and reads the second as copy_struct_from_user()
+  does: a smaller struct has the fields it lacks NULL or 0, and a larger
+  one with a field set that this library doesn't know fails with -E2BIG.
+  Such a struct grows only at its end, by fields that NULL or 0 leaves
+  unused.
 - Features go in one at a time, or as a list of uapi16_feature_t as
   uapi16_manifest_options_set_features() takes it, and come out one at a
   time, as a bool, as uapi16_file_object_has_feature() gives them. C has
   no type for a set of them.
-- A struct that the library fills ends at its last field on every ABI,
-  with no padding after it. Its pointers and sizes have their natural
-  types, as in the options of libbpf and not as the u64 of the kernel's
-  structs: the caller and the library always share an ABI. It has no
-  bools: a flag is a bit of a u64, and a state the number of an enum.
-  tests/layout.h and capi/types.rs pin its size and every offset on
-  x86-64 and on i386, so a change of the layout fails CI.
+- A struct that the library fills or reads ends at its last field on
+  every ABI, with no padding after it. Its pointers and sizes have their
+  natural types, as in the options of libbpf and not as the u64 of the
+  kernel's structs: the caller and the library always share an ABI. It
+  has no bools: a flag is a bit of a u64, and a state the number of an
+  enum. tests/layout.h and capi/types.rs pin its size and every offset
+  on x86-64 and on i386, so a change of the layout fails CI.
 - A setter stores what it is given and checks the call alone. A writer
   checks the whole object. So a setter of a field that only the root has,
   such as uapi16_file_object_set_fs_label() or
   uapi16_file_object_set_order(), stores it on any object, and a writer
   refuses it on any other.
-- A setter fails with -EINVAL for an argument it can't take, and with
-  -ECHILD in a child after fork(), and in no other way.
+- A setter of a field fails with -EINVAL for an argument it can't take,
+  and with -ECHILD in a child after fork(), and in no other way. The
+  calls that configure a reader or a writer, such as
+  uapi16_reader_set_verifier() and uapi16_reader_set_max_signatures(),
+  store no error either and fail as such a setter does, with -E2BIG for
+  a struct of a later header besides, and also for the state of their
+  object, after the checks of what they are given and of their process,
+  as "Calls" has them: a reader with -EINVAL once it read, a writer with
+  -ESTALE once it takes nothing more and with -EINVAL once it wrote a
+  signature object for how many it writes, and either with -EINVAL for a
+  second verifier or a second callback of the signed part.
 - A value that a later header can name and this library doesn't know is
   the exception: a feature, an order, a state of validity, a flag or a
   bit of flags of a later library fails with -EOPNOTSUPP instead, so that
@@ -208,7 +284,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   with -EINVAL. A call that turns a feature off takes one that this
   library doesn't have, which is off anyway, and so does
   uapi16_file_object_retain_features(), as an object has no fields of
-  it.
+  it. A struct of a later header that sets a field this library doesn't
+  know fails with -E2BIG, as copy_struct_from_user() does, for the same
+  reason.
 - Every setter takes its field away, with NULL or with the NONE or
   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
   getter stores a value for an object without the field, with that

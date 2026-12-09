@@ -197,16 +197,17 @@ struct Manifest {
 }
 
 impl Manifest {
-    /// Reads the manifest `bytes`, which has no signature objects.
+    /// Reads the manifest `bytes`, which has no signature objects, so its
+    /// objects say what they say unverified.
     #[track_caller]
     fn read(bytes: &[u8]) -> Manifest {
         let mut reader = Reader::open(bytes);
         let root = match reader.next().map(Result::unwrap) {
-            Some(Object::Root(root)) => *root,
+            Some(Object::Root(root)) => RootObject::clone(root.unverified()),
             other => panic!("{:?}", other),
         };
         let files = reader.by_ref().map(|object| match object.unwrap() {
-            Object::File(file) => *file,
+            Object::File(file) => FileObject::clone(file.unverified()),
             other => panic!("{:?}", other),
         });
         Manifest {
@@ -965,6 +966,30 @@ fn check_refuses_a_hostile_manifest() {
     assert!(said.starts_with("standard input: manifest record 0: "), "{}", said);
 }
 
+/// The records of a manifest with `signatures` signature objects of pkcs7
+/// and of openpgp in turn, as many of each, behind the root.
+fn with_signatures(signatures: usize) -> Vec<&'static str> {
+    let openpgp = r#"{"mediaType":"application/vnd.uapi.16.signature","mechanism":"openpgp","data":"AAAA"}"#;
+    let mut records = vec![ROOT];
+    records.extend((0..signatures).map(|i| if i % 2 == 0 { SIGNATURE } else { openpgp }));
+    records.push(TRAILER);
+    records
+}
+
+/// check takes 16 signature objects, of any mechanism, and refuses a
+/// manifest with more, also without --verify, about the record of the one
+/// past them.
+#[test]
+fn check_refuses_too_many_signature_objects() {
+    let sixteen = sequence(&with_signatures(16));
+    Run::fed(&["check", "-"], &sixteen).silent();
+    let seventeen = sequence(&with_signatures(17));
+    assert_eq!(
+        Run::fed(&["check", "-"], &seventeen).failure(),
+        "standard input: manifest record 17: the reader takes no more signature objects than 16"
+    );
+}
+
 #[test]
 fn check_fails_cleanly_for_a_manifest_changed_anywhere() {
     let valid = sequence(&[
@@ -1181,7 +1206,8 @@ fn generate_signs_with_pkcs7() {
     // check doesn't say that Ed25519 needs 3.5.
     let (signed, mut objects) = signatures(&fs::read(&out).unwrap());
     objects[0].set_key(None);
-    let mut writer = Writer::begin_signatures(signed);
+    let mut writer = Writer::open(signed);
+    writer.begin_signatures().unwrap();
     writer.write_signature(&objects[0]).unwrap();
     let keyless = tmp.path("keyless");
     fs::write(&keyless, writer.finish().unwrap()).unwrap();
@@ -1193,6 +1219,26 @@ fn generate_signs_with_pkcs7() {
             keyless, ed_crt
         )
     );
+    // A key field that names none of the keys is another key's, and the
+    // signature decides nothing for check, so none verifies. An empty one
+    // names no key, and check tries the signature with every key.
+    for (key, verifies) in [(b"theirs".to_vec(), false), (Vec::new(), true)] {
+        let (signed, mut objects) = signatures(&fs::read(&out).unwrap());
+        objects[0].set_key(Some(key));
+        let mut writer = Writer::open(signed);
+        writer.begin_signatures().unwrap();
+        writer.write_signature(&objects[0]).unwrap();
+        let keyed = tmp.path("keyed");
+        fs::write(&keyed, writer.finish().unwrap()).unwrap();
+        let run = Run::of(&["check", "--verify", &ec_crt, &keyed]);
+        match verifies {
+            true => run.silent(),
+            false => assert_eq!(
+                run.failure(),
+                format!("{}: no pkcs7 signature verifies against the keys of {}", keyed, ec_crt)
+            ),
+        }
+    }
 }
 
 /// The signature object of the pkcs7 signature in PEM in the file `name`
@@ -1348,7 +1394,8 @@ fn signatures_count_over_the_digests_of_their_keys() {
     // the certificate of RSA-PSS as well.
     let (part, mut objects) = signatures(&fs::read(&signed).unwrap());
     objects[0].set_key(None);
-    let mut writer = Writer::begin_signatures(part);
+    let mut writer = Writer::open(part);
+    writer.begin_signatures().unwrap();
     writer.write_signature(&objects[0]).unwrap();
     let keyless = tmp.path("keyless");
     fs::write(&keyless, writer.finish().unwrap()).unwrap();
@@ -1389,6 +1436,16 @@ fn check_verifies_against_the_keys_it_is_given() {
             format!("{}: {}", path, said)
         );
     }
+    // A manifest with more signature objects than a reader takes is refused
+    // before any of them is judged.
+    fs::write(&path, sequence(&with_signatures(17))).unwrap();
+    assert_eq!(
+        Run::of(&["check", &verify, &path]).failure(),
+        format!(
+            "{}: manifest record 17: the reader takes no more signature objects than 16",
+            path
+        )
+    );
     // What is wrong with the manifest itself is found first.
     let said = Run::fed(&["check", &verify, "-"], &sequence(&[ROOT, r#"{"name":7}"#, TRAILER])).failure();
     assert_eq!(said, "standard input: manifest record 1: 'name' is not a string");
@@ -1591,6 +1648,43 @@ fn without_terminal(args: &[&str], input: &[u8]) -> Option<Run> {
     Some(run.wait_with_output().unwrap().into())
 }
 
+/// A certificate is read once, so one that comes through a pipe signs as
+/// one in a file does: the signer and the check of its signatures have
+/// what was read, for generate and for sign.
+#[test]
+fn signs_with_a_certificate_through_a_pipe() {
+    if !has_libcrypto("signs_with_a_certificate_through_a_pipe") {
+        return;
+    }
+    let tmp = TempDir::new("pipe");
+    let tree = tmp.tree();
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    let certificate = fs::read(&ec_crt).unwrap();
+    let piped = |args: &[&str]| Run::fed(args, &certificate).silent();
+    let generated = tmp.path("generated");
+    piped(&[
+        "generate",
+        "--private-key",
+        &ec_key,
+        "--certificate=/dev/stdin",
+        &tree,
+        &generated,
+    ]);
+    Run::of(&["check", "--verify", &ec_crt, &generated]).silent();
+    let unsigned = tmp.path("unsigned");
+    Run::of(&["generate", &tree, &unsigned]).silent();
+    let signed = tmp.path("signed");
+    piped(&[
+        "sign",
+        "--private-key",
+        &ec_key,
+        "--certificate=/dev/stdin",
+        &unsigned,
+        &signed,
+    ]);
+    Run::of(&["check", "--verify", &ec_crt, &signed]).silent();
+}
+
 #[test]
 fn sign_adds_signatures() {
     if !has_libcrypto("sign_adds_signatures") {
@@ -1657,6 +1751,30 @@ fn sign_adds_signatures() {
     let said = sign(&truncated, &out).failure();
     assert!(said.starts_with(&format!("{}: ", truncated)), "{}", said);
     assert!(!tmp.entries().contains(&"out".to_string()));
+}
+
+/// sign takes a manifest with 16 signature objects, as check does, and
+/// fails to add one more, as check would refuse it then. Nothing is left
+/// of OUT.
+#[test]
+fn sign_refuses_too_many_signature_objects() {
+    if !has_libcrypto("sign_refuses_too_many_signature_objects") {
+        return;
+    }
+    let tmp = TempDir::new("sign-too-many");
+    let (input, out) = (tmp.path("in"), tmp.path("out"));
+    let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
+    let sign = || Run::of(&["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &input, &out]);
+    fs::write(&input, sequence(&with_signatures(15))).unwrap();
+    sign().silent();
+    assert_eq!(signatures(&fs::read(&out).unwrap()).1.len(), 16);
+    Run::of(&["check", "--verify", &ec_crt, &out]).silent();
+    fs::rename(&out, &input).unwrap();
+    assert_eq!(
+        sign().failure(),
+        format!("{}: the writer writes no more signature objects than 16", out)
+    );
+    assert_eq!(tmp.entries(), ["in"]);
 }
 
 /// A record of nothing but whitespace, or of nothing at all, at the end of

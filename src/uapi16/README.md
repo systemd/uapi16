@@ -34,10 +34,14 @@ used at a given time (check_validity).
 
 Signature objects are read and written, but not verified or made: the
 library hands the bytes they sign to the caller, as it reads or writes
-them, and the caller verifies or signs them. The data of the files is
-read by the caller: uapi16 opens no file a manifest points to, fetches
-no URL and decodes nothing. A reader checks the literals a manifest
-carries as far as that takes no decoding.
+them, and the caller verifies or signs them. A reader counts the
+verdicts of the caller's verifier, so that it ends a manifest only where
+a signature checked out, and takes 16 signature objects at most. A
+writer writes no more, and refuses to finish without a signature what it
+handed to a signer, and a signature the caller's verifier didn't take.
+The data of the files is read by the caller: uapi16 opens no file a
+manifest points to, fetches no URL and decodes nothing. A reader checks
+the literals a manifest carries as far as that takes no decoding.
 
 uapi16 reads JSON with serde_json. If another crate in the same build
 turns on serde_json's arbitrary_precision feature, numbers are read
@@ -110,13 +114,15 @@ examples/ has eight programs that use it:
 - sorted.c writes a manifest record by record, in the order of the
   manifest.
 - signed.c writes a manifest with a signature object over what the
-  writer hands to its callback, reads it back, and checks the signature
-  against what the reader hands to its callback. Its signature is a
-  stand-in under the mechanism x-example, which vouches for nothing: a
-  real signer signs the signed part itself, as fsmanifest does with CMS,
-  and verifying it is up to the caller.
+  writer hands to its callback, which a verifier checks before the
+  writer writes it, and reads it back with a verifier, which the reader
+  hands the signed part and the signature. Its signature is a stand-in
+  under the mechanism x-example, which vouches for nothing: a real signer
+  signs the signed part itself, as fsmanifest does with CMS, and a real
+  verifier checks a real signature with keys of its own.
 - epoll.c reads a manifest in an event loop, from a pipe that does not
-  block, as far as each byte that comes takes it.
+  block, as far as each byte that comes takes it, and judges the
+  signature in the read that hands it out.
 - fed.c feeds a reader a manifest in pieces, as the write callback of a
   download hands it over.
 

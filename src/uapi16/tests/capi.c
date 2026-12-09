@@ -1043,7 +1043,7 @@ static uapi16_reader *open_reader(int fd) {
         uapi16_file_object *none = NULL;
 
         check_eq(lseek(fd, 0, SEEK_SET), 0);
-        check_eq(uapi16_reader_open(fd, NULL, NULL, &reader, NULL), 0);
+        check_eq(uapi16_reader_open(fd, &reader, NULL), 0);
         check(reader);
         check_eq(uapi16_reader_next(reader, &none, NULL), UAPI16_READ_ROOT);
         check(!none);
@@ -1132,15 +1132,261 @@ static void check_ends(uapi16_reader *reader) {
         check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_END);
 }
 
+/* What uapi16_writer_open(), uapi16_writer_set_signed_part_fn() where `fn`
+ * is not NULL, and uapi16_writer_begin() do together, for the tests of what
+ * a writer writes once it began: returns what the first of them that fails
+ * returns, with its error in `e`, and stores the writer in `ret_writer` only
+ * where they all worked. */
+static int new_and_begin(int fd, const uapi16_file_object *root, uapi16_signed_part_fn_t fn, void *userdata,
+                         uapi16_writer **ret_writer, uapi16_error **e) {
+        uapi16_writer *w = NULL;
+        int r;
+
+        r = uapi16_writer_open(fd, ret_writer ? &w : NULL, e);
+        if (r < 0)
+                return r;
+        if (fn)
+                r = uapi16_writer_set_signed_part_fn(w, fn, userdata);
+        if (r >= 0)
+                r = uapi16_writer_begin(w, root, e);
+        if (r < 0) {
+                uapi16_writer_free(w);
+                return r;
+        }
+        *ret_writer = w;
+        return r;
+}
+
+/* What uapi16_writer_open() and uapi16_writer_begin_signatures() do
+ * together, for a writer without a callback, as new_and_begin() has it. */
+static int new_behind(int fd, uapi16_writer **ret_writer, uapi16_error **e) {
+        uapi16_writer *w = NULL;
+        int r;
+
+        r = uapi16_writer_open(fd, ret_writer ? &w : NULL, e);
+        if (r < 0)
+                return r;
+        r = uapi16_writer_begin_signatures(w, e);
+        if (r < 0) {
+                uapi16_writer_free(w);
+                return r;
+        }
+        *ret_writer = w;
+        return r;
+}
+
 /* A writer of records that writes to `fd` and begins with the root `root`,
  * or with a new one for NULL. Whoever calls this leaves `fd` alone until the
  * writer is freed, but for looking at its size. */
 static uapi16_writer *begin_records(const uapi16_file_object *root, int fd) {
         uapi16_writer *w = NULL;
 
-        check_eq(uapi16_writer_begin(fd, root, NULL, NULL, &w, NULL), 0);
+        check_eq(uapi16_writer_open(fd, &w, NULL), 0);
         check(w);
+        check_eq(uapi16_writer_begin(w, root, NULL), 0);
         return w;
+}
+
+/* Where the two callbacks of a reader with a verifier note the pieces of the
+ * signed part they take: 'o' in `order` for the callback of
+ * uapi16_reader_set_signed_part_fn(), whose bytes go to `own`, and 'v' for
+ * the one of the verifier. The own one fails its piece `fail_at`, which
+ * counts from 1, with -EPERM. */
+struct piece_log {
+        char order[256], own[4096];
+        size_t n, own_size, own_pieces, fail_at;
+};
+
+/* The callback of uapi16_reader_set_signed_part_fn() of the test of the
+ * pair. */
+static int log_own(const void *data, size_t size, void *userdata) {
+        struct piece_log *log = userdata;
+
+        if (++log->own_pieces == log->fail_at)
+                return -EPERM;
+        check(log->n < sizeof(log->order) && log->own_size + size <= sizeof(log->own));
+        log->order[log->n++] = 'o';
+        memcpy(log->own + log->own_size, data, size);
+        log->own_size += size;
+        return 0;
+}
+
+/* What the verifier of a test keeps, which its callbacks get as userdata:
+ * the signed part it took, and each signature object it judged, as
+ * " MECHANISM:DATA" in `judged`. Its signed_part fails its piece `fail_at`,
+ * which counts from 1, with -EPERM, and notes each piece in `log` as well,
+ * where the test has one. Its verify judges as judge_verify() says. */
+struct judge {
+        char signed_part[4096], judged[1024];
+        size_t signed_size, pieces, fail_at, judged_size;
+        struct piece_log *log;
+        bool four;
+        unsigned signed_by;
+};
+
+/* The signed_part of a struct judge, which holds each piece to what a piece
+ * is: not empty, and no larger than a record. */
+static int judge_signed_part(const void *data, size_t size, void *userdata) {
+        struct judge *j = userdata;
+
+        check(size > 0 && size <= UAPI16_RECORD_SIZE_MAX);
+        if (++j->pieces == j->fail_at)
+                return -EPERM;
+        check(j->signed_size + size <= sizeof(j->signed_part));
+        memcpy(j->signed_part + j->signed_size, data, size);
+        j->signed_size += size;
+        if (j->log) {
+                check(j->log->n < sizeof(j->log->order));
+                j->log->order[j->log->n++] = 'v';
+        }
+        return 0;
+}
+
+/* The verify of a struct judge. It reads the signature object with the
+ * getters and judges it by its data: "good" is UAPI16_VERDICT_VERIFIED and
+ * "declined" UAPI16_VERDICT_DECLINED, "one" and "true" store 1, "nothing"
+ * stores nothing, "positive" is UAPI16_VERDICT_VERIFIED with a return of 7,
+ * "two" stores 2, which is no verdict, "EPERM" and "EINTR" fail with those,
+ * and anything else is UAPI16_VERDICT_BAD. A verifier of four keys that all
+ * have to sign, as the docs of uapi16_reader_set_verifier() have it, takes
+ * "good" as a signature that holds by the key it names, of the one byte 1 to
+ * 4, and says UAPI16_VERDICT_DECLINED for it until all four signed, and
+ * UAPI16_VERDICT_VERIFIED for the one that completes them. */
+static int judge_verify(const uapi16_signature_object *signature, void *userdata, uapi16_verdict_t *ret_verdict) {
+        struct judge *j = userdata;
+        const char *mechanism = NULL;
+        const void *data = NULL, *key = NULL;
+        size_t size = 0, key_size = 0;
+        char said[32] = "";
+        int n;
+
+        check_eq(*ret_verdict, UAPI16_VERDICT_BAD);
+        check_eq(uapi16_signature_object_mechanism(signature, &mechanism), 0);
+        if (uapi16_signature_object_data(signature, &data, &size) == 0) {
+                check(size < sizeof(said));
+                memcpy(said, data, size);
+        }
+        n = snprintf(j->judged + j->judged_size, sizeof(j->judged) - j->judged_size, " %s:%s", mechanism, said);
+        check(n > 0 && (size_t) n < sizeof(j->judged) - j->judged_size);
+        j->judged_size += (size_t) n;
+        if (j->four) {
+                uint8_t by;
+
+                if (strcmp(said, "good") != 0)
+                        return 0;
+                check_eq(uapi16_signature_object_key(signature, &key, &key_size), 0);
+                check_eq(key_size, 1);
+                by = *(const uint8_t *) key;
+                if (by < 1 || by > 4) {
+                        /* A signature by another key decides nothing. */
+                        *ret_verdict = UAPI16_VERDICT_DECLINED;
+                        return 0;
+                }
+                j->signed_by |= 1u << (by - 1);
+                /* Good, but only the signature that completes the four
+                 * decides. */
+                *ret_verdict = j->signed_by == 0xf ? UAPI16_VERDICT_VERIFIED : UAPI16_VERDICT_DECLINED;
+                return 0;
+        }
+        if (strcmp(said, "good") == 0)
+                *ret_verdict = UAPI16_VERDICT_VERIFIED;
+        else if (strcmp(said, "declined") == 0)
+                *ret_verdict = UAPI16_VERDICT_DECLINED;
+        else if (strcmp(said, "one") == 0)
+                *ret_verdict = 1;
+        else if (strcmp(said, "true") == 0)
+                *ret_verdict = true;
+        else if (strcmp(said, "positive") == 0) {
+                *ret_verdict = UAPI16_VERDICT_VERIFIED;
+                return 7;
+        } else if (strcmp(said, "two") == 0)
+                *ret_verdict = 2;
+        else if (strcmp(said, "EPERM") == 0)
+                return -EPERM;
+        else if (strcmp(said, "EINTR") == 0)
+                return -EINTR;
+        else if (strcmp(said, "nothing") != 0)
+                *ret_verdict = UAPI16_VERDICT_BAD;
+        return 0;
+}
+
+/* The callbacks of a struct judge as one table, which every reader of the
+ * tests shares, each with a struct judge of its own. */
+static const uapi16_verifier_ops_t judge_ops = {
+        .signed_part = judge_signed_part,
+        .verify = judge_verify,
+};
+
+/* A file without a name that holds the manifest of a file object "a" and
+ * the signature objects `signatures` behind it, up to NULL: each
+ * "MECHANISM:DATA", or "MECHANISM:DATA:KEY" for one with the key of the one
+ * byte KEY, a digit. */
+static int signed_by(const char *const *signatures) {
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_object("a");
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        int fd = scratch_file();
+
+        w = begin_records(NULL, fd);
+        check_eq(uapi16_writer_set_max_signatures(w, UINT64_MAX), 0);
+        check_eq(uapi16_writer_write_file(w, a, NULL), 0);
+        for (; *signatures; signatures++) {
+                _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
+                _cleanup_(freep) char *mechanism = strdup(*signatures);
+                char *data, *key;
+                uint8_t by;
+
+                check(mechanism);
+                data = strchr(mechanism, ':');
+                check(data);
+                *data++ = 0;
+                key = strchr(data, ':');
+                if (key)
+                        *key++ = 0;
+                check_eq(uapi16_signature_object_new(mechanism, &s), 0);
+                check_eq(uapi16_signature_object_set_data(s, data, strlen(data)), 0);
+                if (key) {
+                        by = (uint8_t) (*key - '0');
+                        check_eq(uapi16_signature_object_set_key(s, &by, 1), 0);
+                }
+                check_eq(uapi16_writer_write_signature(w, s, NULL), 0);
+        }
+        check_eq(uapi16_writer_finish(w, NULL), 0);
+        check_eq(lseek(fd, 0, SEEK_SET), 0);
+        return fd;
+}
+
+/* Reads the manifest in `fd` with a reader whose verifier is `j` of the `n`
+ * mechanisms `mechanisms`, with the verify flags `flags`, which passes over
+ * the signature objects with uapi16_reader_next(), or reads them with
+ * uapi16_reader_next_signature() where `handing_out` says so. Returns what
+ * the read that ended it returned, with its error in `e`. A reader that
+ * failed is ended, and never says -EAGAIN. */
+static int judged(int fd, const char *const *mechanisms, size_t n, uapi16_verify_flags_t flags, bool handing_out,
+                  struct judge *j, uapi16_error **e) {
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        int r;
+
+        check_eq(lseek(fd, 0, SEEK_SET), 0);
+        check_eq(uapi16_reader_open(fd, &reader, NULL), 0);
+        check_eq(uapi16_reader_set_verifier(reader, mechanisms, n, &judge_ops, sizeof(judge_ops), j), 0);
+        check_eq(uapi16_reader_set_verify_flags(reader, flags), 0);
+        while ((r = uapi16_reader_next(reader, &o, e)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
+                ;
+        if (r == UAPI16_READ_SIGNATURES_BEGIN) {
+                if (handing_out)
+                        while ((r = uapi16_reader_next_signature(reader, &s, e)) == UAPI16_READ_SIGNATURE)
+                                ;
+                else
+                        r = uapi16_reader_next(reader, &o, e);
+        }
+        if (r < 0) {
+                check(r != -EAGAIN);
+                check_eq(uapi16_reader_next(reader, &o, NULL), -ESTALE);
+                check_eq(uapi16_reader_next_signature(reader, &s, NULL), -ESTALE);
+        }
+        return r;
 }
 
 /* The example of the description of the API: the manifest of a directory
@@ -1854,7 +2100,7 @@ static void test_error_places(void) {
 
         check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
         reader = open_reader(manifest);
-        check_eq(uapi16_reader_new(NULL, NULL, &fed), 0);
+        check_eq(uapi16_reader_new(&fed), 0);
         records = begin_records(NULL, written);
         begun = size_of(written);
         check_eq(uapi16_signature_object_new("openpgp", &signature), 0);
@@ -1875,11 +2121,11 @@ static void test_error_places(void) {
                 check_eq(uapi16_manifest_writer_add_object(w, file, &e), -EINVAL);
                 check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), -EINVAL);
                 check_eq(uapi16_manifest_writer_finish(w, &report, &e), -EINVAL);
-                check_eq(uapi16_reader_open(manifest, NULL, NULL, &no_reader, &e), -EINVAL);
+                check_eq(uapi16_reader_open(manifest, &no_reader, &e), -EINVAL);
                 check_eq(uapi16_reader_next(reader, &no_object, &e), -EINVAL);
                 check_eq(uapi16_reader_next_signature(reader, &no_signature, &e), -EINVAL);
                 check_eq(uapi16_reader_feed(fed, RS, 1, &taken, &e), -EINVAL);
-                check_eq(uapi16_writer_begin(fd, NULL, NULL, NULL, &no_records, &e), -EINVAL);
+                check_eq(new_and_begin(fd, NULL, NULL, NULL, &no_records, &e), -EINVAL);
                 check_eq(uapi16_writer_write_file(records, file, &e), -EINVAL);
                 check_eq(uapi16_writer_write_signature(records, signature, &e), -EINVAL);
                 check_eq(uapi16_writer_finish(records, &e), -EINVAL);
@@ -1891,8 +2137,8 @@ static void test_error_places(void) {
                  * at: a negative descriptor fails with EBADF otherwise, and
                  * a name that is none with the rule it breaks. */
                 check_eq(uapi16_manifest_writer_open(o, -1, &none, &e), -EINVAL);
-                check_eq(uapi16_reader_open(-1, NULL, NULL, &no_reader, &e), -EINVAL);
-                check_eq(uapi16_writer_begin(-1, NULL, NULL, NULL, &no_records, &e), -EINVAL);
+                check_eq(uapi16_reader_open(-1, &no_reader, &e), -EINVAL);
+                check_eq(new_and_begin(-1, NULL, NULL, NULL, &no_records, &e), -EINVAL);
                 check_eq(uapi16_file_object_new("a//b", &no_object, &e), -EINVAL);
                 check(e == holds[i]);
                 check(!none && !report && !no_reader && !no_records && !no_object && !no_signature);
@@ -1962,7 +2208,7 @@ static void test_memory(void) {
         char *lent = strdup(text);
 
         check(lent);
-        check_eq(uapi16_reader_open_memory(lent, strlen(lent), NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open_memory(lent, strlen(lent), &reader, &e), 0);
         read_root(reader);
         check_str(name_of(root_of(reader)), "");
         a = next_object(reader, "a");
@@ -1976,13 +2222,13 @@ static void test_memory(void) {
 
         /* No bytes are no manifest, which the first read finds, and NULL
          * with a size is no bytes. */
-        check_eq(uapi16_reader_open_memory(NULL, 0, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open_memory(NULL, 0, &reader, &e), 0);
         check_eq(read_first(reader, &e), -EBADMSG);
         check_eq(uapi16_error_kind(e), UAPI16_ERROR_MANIFEST);
         e = uapi16_error_free(e);
         reader = uapi16_reader_free(reader);
-        check_misuse(uapi16_reader_open_memory(NULL, 1, NULL, NULL, &reader, &e), &e, EINVAL);
-        check_misuse(uapi16_reader_open_memory(text, strlen(text), NULL, NULL, NULL, &e), &e, EINVAL);
+        check_misuse(uapi16_reader_open_memory(NULL, 1, &reader, &e), &e, EINVAL);
+        check_misuse(uapi16_reader_open_memory(text, strlen(text), NULL, &e), &e, EINVAL);
         check(!reader);
 }
 
@@ -2015,18 +2261,18 @@ static void test_error_messages(void) {
 
         /* Those of calls that are not valid, which only C has, say what is
          * wrong with them. */
-        check_eq(uapi16_reader_open(-1, NULL, NULL, &none, &e), -EBADF);
+        check_eq(uapi16_reader_open(-1, &none, &e), -EBADF);
         check_str(uapi16_error_message(e), "a descriptor is negative, which is no descriptor");
         check(!none);
         e = uapi16_error_free(e);
-        check_eq(uapi16_reader_open(fd, NULL, NULL, NULL, &e), -EINVAL);
+        check_eq(uapi16_reader_open(fd, NULL, &e), -EINVAL);
         check(strstr(uapi16_error_message(e), "NULL"));
         e = uapi16_error_free(e);
 
         /* A field that only the root has, on another object, in the record
          * it would have been and in none yet. */
         check_eq(uapi16_file_object_set_fs_label(x, "label"), 0);
-        check_eq(uapi16_writer_begin(out, root, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(out, root, NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, x, &e), -EBADMSG);
         check_str(uapi16_error_message(e),
                   "manifest record 1 (x): 'fsLabel' is only permitted on the root file object");
@@ -2044,7 +2290,7 @@ static void test_error_messages(void) {
          * record of the root and in none yet. */
         w = uapi16_writer_free(w);
         check_eq(uapi16_file_object_set_size(root, 5), 0);
-        check_eq(uapi16_writer_begin(out, root, NULL, NULL, &w, &e), -EBADMSG);
+        check_eq(new_and_begin(out, root, NULL, NULL, &w, &e), -EBADMSG);
         check_str(uapi16_error_message(e), "manifest record 0: 'size' is not permitted on the root file object");
         check_eq(uapi16_error_record_number(e, &record), 0);
         check_eq(record, 0);
@@ -2547,13 +2793,13 @@ static void test_errors(void) {
         /* UAPI16_ERROR_IO: a system call failed, with its errno. A manifest
          * can't be read from a directory, which the first read finds, and
          * none can be written to a descriptor that is open for reading. */
-        check_eq(uapi16_reader_open(tree, NULL, NULL, &no_reader, &e), 0);
+        check_eq(uapi16_reader_open(tree, &no_reader, &e), 0);
         r = read_first(no_reader, &e);
         check_error(r, e, UAPI16_ERROR_IO, EISDIR, NULL, CHECK_RECORD);
         check_record(e, 0);
         e = uapi16_error_free(e);
         no_reader = uapi16_reader_free(no_reader);
-        r = uapi16_writer_begin(file, NULL, NULL, NULL, &no_records, &e);
+        r = new_and_begin(file, NULL, NULL, NULL, &no_records, &e);
         check_error(r, e, UAPI16_ERROR_IO, EBADF, NULL, CHECK_RECORD);
         e = uapi16_error_free(e);
         r = write_manifest(o, file, tree, UAPI16_ADD_NONE, &report, &e);
@@ -2927,7 +3173,7 @@ static void test_too_large(void) {
         memcpy(text, head, sizeof(head) - 1);
         memcpy(text + sizeof(head) - 1, value, RECORD_MAX);
         memcpy(text + sizeof(head) - 1 + RECORD_MAX, tail, sizeof(tail) - 1);
-        check_eq(uapi16_reader_open_memory(text, text_size, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open_memory(text, text_size, &reader, &e), 0);
         read_root(reader);
         r = uapi16_reader_next(reader, &none, &e);
         check(!none);
@@ -3401,7 +3647,7 @@ static void test_descriptors(void) {
 
         /* The same for a writer of records, which writes every record
          * before its call returns. */
-        check_eq(uapi16_writer_begin(records, NULL, NULL, NULL, &writer, NULL), 0);
+        check_eq(new_and_begin(records, NULL, NULL, NULL, &writer, NULL), 0);
         check_eq(open_descriptors(), before);
         begun = size_of(records);
         check(begun > 0);
@@ -3420,7 +3666,7 @@ static void test_descriptors(void) {
         /* One that is freed before it finished leaves its descriptor open,
          * with the records it wrote, and the caller writes on behind
          * them. */
-        check_eq(uapi16_writer_begin(nothing, NULL, NULL, NULL, &writer, NULL), 0);
+        check_eq(new_and_begin(nothing, NULL, NULL, NULL, &writer, NULL), 0);
         check_eq(uapi16_writer_write_file(writer, file, NULL), 0);
         unfinished = size_of(nothing);
         check(unfinished > 0 && unfinished < listed_size);
@@ -3437,7 +3683,7 @@ static void test_descriptors(void) {
          * once the reader is freed, and the caller reads it again from its
          * start. */
         check_eq(lseek(records, 0, SEEK_SET), 0);
-        check_eq(uapi16_reader_open(records, NULL, NULL, &reader, NULL), 0);
+        check_eq(uapi16_reader_open(records, &reader, NULL), 0);
         check_eq(open_descriptors(), before);
         read_root(reader);
         only = next_object(reader, "file");
@@ -3452,7 +3698,7 @@ static void test_descriptors(void) {
 
         /* So it is once a reader is freed that did not read to the end. */
         check_eq(lseek(records, 0, SEEK_SET), 0);
-        check_eq(uapi16_reader_open(records, NULL, NULL, &reader, NULL), 0);
+        check_eq(uapi16_reader_open(records, &reader, NULL), 0);
         reader = uapi16_reader_free(reader);
         check_open(records);
         check_eq(open_descriptors(), before);
@@ -3470,10 +3716,10 @@ static void test_descriptors(void) {
         check_eq(uapi16_manifest_writer_create_at(o, out, "listed", &w, NULL), -EEXIST);
         check_eq(uapi16_manifest_writer_create_at(for_partitions, out, "new", &w, NULL), -EINVAL);
         check_eq(uapi16_manifest_writer_open(for_partitions, kept, &w, NULL), -EINVAL);
-        check_eq(uapi16_reader_open(nothing, NULL, NULL, &reader, NULL), 0);
+        check_eq(uapi16_reader_open(nothing, &reader, NULL), 0);
         check_eq(read_first(reader, NULL), -EBADMSG);
         reader = uapi16_reader_free(reader);
-        check_eq(uapi16_writer_begin(nothing, sized, NULL, NULL, &writer, NULL), -EBADMSG);
+        check_eq(new_and_begin(nothing, sized, NULL, NULL, &writer, NULL), -EBADMSG);
         check(!w && !reader && !writer);
         check_open(out);
         check_open(kept);
@@ -3544,13 +3790,13 @@ static void test_no_descriptors(void) {
         /* A reader reads its manifest from the descriptor of the caller,
          * and a writer of records writes to it: no duplicate is made, which
          * there is no room for. */
-        check_eq(uapi16_reader_open(manifest, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open(manifest, &reader, &e), 0);
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
         check_str(name_of(got), "a");
         check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_END);
         reader = uapi16_reader_free(reader);
-        check_eq(uapi16_writer_begin(written, NULL, NULL, NULL, &records, &e), 0);
+        check_eq(new_and_begin(written, NULL, NULL, NULL, &records, &e), 0);
         check_eq(uapi16_writer_write_file(records, file, &e), 0);
         check_eq(uapi16_writer_finish(records, &e), 0);
         records = uapi16_writer_free(records);
@@ -3560,10 +3806,10 @@ static void test_no_descriptors(void) {
         /* A call that is not valid fails for that. */
         check_misuse(uapi16_manifest_writer_open(o, -1, &none, &e), &e, EBADF);
         check_misuse(uapi16_manifest_writer_open(o, fd, NULL, &e), &e, EINVAL);
-        check_misuse(uapi16_reader_open(-1, NULL, NULL, &no_reader, &e), &e, EBADF);
-        check_misuse(uapi16_reader_open(manifest, NULL, NULL, NULL, &e), &e, EINVAL);
-        check_misuse(uapi16_writer_begin(-1, NULL, NULL, NULL, &no_records, &e), &e, EBADF);
-        check_misuse(uapi16_writer_begin(fd, file, NULL, NULL, &no_records, &e), &e, EINVAL);
+        check_misuse(uapi16_reader_open(-1, &no_reader, &e), &e, EBADF);
+        check_misuse(uapi16_reader_open(manifest, NULL, &e), &e, EINVAL);
+        check_misuse(new_and_begin(-1, NULL, NULL, NULL, &no_records, &e), &e, EBADF);
+        check_misuse(new_and_begin(fd, file, NULL, NULL, &no_records, &e), &e, EINVAL);
         check(!none && !no_reader && !no_records);
 
         /* Options with a feature of partitions make no writer, whatever
@@ -3785,7 +4031,7 @@ static void test_signals(void) {
         if (pid == 0) {
                 check_eq(sigaction(SIGPIPE, &by_default, NULL), 0);
                 unblock_signal(SIGPIPE, NULL);
-                (void) uapi16_writer_begin(pipe_fds[1], NULL, NULL, NULL, &broken, NULL);
+                (void) new_and_begin(pipe_fds[1], NULL, NULL, NULL, &broken, NULL);
                 _exit(EXIT_SUCCESS);
         }
         check_eq(waitpid(pid, &status, 0), pid);
@@ -3828,7 +4074,7 @@ static void test_signals(void) {
         check_eq(sigaction(SIGALRM, &count, &old_alarm), 0);
         save_signals(&during);
         check_eq(setitimer(ITIMER_REAL, &often, NULL), 0);
-        r = uapi16_writer_begin(pipe_fds[1], root_of(source), NULL, NULL, &copy, &e);
+        r = new_and_begin(pipe_fds[1], root_of(source), NULL, NULL, &copy, &e);
         while (r == 0) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
 
@@ -3863,7 +4109,7 @@ static void test_signals(void) {
         check_eq(sigaction(SIGALRM, &count, &old_alarm), 0);
         save_signals(&during);
         check_eq(setitimer(ITIMER_REAL, &often, NULL), 0);
-        r = uapi16_reader_open(pipe_fds[0], NULL, NULL, &piped, &e);
+        r = uapi16_reader_open(pipe_fds[0], &piped, &e);
         while (r >= 0) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
 
@@ -3895,7 +4141,7 @@ static void test_signals(void) {
         r = write_manifest(o, pipe_fds[1], tree, UAPI16_ADD_NONE, &report, &e);
         check_error(r, e, UAPI16_ERROR_IO, EPIPE, NULL, 0);
         e = uapi16_error_free(e);
-        r = uapi16_writer_begin(pipe_fds[1], NULL, NULL, NULL, &broken, &e);
+        r = new_and_begin(pipe_fds[1], NULL, NULL, NULL, &broken, &e);
         check_signals(&during);
         check_eq(sigaction(SIGPIPE, &old_pipe, NULL), 0);
         check_error(r, e, UAPI16_ERROR_IO, EPIPE, NULL, CHECK_RECORD);
@@ -3937,6 +4183,7 @@ struct forked {
 /* What a child can do with the objects of its parent: nothing but read
  * what can't fail, and free. */
 static void check_child(const struct forked *p) {
+        static const char *const pkcs7[] = { "pkcs7" };
         static const uapi16_uuid_t uuid = { .bytes = { 1 } };
         static const uapi16_http_header_t accept = { .name = "Accept", .value = "*/*" };
         static const uapi16_http_header_t no_name = { .name = NULL, .value = "*/*" };
@@ -3967,6 +4214,12 @@ static void check_child(const struct forked *p) {
         const uapi16_contents_object *lent = NULL;
         const char *name = NULL, *text = NULL;
         const uapi16_file_object *root = NULL;
+        /* The verifier ops of a later header, which set a field this
+         * library doesn't know. */
+        struct {
+                uapi16_verifier_ops_t ops;
+                const void *later;
+        } later = { .ops = judge_ops, .later = &later };
         uapi16_read_only_t read_only = 77;
         uapi16_order_t order = 77;
         uapi16_validity_t validity = 77;
@@ -4007,11 +4260,11 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_set_order(p->root, 2), -EOPNOTSUPP);
         check_eq(uapi16_file_object_order(p->root, NULL), -EINVAL);
         check_eq(uapi16_manifest_options_set_sync(NULL, true), -EINVAL);
-        check_misuse(uapi16_reader_open(-1, NULL, NULL, &no_reader, &e), &e, EBADF);
+        check_misuse(uapi16_reader_open(-1, &no_reader, &e), &e, EBADF);
         check_misuse(uapi16_reader_next(p->reader, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_reader_next_signature(p->signing, NULL, &e), &e, EINVAL);
-        check_misuse(uapi16_writer_begin(-1, p->root, NULL, NULL, &no_records, &e), &e, EBADF);
-        check_misuse(uapi16_writer_begin(fd, p->hello, NULL, NULL, &no_records, &e), &e, EINVAL);
+        check_misuse(new_and_begin(-1, p->root, NULL, NULL, &no_records, &e), &e, EBADF);
+        check_misuse(new_and_begin(fd, p->hello, NULL, NULL, &no_records, &e), &e, EINVAL);
         check_misuse(uapi16_writer_write_file(p->records, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_writer_write_signature(p->records, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_writer_finish(NULL, &e), &e, EINVAL);
@@ -4086,8 +4339,8 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_manifest_options_set_sync(p->o, true), -ECHILD);
         check_misuse(uapi16_manifest_writer_create_at(p->o, p->out, "child", &none, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_open(p->o, fd, &none, &e), &e, ECHILD);
-        check_misuse(uapi16_writer_begin(fd, p->root, NULL, NULL, &no_records, &e), &e, ECHILD);
-        check_misuse(uapi16_writer_begin(fd, p->reader_root, NULL, NULL, &no_records, &e), &e, ECHILD);
+        check_misuse(new_and_begin(fd, p->root, NULL, NULL, &no_records, &e), &e, ECHILD);
+        check_misuse(new_and_begin(fd, p->reader_root, NULL, NULL, &no_records, &e), &e, ECHILD);
 
         /* The features of the options are looked at after the process as
          * well: options with a feature of partitions fail for the process
@@ -4101,15 +4354,17 @@ static void check_child(const struct forked *p) {
          * one that takes nothing more fails for the process here. */
         check_misuse(uapi16_manifest_writer_add_object(p->created, p->hello, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_finish(p->created, &no_report, &e), &e, ECHILD);
+        check_misuse(uapi16_manifest_writer_finish_unsigned(p->created, &no_report, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_add_object(p->opened, p->hello, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_finish(p->opened, &no_report, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_add_object(p->finished, p->hello, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_finish(p->finished, &no_report, &e), &e, ECHILD);
+        check_misuse(uapi16_manifest_writer_finish_unsigned(p->finished, &no_report, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_add_tree(p->created, p->tree, UAPI16_ADD_NONE, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_add_tree(p->finished, p->tree, UAPI16_ADD_NONE, &e), &e, ECHILD);
-        check_misuse(uapi16_manifest_writer_finish_signed_part(p->opened, keep_piece, NULL, &no_report, &e), &e,
-                     ECHILD);
-        check_misuse(uapi16_manifest_writer_finish_signed_part(p->finished, NULL, NULL, &no_report, &e), &e, ECHILD);
+        check_misuse(uapi16_manifest_writer_finish_signed_part(p->opened, &no_report, &e), &e, ECHILD);
+        check_eq(uapi16_manifest_writer_set_signed_part_fn(p->opened, keep_piece, NULL), -ECHILD);
+        check_misuse(uapi16_manifest_writer_finish_signed_part(p->finished, &no_report, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_add_signature(p->opened, p->signature, &e), &e, ECHILD);
         check_eq(uapi16_manifest_writer_add_object(p->created, p->hello, NULL), -ECHILD);
         check(!no_report);
@@ -4131,10 +4386,15 @@ static void check_child(const struct forked *p) {
         /* A writer of records writes nothing here. */
         check_misuse(uapi16_writer_write_file(p->records, p->hello, &e), &e, ECHILD);
         check_misuse(uapi16_writer_write_signature(p->records, p->signature, &e), &e, ECHILD);
+        check_misuse(uapi16_writer_begin(p->records, NULL, &e), &e, ECHILD);
+        check_misuse(uapi16_writer_begin(p->records, p->hello, &e), &e, EINVAL);
+        check_misuse(uapi16_writer_begin_signatures(p->records, &e), &e, ECHILD);
         check_misuse(uapi16_writer_finish(p->records, &e), &e, ECHILD);
+        check_misuse(uapi16_writer_finish_unsigned(p->records, &e), &e, ECHILD);
         check_misuse(uapi16_writer_write_file(p->finished_records, p->hello, &e), &e, ECHILD);
         check_misuse(uapi16_writer_write_signature(p->finished_records, p->signature, &e), &e, ECHILD);
         check_misuse(uapi16_writer_finish(p->finished_records, &e), &e, ECHILD);
+        check_misuse(uapi16_writer_finish_unsigned(p->finished_records, &e), &e, ECHILD);
 
         /* A signature object is not changed here, and its extension fields
          * are not read. A list that is not valid fails for that first. */
@@ -4356,6 +4616,23 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_contents_object_file(p->contents, &text), -ECHILD);
         check_eq(uapi16_contents_object_literal(p->contents, &value, &size), -ECHILD);
         check_eq(uapi16_reader_root(p->reader, &root), -ECHILD);
+        /* So do the calls that configure a reader or a writer, also on one
+         * that takes nothing more. */
+        check_eq(uapi16_reader_set_max_signatures(p->reader, 1), -ECHILD);
+        check_eq(uapi16_reader_set_max_signatures(p->fed, 1), -ECHILD);
+        check_eq(uapi16_reader_set_signed_part_fn(p->fed, keep_piece, NULL), -ECHILD);
+        check_eq(uapi16_reader_set_verify_flags(p->reader, UAPI16_VERIFY_NONE), -ECHILD);
+        check_eq(uapi16_reader_set_verifier(p->fed, pkcs7, 1, &judge_ops, sizeof(judge_ops), NULL), -ECHILD);
+        /* What they are given is checked first: -EINVAL, then -EOPNOTSUPP
+         * and -E2BIG. */
+        check_eq(uapi16_reader_set_verify_flags(p->fed, UINT64_C(1) << 1), -EOPNOTSUPP);
+        check_eq(uapi16_reader_set_verifier(p->fed, NULL, 1, &later.ops, sizeof(later), NULL), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(p->fed, pkcs7, 1, &later.ops, sizeof(later), NULL), -E2BIG);
+        check_eq(uapi16_writer_set_max_signatures(p->records, 1), -ECHILD);
+        check_eq(uapi16_writer_set_signed_part_fn(p->records, keep_piece, NULL), -ECHILD);
+        check_eq(uapi16_writer_set_max_signatures(p->finished_records, 1), -ECHILD);
+        check_eq(uapi16_manifest_writer_set_max_signatures(p->created, 1), -ECHILD);
+        check_eq(uapi16_manifest_writer_set_max_signatures(p->finished, 1), -ECHILD);
         check_eq(uapi16_file_object_order(p->root, &order), -ECHILD);
         check_eq(uapi16_file_object_order(p->reader_root, &order), -ECHILD);
         check(!text && small == 77 && read_only == 77);
@@ -4393,8 +4670,8 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_sha256_context_finish(sha, &hash), 0);
         check_hash(&hash, SHA256_OF_ABC);
         check_eq(uapi16_manifest_writer_open(mine, fd, &writer, &e), 0);
-        check_eq(uapi16_writer_begin(written, NULL, NULL, NULL, &records, &e), 0);
-        check_eq(uapi16_reader_open(manifest, NULL, NULL, &reader, &e), 0);
+        check_eq(new_and_begin(written, NULL, NULL, NULL, &records, &e), 0);
+        check_eq(uapi16_reader_open(manifest, &reader, &e), 0);
         check_eq(uapi16_file_object_new("child", &own, &e), 0);
         check(!e);
 
@@ -4465,7 +4742,7 @@ static void check_child(const struct forked *p) {
         check_misuse(uapi16_manifest_writer_add_object(writer, p->root, &e), &e, ECHILD);
         check_misuse(uapi16_writer_write_file(records, p->hello, &e), &e, ECHILD);
         check_misuse(uapi16_writer_write_signature(records, p->signature, &e), &e, ECHILD);
-        check_misuse(uapi16_writer_begin(fd, p->root, NULL, NULL, &no_records, &e), &e, ECHILD);
+        check_misuse(new_and_begin(fd, p->root, NULL, NULL, &no_records, &e), &e, ECHILD);
         check_eq(uapi16_manifest_writer_add_object(writer, p->hello, NULL), -ECHILD);
         check_eq(uapi16_writer_write_file(records, p->hello, NULL), -ECHILD);
         check(!no_records);
@@ -4613,7 +4890,7 @@ static void test_fork(void) {
         signing = open_reader(with_signature);
         got = next_object(signing, "a");
         got = uapi16_file_object_free(got);
-        check_eq(uapi16_reader_new(NULL, NULL, &fed), 0);
+        check_eq(uapi16_reader_new(&fed), 0);
         check_eq(uapi16_reader_next(signing, &got, &e), UAPI16_READ_SIGNATURES_BEGIN);
 
         /* A writer of records that has written one, and one that is
@@ -5059,10 +5336,11 @@ static void test_scratch_files_of_a_signed_part(void) {
                         if (scratch[i])
                                 held[n++] = fcntl(i, F_DUPFD_CLOEXEC, 0);
                 if (fails) {
-                        r = uapi16_manifest_writer_finish_signed_part(w, keep_piece, &failing, NULL, &e);
+                        check_eq(uapi16_manifest_writer_set_signed_part_fn(w, keep_piece, &failing), 0);
+                        r = uapi16_manifest_writer_finish_signed_part(w, NULL, &e);
                         check_error(r, e, UAPI16_ERROR_CALLBACK, EPERM, NULL, 0);
                 } else {
-                        check_eq(uapi16_manifest_writer_finish_signed_part(w, NULL, NULL, NULL, &e), 0);
+                        check_eq(uapi16_manifest_writer_finish_signed_part(w, NULL, &e), 0);
                 }
                 for (size_t i = 0; i < n; i++) {
                         check(held[i] >= 0);
@@ -7932,7 +8210,7 @@ static void test_extensions(void) {
         check_eq(uapi16_manifest_writer_add_object(w, o, NULL), 0);
         check_eq(uapi16_manifest_writer_add_object(w, first, NULL), 0);
         check_eq(uapi16_manifest_writer_add_object(w, second, NULL), 0);
-        check_eq(uapi16_manifest_writer_finish_signed_part(w, NULL, NULL, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(w, NULL, NULL), 0);
         check_eq(uapi16_manifest_writer_add_signature(w, s, NULL), 0);
         check_eq(uapi16_manifest_writer_add_signature(w, other, NULL), 0);
         check_eq(uapi16_manifest_writer_finish(w, NULL, NULL), 0);
@@ -8116,7 +8394,7 @@ static void test_largest_numbers(void) {
                 _cleanup_(closep) int refused_fd = manifest_file(refused_roots[i].text);
                 uapi16_reader *none = NULL;
 
-                check_eq(uapi16_reader_open(refused_fd, NULL, NULL, &none, &e), 0);
+                check_eq(uapi16_reader_open(refused_fd, &none, &e), 0);
                 check_eq(read_first(none, &e), -EBADMSG);
                 none = uapi16_reader_free(none);
                 check_str(problem_name(e), "fieldRange");
@@ -8136,7 +8414,7 @@ static void test_largest_numbers(void) {
         check_eq(uapi16_file_object_valid_until_usec(root_of(reader), &number), 0);
         check_eq(number, UINT64_MAX - 1);
         check_eq(uapi16_file_object_set_valid_until_usec(root, number), 0);
-        check_eq(uapi16_writer_begin(out, root, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(out, root, NULL, NULL, &w, &e), 0);
         a = next_object(reader, "a");
         check_eq(uapi16_file_object_mtime_nsec(a, &number), 0);
         check_eq(number, UINT64_MAX - 1);
@@ -8188,7 +8466,7 @@ static void test_largest_numbers(void) {
         check_eq(uapi16_file_object_valid_until_usec(a, &number), -ENODATA);
         check_eq(uapi16_file_object_major(b, &number), -ENODATA);
         check_eq(uapi16_file_object_minor(b, &number), -ENODATA);
-        check_eq(uapi16_writer_begin(other, root, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(other, root, NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, a, &e), 0);
         check(!e);
 }
@@ -8663,9 +8941,9 @@ static void test_roots(void) {
                         check_eq(uapi16_file_object_set_gpt_named_flags(refused, grow), 0);
                         break;
                 }
-                r = uapi16_writer_begin(refused_to, refused, NULL, NULL, &none, &e);
+                r = new_and_begin(refused_to, refused, NULL, NULL, &none, &e);
                 check_refused(r, &e, "fieldNotPermitted", "", only_files_have[i]);
-                check_eq(uapi16_writer_begin(refused_to, refused, NULL, NULL, &none, NULL), -EBADMSG);
+                check_eq(new_and_begin(refused_to, refused, NULL, NULL, &none, NULL), -EBADMSG);
                 check(!none);
         }
         check_eq(size_of(refused_to), 0);
@@ -8682,9 +8960,9 @@ static void test_roots(void) {
 
                 check_eq(uapi16_file_object_set_dos_attributes(both, FLAGS(DOS_HIDDEN, DOS_HIDDEN)), 0);
                 check_eq(uapi16_file_object_set_gpt_label(both, "label"), 0);
-                r = uapi16_writer_begin(refused_to, both, NULL, NULL, &none, &e);
+                r = new_and_begin(refused_to, both, NULL, NULL, &none, &e);
                 check_refused(r, &e, "fieldNotPermitted", "", "gptLabel");
-                check_eq(uapi16_reader_open(fd, NULL, NULL, &refusing, &e), 0);
+                check_eq(uapi16_reader_open(fd, &refusing, &e), 0);
                 r = read_first(refusing, &e);
                 check_refused(r, &e, "fieldNotPermitted", "", "gptLabel");
                 refusing = uapi16_reader_free(refusing);
@@ -8692,7 +8970,7 @@ static void test_roots(void) {
         }
 
         /* What is no root is none for a writer of records to begin with. */
-        check_misuse(uapi16_writer_begin(refused_to, other, NULL, NULL, &none, &e), &e, EINVAL);
+        check_misuse(new_and_begin(refused_to, other, NULL, NULL, &none, &e), &e, EINVAL);
         check(!none);
         check_eq(size_of(refused_to), 0);
 
@@ -8768,7 +9046,7 @@ static void test_roots(void) {
          * with every field. The flag the root said was cleared is one the
          * manifest says by its features, as it says the other flags. */
         check_eq(set_root_features(root, FEATURES_OF_TREES), 0);
-        check_eq(uapi16_writer_begin(written, root, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(written, root, NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, plain, &e), 0);
         check_eq(uapi16_writer_finish(w, &e), 0);
         w = uapi16_writer_free(w);
@@ -9040,9 +9318,9 @@ static void test_root_adds(void) {
 
         /* A writer of records does not begin with that root either, for
          * the same field of the same file, and writes nothing. */
-        r = uapi16_writer_begin(bare_fd, unlisted, NULL, NULL, &none, &e);
+        r = new_and_begin(bare_fd, unlisted, NULL, NULL, &none, &e);
         check_refused(r, &e, "unlistedFeature", "", "fatSerial");
-        check_eq(uapi16_writer_begin(bare_fd, unlisted, NULL, NULL, &none, NULL), -EBADMSG);
+        check_eq(new_and_begin(bare_fd, unlisted, NULL, NULL, &none, NULL), -EBADMSG);
         check(!none);
         check_eq(size_of(bare_fd), 0);
 
@@ -9180,7 +9458,7 @@ static void test_root_adds(void) {
                 check_manifest(listed_text, listed_size);
                 check(!!strstr(listed_text, read_roots[i].written) == read_roots[i].of_a_tree);
 
-                check_eq(uapi16_writer_begin(to, got, NULL, NULL, &records, &e), 0);
+                check_eq(new_and_begin(to, got, NULL, NULL, &records, &e), 0);
                 check_eq(uapi16_writer_finish(records, &e), 0);
                 records = uapi16_writer_free(records);
                 text = read_all(to, &text_size);
@@ -9508,7 +9786,7 @@ static void test_partitions(void) {
          * label, as well. A copy of the manifest is the same bytes. */
         check_eq(uapi16_file_object_set_gpt_label(d, ""), 0);
         check_eq(set_root_features(root, partitions), 0);
-        check_eq(uapi16_writer_begin(written, root, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(written, root, NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, a, &e), 0);
         check_eq(uapi16_writer_write_file(w, b, &e), 0);
         check_eq(uapi16_writer_write_file(w, c, &e), 0);
@@ -9555,7 +9833,7 @@ static void test_partitions(void) {
         reader = open_reader(written);
         check_eq(uapi16_file_object_gpt_disk_uuid(root_of(reader), &read_uuid), 0);
         check_eq(memcmp(&read_uuid, &disk_uuid, sizeof(read_uuid)), 0);
-        check_eq(uapi16_writer_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
         read = next_object(reader, "a");
         check_gpt(read, &esp);
         check_eq(uapi16_writer_write_file(w, read, &e), 0);
@@ -9641,7 +9919,7 @@ static void test_repart_partitions(void) {
                                                   UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM)),
                  0);
         check_eq(uapi16_file_object_set_order(root, UAPI16_ORDER_NONE), 0);
-        check_eq(uapi16_writer_begin(written, root, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(written, root, NULL, NULL, &w, &e), 0);
         for (size_t i = 0; i < ELEMENTSOF(partitions); i++) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *p = make_object(partitions[i].name);
 
@@ -9708,7 +9986,7 @@ static void test_filled_in_partitions(void) {
         check_stated(a, features_none());
 
         /* Written back as it was read, to the same bytes. */
-        check_eq(uapi16_writer_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, a, &e), 0);
         check_eq(uapi16_writer_finish(w, &e), 0);
         w = uapi16_writer_free(w);
@@ -9725,7 +10003,7 @@ static void test_filled_in_partitions(void) {
         /* A regular file made a directory has no flags of a partition to
          * refuse. */
         check_eq(uapi16_file_object_set_type(a, S_IFDIR), 0);
-        check_eq(uapi16_writer_begin(other, root_of(reader), NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(other, root_of(reader), NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, a, &e), 0);
         w = uapi16_writer_free(w);
         check_eq(uapi16_file_object_set_type(a, S_IFREG), 0);
@@ -9734,10 +10012,10 @@ static void test_filled_in_partitions(void) {
          * records none. Where it does, gptFlags that are not there are 0,
          * which contradicts it. */
         check_eq(uapi16_file_object_set_read_only(a, UAPI16_READ_ONLY_YES), 0);
-        check_eq(uapi16_writer_begin(other, read_only, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(other, read_only, NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, a, &e), 0);
         w = uapi16_writer_free(w);
-        check_eq(uapi16_writer_begin(other, root_of(reader), NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(other, root_of(reader), NULL, NULL, &w, &e), 0);
         r = uapi16_writer_write_file(w, a, &e);
         check_refused(r, &e, "contradiction", "a", "readOnly");
         w = uapi16_writer_free(w);
@@ -9756,7 +10034,7 @@ static void test_filled_in_partitions(void) {
         check_stated(root, FEATURES(UAPI16_FEATURE_FS_LABEL));
         check_eq(set_root_features(root, features), 0);
         check_eq(uapi16_file_object_set_order(root, UAPI16_ORDER_NONE), 0);
-        check_eq(uapi16_writer_begin(set, root, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(set, root, NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, a, &e), 0);
         check_eq(uapi16_writer_finish(w, &e), 0);
         written = read_all(set, &size);
@@ -9812,7 +10090,7 @@ static void test_handed_back_partitions(void) {
         check_eq(uapi16_file_object_set_gpt_named_flags(a, named), 0);
         check(states(a, UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM));
         check_stated(a, FEATURES(UAPI16_FEATURE_GPT_FLAG_NO_AUTO, UAPI16_FEATURE_GPT_FLAG_GROW_FILE_SYSTEM));
-        check_eq(uapi16_writer_begin(refused_to, root, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(refused_to, root, NULL, NULL, &w, &e), 0);
         r = uapi16_writer_write_file(w, a, &e);
         check_refused(r, &e, "unlistedFeature", "a", "gptFlagGrowFileSystem");
         w = uapi16_writer_free(w);
@@ -9820,7 +10098,7 @@ static void test_handed_back_partitions(void) {
         /* gptFlagNoAuto alone states that flag alone, and is written. */
         check_eq(uapi16_file_object_set_gpt_named_flags(a, FLAGS(UAPI16_GPT_FLAG_NO_AUTO, UAPI16_GPT_FLAG_NO_AUTO)), 0);
         check_stated(a, FEATURES(UAPI16_FEATURE_GPT_FLAG_NO_AUTO));
-        check_eq(uapi16_writer_begin(out, root, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(out, root, NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, a, &e), 0);
         check_eq(uapi16_writer_finish(w, &e), 0);
         written = read_all(out, &size);
@@ -10176,6 +10454,77 @@ static void test_refused_objects(void) {
         check(!e);
 }
 
+/* A writer of records writes nothing until it began: the calls that write
+ * fail with UAPI16_ERROR_INVALID_ARGUMENT before that, and change nothing,
+ * but for a finish, which ends the writer whatever it returns. Its
+ * configuration comes before. It begins once, with a root, which its
+ * callback gets as well, or behind a signed part, which a writer with a
+ * callback can't, as the callback would get nothing, and a root it refuses
+ * leaves it as it was. */
+static void test_writer_begins(void) {
+        _cleanup_(closep) int fd = scratch_file(), other = scratch_file();
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_object("a"), *refused = make_object("");
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *pkcs7 = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        struct pieces taken = { .size = 0 };
+
+        check_eq(uapi16_signature_object_new("pkcs7", &pkcs7), 0);
+        check_misuse(uapi16_writer_open(-1, &w, &e), &e, EBADF);
+        check_misuse(uapi16_writer_open(fd, NULL, &e), &e, EINVAL);
+        check_misuse(uapi16_writer_begin(NULL, NULL, &e), &e, EINVAL);
+        check_misuse(uapi16_writer_begin_signatures(NULL, &e), &e, EINVAL);
+
+        /* Nothing is written before it began. */
+        check_eq(uapi16_writer_open(fd, &w, &e), 0);
+        check_eq(uapi16_writer_set_signed_part_fn(w, keep_piece, &taken), 0);
+        check_misuse(uapi16_writer_write_file(w, a, &e), &e, EINVAL);
+        check_misuse(uapi16_writer_write_signature(w, pkcs7, &e), &e, EINVAL);
+        check_eq(uapi16_writer_set_max_signatures(w, 1), 0);
+        check_eq(size_of(fd), 0);
+        /* A root it refuses is not written: a device number is for a
+         * device. */
+        check_eq(uapi16_file_object_set_minor(refused, 1), 0);
+        check_eq(uapi16_writer_begin(w, refused, &e), -EBADMSG);
+        e = uapi16_error_free(e);
+        check_eq(size_of(fd), 0);
+        check_eq(taken.size, 0);
+        check_eq(uapi16_writer_begin(w, NULL, &e), 0);
+        check(size_of(fd) > 0);
+        check_eq(taken.size, size_of(fd));
+        /* It begins once. */
+        check_misuse(uapi16_writer_begin(w, NULL, &e), &e, EINVAL);
+        check_misuse(uapi16_writer_begin_signatures(w, &e), &e, EINVAL);
+        check_eq(uapi16_writer_write_file(w, a, &e), 0);
+        check_eq(uapi16_writer_write_signature(w, pkcs7, &e), 0);
+        check_eq(uapi16_writer_finish(w, &e), 0);
+        w = uapi16_writer_free(w);
+
+        /* Behind a signed part, once, and not with a callback, which would
+         * get nothing. */
+        check_eq(uapi16_writer_open(other, &w, &e), 0);
+        check_eq(uapi16_writer_set_signed_part_fn(w, keep_piece, &taken), 0);
+        check_misuse(uapi16_writer_begin_signatures(w, &e), &e, EINVAL);
+        w = uapi16_writer_free(w);
+        check_eq(uapi16_writer_open(other, &w, &e), 0);
+        check_eq(uapi16_writer_begin_signatures(w, &e), 0);
+        check_misuse(uapi16_writer_begin_signatures(w, &e), &e, EINVAL);
+        check_misuse(uapi16_writer_begin(w, NULL, &e), &e, EINVAL);
+        w = uapi16_writer_free(w);
+
+        /* A finish of a writer that did not begin fails, and ends it. */
+        check_eq(uapi16_writer_open(other, &w, &e), 0);
+        check_misuse(uapi16_writer_finish(w, &e), &e, EINVAL);
+        check_eq(uapi16_writer_finish(w, NULL), -EINVAL);
+        check_ended(uapi16_writer_begin(w, NULL, &e), &e);
+        check_eq(uapi16_writer_set_max_signatures(w, 1), -ESTALE);
+        w = uapi16_writer_free(w);
+        check_eq(uapi16_writer_open(other, &w, &e), 0);
+        check_misuse(uapi16_writer_finish_unsigned(w, &e), &e, EINVAL);
+        check_ended(uapi16_writer_begin_signatures(w, &e), &e);
+        check_eq(size_of(other), 0);
+}
+
 /*
  * The writer of records begins a manifest with the features and the order
  * of its options, and writes every record before its call returns. It
@@ -10226,10 +10575,10 @@ static void test_records(void) {
 
         /* A writer of records needs a descriptor and a place to go to,
          * and no call that is not valid writes anything. */
-        check_misuse(uapi16_writer_begin(written, NULL, NULL, NULL, NULL, &e), &e, EINVAL);
-        check_eq(uapi16_writer_begin(written, NULL, NULL, NULL, NULL, NULL), -EINVAL);
+        check_misuse(new_and_begin(written, NULL, NULL, NULL, NULL, &e), &e, EINVAL);
+        check_eq(new_and_begin(written, NULL, NULL, NULL, NULL, NULL), -EINVAL);
         for (size_t i = 0; i < ELEMENTSOF(no_descriptors); i++)
-                check_misuse(uapi16_writer_begin(no_descriptors[i], NULL, NULL, NULL, &none, &e), &e, EBADF);
+                check_misuse(new_and_begin(no_descriptors[i], NULL, NULL, NULL, &none, &e), &e, EBADF);
         check(!none);
         check_eq(size_of(written), 0);
         check(!uapi16_writer_free(NULL));
@@ -10237,7 +10586,7 @@ static void test_records(void) {
         /* It begins with the root, a new one here, which says nothing but
          * what a new root says: the default features and the code point
          * order. */
-        check_eq(uapi16_writer_begin(written, NULL, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(written, NULL, NULL, NULL, &w, &e), 0);
         check(w && !e);
         before = size_of(written);
         check(before > 0);
@@ -10354,7 +10703,8 @@ static void test_records(void) {
          * with what they sign: all that was written before the first of
          * them. */
         check_eq(lseek(written, 0, SEEK_SET), 0);
-        check_eq(uapi16_reader_open(written, keep_piece, &taken, &reader, NULL), 0);
+        check_eq(uapi16_reader_open(written, &reader, NULL), 0);
+        check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &taken), 0);
         read_root(reader);
         check_recorded(root_of(reader), FEATURES(DEFAULT_FEATURES));
         check_eq(order_of(root_of(reader)), UAPI16_ORDER_CODEPOINT);
@@ -10405,7 +10755,7 @@ static void test_records(void) {
 
         /* A writer of records that is freed before it finished leaves no
          * trailer, and a reader takes what it wrote as incomplete. */
-        check_eq(uapi16_writer_begin(unfinished, NULL, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(unfinished, NULL, NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, a, &e), 0);
         w = uapi16_writer_free(w);
         reader = open_reader(unfinished);
@@ -10574,7 +10924,7 @@ static void test_copies(void) {
          * records and its order. */
         reader = open_reader(original);
         check_recorded(root_of(reader), features);
-        check_eq(uapi16_writer_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
         for (;;) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
                 int r = uapi16_reader_next(reader, &file, &e);
@@ -10665,7 +11015,7 @@ static void test_no_order(void) {
          * as they come. It lets the name through that comes twice with
          * another one in between, and refuses the three it can tell without
          * an order. What it refuses is not written. */
-        check_eq(uapi16_writer_begin(unsorted, root, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(unsorted, root, NULL, NULL, &w, &e), 0);
         check(w && !e);
         for (size_t i = 0; i < ELEMENTSOF(steps); i++) {
                 _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_object(steps[i].name);
@@ -10693,7 +11043,7 @@ static void test_no_order(void) {
         check(!strstr(text, "\"order\""));
         reader = open_reader(unsorted);
         check_eq(order_of(root_of(reader)), UAPI16_ORDER_NONE);
-        check_eq(uapi16_writer_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
         for (size_t i = 0; i < ELEMENTSOF(unordered_names); i++) {
                 check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
                 check_str(name_of(got), unordered_names[i]);
@@ -10730,7 +11080,7 @@ static void test_no_order(void) {
 
                 if (i == 2)
                         check_eq(uapi16_file_object_set_order(root, UAPI16_ORDER_CODEPOINT), 0);
-                check_eq(uapi16_writer_begin(sorted, given, NULL, NULL, &w, &e), 0);
+                check_eq(new_and_begin(sorted, given, NULL, NULL, &w, &e), 0);
                 for (size_t j = 0; j < ELEMENTSOF(steps); j++) {
                         _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_object(steps[j].name);
                         size_t before = size_of(sorted);
@@ -10814,10 +11164,10 @@ static void test_reading(void) {
         int r;
 
         /* A reader needs a descriptor and a place to go to. */
-        check_misuse(uapi16_reader_open(plain, NULL, NULL, NULL, &e), &e, EINVAL);
-        check_eq(uapi16_reader_open(plain, NULL, NULL, NULL, NULL), -EINVAL);
+        check_misuse(uapi16_reader_open(plain, NULL, &e), &e, EINVAL);
+        check_eq(uapi16_reader_open(plain, NULL, NULL), -EINVAL);
         for (size_t i = 0; i < ELEMENTSOF(no_descriptors); i++)
-                check_misuse(uapi16_reader_open(no_descriptors[i], NULL, NULL, &none, &e), &e, EBADF);
+                check_misuse(uapi16_reader_open(no_descriptors[i], &none, &e), &e, EBADF);
         check(!none);
         check(!uapi16_reader_free(NULL));
 
@@ -10831,7 +11181,7 @@ static void test_reading(void) {
          * manifest has no signature objects: a caller that asks is told
          * that the manifest ended, as often as it asks, and keeps the
          * object it has, as it is. */
-        check_eq(uapi16_reader_open(plain, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open(plain, &reader, &e), 0);
         check(reader && !e);
         check_eq(uapi16_reader_root(reader, &root), -ENODATA);
         check(!root);
@@ -10872,7 +11222,7 @@ static void test_reading(void) {
 
         /* Signature objects that are passed over: the file objects end
          * where they begin, and the next call reads on to the trailer. */
-        check_eq(uapi16_reader_open(passed, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open(passed, &reader, &e), 0);
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
@@ -10881,7 +11231,7 @@ static void test_reading(void) {
         reader = uapi16_reader_free(reader);
 
         /* Signature objects that are read, each once, up to the trailer. */
-        check_eq(uapi16_reader_open(taken, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open(taken, &reader, &e), 0);
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
@@ -10896,7 +11246,7 @@ static void test_reading(void) {
         reader = uapi16_reader_free(reader);
 
         /* One that is read, and the rest passed over. */
-        check_eq(uapi16_reader_open(one, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open(one, &reader, &e), 0);
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
@@ -10911,7 +11261,7 @@ static void test_reading(void) {
         /* A file object after a signature object is one that no signature
          * covers. A reader that reads the signature objects refuses it,
          * and takes nothing more. */
-        check_eq(uapi16_reader_open(late, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open(late, &reader, &e), 0);
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
@@ -10933,7 +11283,7 @@ static void test_reading(void) {
         reader = uapi16_reader_free(reader);
 
         /* So does one that passes over them. */
-        check_eq(uapi16_reader_open(late_passed, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open(late_passed, &reader, &e), 0);
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
@@ -10950,7 +11300,7 @@ static void test_reading(void) {
         /* A manifest that ends without its trailer is not complete: after
          * its file objects, and after its signature objects, read or
          * passed over. */
-        check_eq(uapi16_reader_open(cut, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open(cut, &reader, &e), 0);
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
@@ -10958,7 +11308,7 @@ static void test_reading(void) {
         check_read_ended(uapi16_reader_next(reader, &file, &e), &e, NO_RECORD, NULL, SAID_NO_TRAILER);
         check_read_ended(uapi16_reader_next_signature(reader, &signature, &e), &e, NO_RECORD, NULL, SAID_NO_TRAILER);
         reader = uapi16_reader_free(reader);
-        check_eq(uapi16_reader_open(cut_taken, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open(cut_taken, &reader, &e), 0);
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
@@ -10969,7 +11319,7 @@ static void test_reading(void) {
         check_read_ended(uapi16_reader_next_signature(reader, &signature, &e), &e, NO_RECORD, NULL, SAID_NO_TRAILER);
         check_read_ended(uapi16_reader_next(reader, &file, &e), &e, NO_RECORD, NULL, SAID_NO_TRAILER);
         reader = uapi16_reader_free(reader);
-        check_eq(uapi16_reader_open(cut_passed, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open(cut_passed, &reader, &e), 0);
         read_root(reader);
         check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
         file = uapi16_file_object_free(file);
@@ -11011,7 +11361,7 @@ static void test_no_blocking(void) {
 
         /* An empty pipe makes a reader, which has nothing to read yet, not
          * even the root, and then half of the record of the root. */
-        check_eq(uapi16_reader_open(from, NULL, NULL, &reader, &e), 0);
+        check_eq(uapi16_reader_open(from, &reader, &e), 0);
         check_eq(uapi16_reader_next(reader, &file, &e), -EAGAIN);
         check(!e && !file);
         check_eq(uapi16_reader_next(reader, &file, &e), -EAGAIN);
@@ -11222,21 +11572,21 @@ static void test_manifests(void) {
          * and one whose root has what only another file object has. Making
          * the reader reads nothing, and so finds none of that. A reader that
          * failed so takes nothing more. */
-        check_eq(uapi16_reader_open(empty_file, NULL, NULL, &none, &e), 0);
+        check_eq(uapi16_reader_open(empty_file, &none, &e), 0);
         check_broken(read_first(none, &e), &e, "empty");
         check_read_ended(read_first(none, &e), &e, NO_RECORD, NULL, "manifest contains no objects");
         none = uapi16_reader_free(none);
-        check_eq(uapi16_reader_open(no_separator, NULL, NULL, &none, &e), 0);
+        check_eq(uapi16_reader_open(no_separator, &none, &e), 0);
         r = read_first(none, &e);
         check_record(e, 0);
         check_broken(r, &e, "recordSeparator");
         none = uapi16_reader_free(none);
-        check_eq(uapi16_reader_open(no_manifest, NULL, NULL, &none, &e), 0);
+        check_eq(uapi16_reader_open(no_manifest, &none, &e), 0);
         r = read_first(none, &e);
         check_record(e, 0);
         check_broken(r, &e, "mediaType");
         none = uapi16_reader_free(none);
-        check_eq(uapi16_reader_open(root_with_size, NULL, NULL, &none, &e), 0);
+        check_eq(uapi16_reader_open(root_with_size, &none, &e), 0);
         r = read_first(none, &e);
         check_record(e, 0);
         check_str(uapi16_error_field(e), "size");
@@ -11247,7 +11597,7 @@ static void test_manifests(void) {
         check_broken(r, &e, "fieldNotPermitted");
         check_eq(uapi16_reader_root(none, &(const uapi16_file_object *) { NULL }), -ENODATA);
         none = uapi16_reader_free(none);
-        check_eq(uapi16_reader_open(empty_file, NULL, NULL, &none, NULL), 0);
+        check_eq(uapi16_reader_open(empty_file, &none, NULL), 0);
         check_eq(read_first(none, NULL), -EBADMSG);
         none = uapi16_reader_free(none);
 
@@ -11423,7 +11773,7 @@ static void test_validity(void) {
 
                 reader = open_reader(fd);
                 check_eq(order_of(root_of(reader)), i == 0 ? UAPI16_ORDER_NONE : UAPI16_ORDER_CODEPOINT);
-                check_eq(uapi16_writer_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
+                check_eq(new_and_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
                 for (size_t j = 0; j < ELEMENTSOF(inside); j++) {
                         file = next_object(reader, inside[j].name);
                         r = uapi16_file_object_check_validity(file, inside[j].before, &e);
@@ -11537,7 +11887,7 @@ static void test_validity(void) {
 
                 /* What a writer of records writes, a reader reads back. */
                 check_eq(uapi16_file_object_set_order(root, UAPI16_ORDER_NONE), 0);
-                check_eq(uapi16_writer_begin(written, root, NULL, NULL, &w, &e), 0);
+                check_eq(new_and_begin(written, root, NULL, NULL, &w, &e), 0);
                 check_eq(uapi16_writer_write_file(w, a, &e), 0);
                 check_eq(uapi16_writer_finish(w, &e), 0);
                 w = uapi16_writer_free(w);
@@ -11969,7 +12319,7 @@ static void check_no_manifest(int fd) {
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
-        int r = uapi16_reader_open(fd, NULL, NULL, &reader, &e);
+        int r = uapi16_reader_open(fd, &reader, &e);
 
         while (r >= 0) {
                 r = uapi16_reader_next(reader, &o, &e);
@@ -11992,7 +12342,7 @@ static void failed_write_to_a_pipe(size_t size, int least) {
         in = ends[0];
         out = ends[1];
         check(fcntl(out, F_SETPIPE_SZ, sysconf(_SC_PAGESIZE)) > 0);
-        check_eq(uapi16_writer_begin(out, NULL, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(out, NULL, NULL, NULL, &w, &e), 0);
         check(fill_writer(w, size, EAGAIN, in, &written) >= least);
         w = uapi16_writer_free(w);
         check_eq(bytes_in(in), written);
@@ -12017,7 +12367,7 @@ static int failed_write_in_namespace(const char *target, uid_t uid, gid_t gid) {
         check(dir >= 0);
         out = openat(dir, "manifest", O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
         check(out >= 0);
-        check_eq(uapi16_writer_begin(out, NULL, NULL, NULL, &w, &e), 0);
+        check_eq(new_and_begin(out, NULL, NULL, NULL, &w, &e), 0);
         check(fill_writer(w, UAPI16_NAME_MAX, ENOSPC, out, &written) >= FILL_RECORDS_MIN);
         w = uapi16_writer_free(w);
         check_eq(bytes_in(out), written);
@@ -12532,14 +12882,14 @@ static void test_error_records(void) {
         /* The root is record 0: an error about a first record that is no
          * root of a manifest, and one about a root with a field that only
          * another file object has. */
-        check_eq(uapi16_reader_open(no_manifest, NULL, NULL, &none, &e), 0);
+        check_eq(uapi16_reader_open(no_manifest, &none, &e), 0);
         check_eq(read_first(none, &e), -EBADMSG);
         none = uapi16_reader_free(none);
         check(e);
         check_eq(uapi16_error_record_number(e, &record), 0);
         check_eq(record, 0);
         e = uapi16_error_free(e);
-        check_eq(uapi16_reader_open(sized_root, NULL, NULL, &none, &e), 0);
+        check_eq(uapi16_reader_open(sized_root, &none, &e), 0);
         check_eq(read_first(none, &e), -EBADMSG);
         none = uapi16_reader_free(none);
         record = 77;
@@ -12588,12 +12938,12 @@ static void test_error_records(void) {
          * written, and no writer is made. */
         check_eq(set_root_features(root, FEATURES(UAPI16_FEATURE_MODE)), 0);
         check_eq(uapi16_file_object_set_size(root, 1), 0);
-        r = uapi16_writer_begin(written, root, NULL, NULL, &records, &e);
+        r = new_and_begin(written, root, NULL, NULL, &records, &e);
         check_record(e, 0);
         check_refused(r, &e, "fieldNotPermitted", "", "size");
         check_eq(retain_features(root, features_none()), 0);
         check_eq(uapi16_file_object_set_fs_label(root, "label"), 0);
-        r = uapi16_writer_begin(written, root, NULL, NULL, &records, &e);
+        r = new_and_begin(written, root, NULL, NULL, &records, &e);
         check_record(e, 0);
         check_refused(r, &e, "unlistedFeature", "", "fsLabel");
         check(!records);
@@ -12604,7 +12954,7 @@ static void test_error_records(void) {
          * with a field that only the root has. The writer is as it was, so
          * the next one that is refused has that number as well. */
         check_eq(retain_features(root, features_none()), 0);
-        check_eq(uapi16_writer_begin(written, root, NULL, NULL, &records, &e), 0);
+        check_eq(new_and_begin(written, root, NULL, NULL, &records, &e), 0);
         check_eq(uapi16_writer_write_file(records, given, &e), 0);
         check_eq(uapi16_file_object_set_name(given, "a", &e), 0);
         r = uapi16_writer_write_file(records, given, &e);
@@ -12804,6 +13154,1199 @@ static void test_signatures(void) {
 
         /* Freeing returns NULL, and takes NULL. */
         check(!uapi16_signature_object_free(NULL));
+}
+
+/* A file without a name that holds the manifest of a root with `n`
+ * signature objects, of the mechanisms pkcs7, openpgp and x-other in
+ * turn. */
+static int with_signatures(size_t n) {
+        static const char *const mechanisms[] = { "pkcs7", "openpgp", "x-other" };
+        _cleanup_(freep) char *text = NULL;
+        size_t size = 0;
+        FILE *f = open_memstream(&text, &size);
+
+        check(f);
+        check(fputs(ROOT_WITHOUT_ORDER, f) >= 0);
+        for (size_t i = 0; i < n; i++)
+                check(fprintf(f, RS "{\"mechanism\":\"%s\",\"mediaType\":\"" UAPI16_SIGNATURE_MEDIA_TYPE "\"}\n",
+                              mechanisms[i % ELEMENTSOF(mechanisms)]) > 0);
+        check(fputs(TRAILER, f) >= 0);
+        check_eq(fclose(f), 0);
+        return manifest_file(text);
+}
+
+/* Reads the manifest in `fd` with a reader that takes `max` signature
+ * objects at most, or the default number where `set` is false, and
+ * returns what the read after its signature objects returned, with its
+ * error in `e`. How many signature objects the reader handed out goes to
+ * `ret_count`. */
+static int read_signatures(int fd, bool set, uint64_t max, size_t *ret_count, uapi16_error **e) {
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        int r;
+
+        check_eq(lseek(fd, 0, SEEK_SET), 0);
+        check_eq(uapi16_reader_open(fd, &reader, NULL), 0);
+        if (set)
+                check_eq(uapi16_reader_set_max_signatures(reader, max), 0);
+        *ret_count = 0;
+        check_eq(uapi16_reader_next(reader, &o, e), UAPI16_READ_ROOT);
+        while ((r = uapi16_reader_next(reader, &o, e)) == UAPI16_READ_FILE)
+                ;
+        if (r == UAPI16_READ_SIGNATURES_BEGIN)
+                while ((r = uapi16_reader_next_signature(reader, &s, e)) == UAPI16_READ_SIGNATURE)
+                        ++*ret_count;
+        if (r < 0) {
+                /* The reader is ended, and never says -EAGAIN. */
+                check_eq(uapi16_reader_next(reader, &o, NULL), -ESTALE);
+                check_eq(uapi16_reader_next_signature(reader, &s, NULL), -ESTALE);
+        }
+        return r;
+}
+
+/* A reader takes 16 signature objects unless it is told otherwise, before
+ * its first read, of any mechanism, and the read of one more fails with
+ * UAPI16_ERROR_TOO_MANY_SIGNATURES about its record, which ends the reader.
+ * The writers write as many, refuse one more about the record it would
+ * have been, and go on as if they had not been given it. */
+static void test_too_many_signatures(void) {
+        _cleanup_(closep) int none = with_signatures(0), one = with_signatures(1), sixteen = with_signatures(16),
+                              seventeen = with_signatures(17), forty = with_signatures(40), written = scratch_file();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *sorting = NULL;
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *pkcs7 = NULL, *openpgp = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_object("a"), *nothing = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        size_t count = 77, fed = 0;
+        int r;
+
+        check_eq(read_signatures(sixteen, false, 0, &count, &e), UAPI16_READ_END);
+        check(count == 16 && !e);
+        r = read_signatures(seventeen, false, 0, &count, &e);
+        check_error(r, e, UAPI16_ERROR_TOO_MANY_SIGNATURES, E2BIG, NULL, CHECK_RECORD);
+        check_record(e, 17);
+        check_str(uapi16_error_message(e), "manifest record 17: the reader takes no more signature objects than 16");
+        check_eq(count, 16);
+        e = uapi16_error_free(e);
+        /* 1, 0 and UINT64_MAX. */
+        check_eq(read_signatures(one, true, 1, &count, &e), UAPI16_READ_END);
+        check(count == 1 && !e);
+        r = read_signatures(one, true, 0, &count, &e);
+        check_error(r, e, UAPI16_ERROR_TOO_MANY_SIGNATURES, E2BIG, NULL, CHECK_RECORD);
+        check_record(e, 1);
+        check_eq(count, 0);
+        e = uapi16_error_free(e);
+        check_eq(read_signatures(none, true, 0, &count, &e), UAPI16_READ_END);
+        check_eq(read_signatures(forty, true, UINT64_MAX, &count, &e), UAPI16_READ_END);
+        check(count == 40 && !e);
+        r = read_signatures(forty, true, 39, &count, &e);
+        check_error(r, e, UAPI16_ERROR_TOO_MANY_SIGNATURES, E2BIG, NULL, CHECK_RECORD);
+        check_record(e, 40);
+        e = uapi16_error_free(e);
+
+        /* A reader is configured before its first read, whatever that
+         * returned, -EAGAIN as well. A read that is not valid reads
+         * nothing, and neither does a feed. */
+        check_eq(uapi16_reader_set_max_signatures(NULL, 1), -EINVAL);
+        check_eq(lseek(sixteen, 0, SEEK_SET), 0);
+        check_eq(uapi16_reader_open(sixteen, &reader, NULL), 0);
+        check_eq(uapi16_reader_set_max_signatures(reader, 1), 0);
+        check_eq(uapi16_reader_set_max_signatures(reader, 1), 0);
+        check_misuse(uapi16_reader_next(reader, NULL, &e), &e, EINVAL);
+        check_eq(uapi16_reader_set_max_signatures(reader, 2), 0);
+        check_eq(uapi16_reader_next(reader, &nothing, NULL), UAPI16_READ_ROOT);
+        check_eq(uapi16_reader_set_max_signatures(reader, 16), -EINVAL);
+        check_eq(uapi16_reader_next(reader, &nothing, NULL), UAPI16_READ_SIGNATURES_BEGIN);
+        check_eq(uapi16_reader_next(reader, &nothing, NULL), -E2BIG);
+        check_eq(uapi16_reader_set_max_signatures(reader, 16), -EINVAL);
+        reader = uapi16_reader_free(reader);
+        check_eq(uapi16_reader_new(&reader), 0);
+        check_eq(uapi16_reader_feed(reader, RS, 1, &fed, NULL), 0);
+        check_eq(fed, 1);
+        check_eq(uapi16_reader_set_max_signatures(reader, 1), 0);
+        check_eq(uapi16_reader_next(reader, &nothing, NULL), -EAGAIN);
+        check_eq(uapi16_reader_set_max_signatures(reader, 2), -EINVAL);
+        check(!nothing);
+
+        /* A writer of records refuses the one past the most about the
+         * record it would have been, and goes on: a file object can still
+         * follow it. */
+        check_eq(uapi16_signature_object_new("pkcs7", &pkcs7), 0);
+        check_eq(uapi16_signature_object_new("openpgp", &openpgp), 0);
+        check_eq(uapi16_writer_set_max_signatures(NULL, 1), -EINVAL);
+        w = begin_records(NULL, written);
+        check_eq(uapi16_writer_set_max_signatures(w, 0), 0);
+        r = uapi16_writer_write_signature(w, pkcs7, &e);
+        check_error(r, e, UAPI16_ERROR_TOO_MANY_SIGNATURES, E2BIG, NULL, CHECK_RECORD);
+        check_record(e, 1);
+        check_str(uapi16_error_message(e), "manifest record 1: the writer writes no more signature objects than 0");
+        e = uapi16_error_free(e);
+        check_eq(uapi16_writer_write_file(w, a, NULL), 0);
+        check_eq(uapi16_writer_set_max_signatures(w, 1), 0);
+        check_eq(uapi16_writer_write_signature(w, pkcs7, NULL), 0);
+        r = uapi16_writer_write_signature(w, openpgp, &e);
+        check_error(r, e, UAPI16_ERROR_TOO_MANY_SIGNATURES, E2BIG, NULL, CHECK_RECORD);
+        check_record(e, 3);
+        e = uapi16_error_free(e);
+        check_eq(uapi16_writer_set_max_signatures(w, 2), -EINVAL);
+        check_eq(uapi16_writer_finish(w, NULL), 0);
+        check_eq(uapi16_writer_set_max_signatures(w, 2), -ESTALE);
+        w = uapi16_writer_free(w);
+        check_eq(read_signatures(written, false, 0, &count, &e), UAPI16_READ_END);
+        check_eq(count, 1);
+
+        /* A manifest writer takes how many before its signed part and
+         * after it. The same signature object again is not added and
+         * doesn't count. */
+        check_eq(uapi16_manifest_writer_set_max_signatures(NULL, 1), -EINVAL);
+        for (int before = 0; before < 2; before++) {
+                sorting = open_writer(o);
+                if (before)
+                        check_eq(uapi16_manifest_writer_set_max_signatures(sorting, 1), 0);
+                check_eq(uapi16_manifest_writer_finish_signed_part(sorting, NULL, NULL), 0);
+                if (!before)
+                        check_eq(uapi16_manifest_writer_set_max_signatures(sorting, 1), 0);
+                check_eq(uapi16_manifest_writer_add_signature(sorting, pkcs7, NULL), 0);
+                check_eq(uapi16_manifest_writer_add_signature(sorting, pkcs7, NULL), 0);
+                r = uapi16_manifest_writer_add_signature(sorting, openpgp, &e);
+                check_error(r, e, UAPI16_ERROR_TOO_MANY_SIGNATURES, E2BIG, NULL, CHECK_RECORD);
+                check_record(e, 2);
+                e = uapi16_error_free(e);
+                check_eq(uapi16_manifest_writer_set_max_signatures(sorting, 2), -EINVAL);
+                check_eq(uapi16_manifest_writer_finish(sorting, NULL, NULL), 0);
+                check_eq(uapi16_manifest_writer_set_max_signatures(sorting, 2), -ESTALE);
+                sorting = uapi16_manifest_writer_free(sorting);
+        }
+}
+
+/* The verifier of a caller in C: its callbacks with its mechanisms and its
+ * userdata, set once, before the first read, whose ops are read by their
+ * size, as copy_struct_from_user() reads a struct, and whose mechanisms are
+ * copied. The read that reaches the trailer returns UAPI16_READ_END only
+ * where a signature object of its mechanisms got UAPI16_VERDICT_VERIFIED,
+ * which no return 0, 1 or true says by accident, also where the signature
+ * objects are passed over, and fails with UAPI16_ERROR_UNSIGNED, before
+ * UAPI16_ERROR_NOT_VERIFIED, otherwise, which ends the reader. The verifier
+ * judges each signature object of its mechanisms as the call that consumes
+ * it runs, in the order of the manifest, until the end is decided. One
+ * that fails fails that call, and ends the reader. */
+static void test_verifiers(void) {
+        static const char *const pkcs7[] = { "pkcs7" }, *const both[] = { "pkcs7", "openpgp" };
+        static const char *const twice[] = { "pkcs7", "pkcs7" }, *const null_one[] = { NULL };
+        static const char *const noncharacter[] = { "pkcs7\xef\xbf\xbe" }, *const not_utf8[] = { "pkcs\xff" };
+        _cleanup_(closep) int verified = signed_by((const char *const[]) {
+                "pkcs7:bad", "x-other:good", "pkcs7:declined", "pkcs7:good", "pkcs7:good", NULL });
+        _cleanup_(closep) int refused = signed_by((const char *const[]) {
+                "pkcs7:bad", "pkcs7:declined", "openpgp:bad", NULL });
+        _cleanup_(closep) int others = signed_by((const char *const[]) { "x-other:good", NULL });
+        _cleanup_(closep) int each = signed_by((const char *const[]) {
+                "openpgp:good", "pkcs7:bad", "pkcs7:good", "openpgp:good", NULL });
+        _cleanup_(closep) int one_good = signed_by((const char *const[]) { "pkcs7:good", NULL });
+        _cleanup_(closep) int one_bad = signed_by((const char *const[]) { "pkcs7:good", "openpgp:bad", NULL });
+        _cleanup_(closep) int stored = signed_by((const char *const[]) {
+                "pkcs7:nothing", "pkcs7:one", "pkcs7:true", NULL });
+        _cleanup_(closep) int positive = signed_by((const char *const[]) { "pkcs7:nothing", "pkcs7:positive", NULL });
+        _cleanup_(closep) int four = signed_by((const char *const[]) {
+                "pkcs7:good:3", "pkcs7:bad:1", "pkcs7:good:9", "pkcs7:good:1", "pkcs7:good:3", "pkcs7:good:4",
+                "pkcs7:good:2", "pkcs7:good:2", NULL });
+        _cleanup_(closep) int three = signed_by((const char *const[]) {
+                "pkcs7:good:1", "pkcs7:bad:2", "pkcs7:good:2", "pkcs7:good:4", NULL });
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL, *second = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL, *mine = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        _cleanup_(freep) char *manifest = NULL;
+        const uapi16_signature_object *kept;
+        struct {
+                uapi16_verifier_ops_t ops;
+                void *later;
+        } later = { .ops = judge_ops };
+        uapi16_verifier_ops_t without_part = judge_ops, without_verify = judge_ops;
+        struct judge j = { 0 }, k = { 0 };
+        struct piece_log log = { 0 };
+        char **copies;
+        size_t size = 0, fed = 0;
+        int r;
+
+        without_part.signed_part = NULL;
+        without_verify.verify = NULL;
+
+        /* Its ops: below the size of the first struct, and NULL, fail. A
+         * larger struct of a later header is fine where it sets no field
+         * this library doesn't know, and fails with -E2BIG otherwise, after
+         * a list that is NULL, and sets nothing. */
+        check_eq(uapi16_reader_set_verifier(NULL, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_open(one_good, &reader, NULL), 0);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, 0, &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(void *), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops) - 1, &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, NULL, sizeof(judge_ops), &j), -EINVAL);
+        later.later = &later;
+        check_eq(uapi16_reader_set_verifier(reader, NULL, 1, &later.ops, sizeof(later), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &later.ops, sizeof(later), &j), -E2BIG);
+        later.later = NULL;
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &later.ops, sizeof(later), &j), 0);
+        /* One verifier, also with the same arguments. */
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &later.ops, sizeof(later), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_ROOT);
+        reader = uapi16_reader_free(reader);
+
+        /* Its mechanisms, and the callbacks a reader needs. */
+        j = (struct judge) { 0 };
+        check_eq(lseek(one_good, 0, SEEK_SET), 0);
+        check_eq(uapi16_reader_open(one_good, &reader, NULL), 0);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 0, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, null_one, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, not_utf8, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, noncharacter, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &without_part, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &without_verify, sizeof(judge_ops), &j), -EINVAL);
+        /* The call copies the list and its strings, which the caller can
+         * free once it returned. */
+        copies = calloc(2, sizeof(*copies));
+        check(copies);
+        copies[0] = strdup("pkcs7");
+        copies[1] = strdup("pkcs7");
+        check(copies[0] && copies[1]);
+        check_eq(uapi16_reader_set_verifier(reader, (const char *const *) copies, 2, &judge_ops, sizeof(judge_ops),
+                                            &j),
+                 0);
+        free(copies[0]);
+        free(copies[1]);
+        free(copies);
+        /* The flags, of which a later library may have more. */
+        check_eq(uapi16_reader_set_verify_flags(NULL, 0), -EINVAL);
+        check_eq(uapi16_reader_set_verify_flags(reader, UINT64_C(1) << 1), -EOPNOTSUPP);
+        check_eq(uapi16_reader_set_verify_flags(reader, UAPI16_VERIFY_EVERY_MECHANISM), 0);
+        check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_ROOT);
+        check_eq(uapi16_reader_set_verify_flags(reader, UAPI16_VERIFY_NONE), -EINVAL);
+        check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_FILE);
+        check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_SIGNATURES_BEGIN);
+        /* A mechanism that came twice counts once, also where each needs a
+         * signature object of its own. */
+        check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_END);
+        check_str(j.judged, " pkcs7:good");
+        reader = uapi16_reader_free(reader);
+        /* Before the first read, also where that found nothing yet. */
+        check_eq(uapi16_reader_new(&reader), 0);
+        check_eq(uapi16_reader_next(reader, &o, NULL), -EAGAIN);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_reader_set_verify_flags(reader, 0), -EINVAL);
+        reader = uapi16_reader_free(reader);
+
+        /* One signature object that verified is enough, also where the
+         * signature objects are passed over. The verifier judges each one
+         * of its mechanisms once, in order, until one verified. */
+        for (int handing_out = 0; handing_out < 2; handing_out++) {
+                j = (struct judge) { 0 };
+                check_eq(judged(verified, pkcs7, 1, 0, handing_out, &j, &e), UAPI16_READ_END);
+                check(!e);
+                check_str(j.judged, " pkcs7:bad pkcs7:declined pkcs7:good");
+                manifest = read_all(verified, &size);
+                check(j.signed_size > 0 && j.signed_size < size);
+                check(memcmp(j.signed_part, manifest, j.signed_size) == 0);
+                free(manifest);
+                manifest = NULL;
+                /* Without one, the read of the trailer fails, and says what
+                 * came. */
+                j = (struct judge) { 0 };
+                r = judged(refused, pkcs7, 1, 0, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+                check_record(e, 5);
+                check_str(uapi16_error_message(e),
+                          "manifest record 5: no signature object of pkcs7 verified: 2 came, 1 bad, 1 declined "
+                          "(another key or algorithm, or good but not enough)");
+                e = uapi16_error_free(e);
+                j = (struct judge) { 0 };
+                r = judged(others, pkcs7, 1, 0, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_UNSIGNED, ENOKEY, NULL, CHECK_RECORD);
+                check_str(uapi16_error_message(e),
+                          "manifest record 3: no signature object of pkcs7 came, and 1 of another mechanism did");
+                e = uapi16_error_free(e);
+                check_str(j.judged, "");
+                /* Each mechanism needs one of its own with
+                 * UAPI16_VERIFY_EVERY_MECHANISM, and unsigned comes first. */
+                j = (struct judge) { 0 };
+                check_eq(judged(each, both, 2, UAPI16_VERIFY_EVERY_MECHANISM, handing_out, &j, &e),
+                         UAPI16_READ_END);
+                check_str(j.judged, " openpgp:good pkcs7:bad pkcs7:good");
+                j = (struct judge) { 0 };
+                r = judged(one_good, both, 2, UAPI16_VERIFY_EVERY_MECHANISM, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_UNSIGNED, ENOKEY, NULL, CHECK_RECORD);
+                check_str(uapi16_error_message(e), "manifest record 3: no signature object of openpgp came");
+                e = uapi16_error_free(e);
+                j = (struct judge) { 0 };
+                r = judged(one_bad, both, 2, UAPI16_VERIFY_EVERY_MECHANISM, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+                check_str(uapi16_error_message(e),
+                          "manifest record 4: no signature object of openpgp verified: 1 came, 1 bad");
+                e = uapi16_error_free(e);
+                j = (struct judge) { 0 };
+                r = judged(refused, both, 2, UAPI16_VERIFY_EVERY_MECHANISM, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+                e = uapi16_error_free(e);
+                j = (struct judge) { 0 };
+                check_eq(judged(one_good, twice, 2, UAPI16_VERIFY_EVERY_MECHANISM, handing_out, &j, &e),
+                         UAPI16_READ_END);
+
+                /* What counts is UAPI16_VERDICT_VERIFIED, whatever the
+                 * callback returns where it judged. */
+                j = (struct judge) { 0 };
+                r = judged(stored, pkcs7, 1, 0, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+                check(strstr(uapi16_error_message(e), "3 came, 1 bad, 2 declined"));
+                e = uapi16_error_free(e);
+                j = (struct judge) { 0 };
+                check_eq(judged(positive, pkcs7, 1, 0, handing_out, &j, &e), UAPI16_READ_END);
+
+                /* Four keys that all have to sign, in any order, with
+                 * signatures by other keys and bad ones between them, and a
+                 * key that signed twice. Three are not enough, and their
+                 * good signatures count among the declined. */
+                j = (struct judge) { .four = true };
+                check_eq(judged(four, pkcs7, 1, 0, handing_out, &j, &e), UAPI16_READ_END);
+                check_eq(j.signed_by, 0xf);
+                check_str(j.judged, " pkcs7:good pkcs7:bad pkcs7:good pkcs7:good pkcs7:good pkcs7:good pkcs7:good");
+                j = (struct judge) { .four = true };
+                r = judged(three, pkcs7, 1, 0, handing_out, &j, &e);
+                check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+                check(strstr(uapi16_error_message(e), "4 came, 1 bad, 3 declined"));
+                e = uapi16_error_free(e);
+        }
+
+        /* A verdict this library doesn't have, and a callback that fails,
+         * fail the call that consumes the signature object, about its
+         * record, and end the reader. The first signature object waited
+         * since the read that returned UAPI16_READ_SIGNATURES_BEGIN, and the
+         * caller's object stays as it was. */
+        {
+                static const struct {
+                        const char *signature;
+                        int errno_;
+                } failing[] = {
+                        { "pkcs7:two", EOPNOTSUPP },
+                        { "pkcs7:EPERM", EPERM },
+                        { "pkcs7:EINTR", EIO },
+                };
+
+                for (size_t i = 0; i < ELEMENTSOF(failing); i++)
+                        for (int handing_out = 0; handing_out < 2; handing_out++) {
+                                _cleanup_(closep) int fd = signed_by((const char *const[]) {
+                                        failing[i].signature, "pkcs7:good", NULL });
+
+                                j = (struct judge) { 0 };
+                                check_eq(uapi16_reader_open(fd, &reader, NULL), 0);
+                                check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops,
+                                                                    sizeof(judge_ops), &j),
+                                         0);
+                                check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_ROOT);
+                                check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_FILE);
+                                check_eq(uapi16_reader_next(reader, &o, NULL), UAPI16_READ_SIGNATURES_BEGIN);
+                                check_eq(j.judged_size, 0);
+                                check_eq(uapi16_signature_object_new("mine", &mine), 0);
+                                kept = mine;
+                                if (handing_out)
+                                        r = uapi16_reader_next_signature(reader, &mine, &e);
+                                else
+                                        r = uapi16_reader_next(reader, &o, &e);
+                                check_error(r, e, UAPI16_ERROR_CALLBACK, failing[i].errno_, NULL, CHECK_RECORD);
+                                check_record(e, 2);
+                                check(strstr(uapi16_error_message(e), "judging a signature object failed"));
+                                e = uapi16_error_free(e);
+                                check(mine == kept);
+                                check_str(mechanism_of(mine), "mine");
+                                mine = uapi16_signature_object_free(mine);
+                                check_eq(uapi16_reader_next_signature(reader, &mine, NULL), -ESTALE);
+                                check_eq(uapi16_reader_next(reader, &o, NULL), -ESTALE);
+                                reader = uapi16_reader_free(reader);
+                        }
+        }
+
+        /* A fed reader whose verifier failed takes nothing more. */
+        {
+                _cleanup_(closep) int fd = signed_by((const char *const[]) { "pkcs7:EPERM", NULL });
+                _cleanup_(freep) char *bytes = read_all(fd, &size);
+                size_t at = 0;
+
+                j = (struct judge) { 0 };
+                check_eq(uapi16_reader_new(&reader), 0);
+                check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), 0);
+                while ((r = uapi16_reader_next(reader, &o, NULL)) > 0 || r == -EAGAIN)
+                        if (r == -EAGAIN) {
+                                check(at < size);
+                                check_eq(uapi16_reader_feed(reader, bytes + at, size - at, &fed, NULL), 0);
+                                at += fed;
+                        }
+                check_eq(r, -EPERM);
+                check(at < size);
+                r = uapi16_reader_feed(reader, bytes + at, size - at, &fed, &e);
+                check_read_ended(r, &e, 2, NULL,
+                                 "judging a signature object failed: Operation not permitted (os error 1)");
+                reader = uapi16_reader_free(reader);
+        }
+
+        /* The two callbacks of a reader get the same pieces, its own first.
+         * One that fails ends the reader before the other got the piece
+         * where the own one failed. */
+        for (int failing = 0; failing < 3; failing++) {
+                log = (struct piece_log) { .fail_at = failing == 1 ? 2 : 0 };
+                j = (struct judge) { .log = &log, .fail_at = failing == 2 ? 2 : 0 };
+                check_eq(lseek(one_good, 0, SEEK_SET), 0);
+                check_eq(uapi16_reader_open(one_good, &reader, NULL), 0);
+                check_eq(uapi16_reader_set_signed_part_fn(reader, log_own, &log), 0);
+                check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), 0);
+                while ((r = uapi16_reader_next(reader, &o, NULL)) > 0 && r != UAPI16_READ_SIGNATURES_BEGIN)
+                        ;
+                switch (failing) {
+                case 0:
+                        check_eq(r, UAPI16_READ_SIGNATURES_BEGIN);
+                        check_eq(log.own_size, j.signed_size);
+                        check(memcmp(log.own, j.signed_part, j.signed_size) == 0);
+                        check(log.n > 0 && log.n % 2 == 0);
+                        for (size_t i = 0; i < log.n; i++)
+                                check_eq(log.order[i], i % 2 ? 'v' : 'o');
+                        break;
+                case 1:
+                        check_eq(r, -EPERM);
+                        check_eq(log.n, 2);
+                        check(memcmp(log.order, "ov", 2) == 0);
+                        break;
+                default:
+                        check_eq(r, -EPERM);
+                        check_eq(log.n, 3);
+                        check(memcmp(log.order, "ovo", 3) == 0);
+                        break;
+                }
+                reader = uapi16_reader_free(reader);
+        }
+
+        /* One table, two readers read side by side, each with its own
+         * state, and each verdict of its own manifest. */
+        j = (struct judge) { 0 };
+        k = (struct judge) { 0 };
+        check_eq(lseek(verified, 0, SEEK_SET), 0);
+        check_eq(lseek(refused, 0, SEEK_SET), 0);
+        check_eq(uapi16_reader_open(verified, &reader, NULL), 0);
+        check_eq(uapi16_reader_open(refused, &second, NULL), 0);
+        check_eq(uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), 0);
+        check_eq(uapi16_reader_set_verifier(second, pkcs7, 1, &judge_ops, sizeof(judge_ops), &k), 0);
+        for (int i = 0; i < 3; i++) {
+                check(uapi16_reader_next(reader, &o, NULL) > 0);
+                check(uapi16_reader_next(second, &o, NULL) > 0);
+        }
+        for (int i = 0; i < 3; i++) {
+                check_eq(uapi16_reader_next_signature(reader, &s, NULL), UAPI16_READ_SIGNATURE);
+                check_eq(uapi16_reader_next_signature(second, &s, NULL), UAPI16_READ_SIGNATURE);
+        }
+        check_str(j.judged, " pkcs7:bad pkcs7:declined");
+        check_str(k.judged, " pkcs7:bad pkcs7:declined");
+        check_eq(uapi16_reader_next_signature(second, &s, NULL), -EKEYREJECTED);
+        check_eq(uapi16_reader_next_signature(reader, &s, NULL), UAPI16_READ_SIGNATURE);
+        check_eq(uapi16_reader_next_signature(reader, &s, NULL), UAPI16_READ_SIGNATURE);
+        check_eq(uapi16_reader_next_signature(reader, &s, NULL), UAPI16_READ_END);
+        check_str(j.judged, " pkcs7:bad pkcs7:declined pkcs7:good");
+        check_str(k.judged, " pkcs7:bad pkcs7:declined");
+        reader = uapi16_reader_free(reader);
+        second = uapi16_reader_free(second);
+}
+
+/* The calls of test_reader_orders(), and the states of a reader. */
+enum {
+        CALL_SET_VERIFIER,
+        CALL_SET_VERIFY_FLAGS,
+        CALL_SET_MAX_SIGNATURES,
+        CALL_NEXT,
+        CALL_NEXT_SIGNATURE,
+        CALL_ROOT,
+        N_CALLS,
+};
+enum {
+        STATE_MADE,
+        STATE_STARTED,
+        STATE_FILES,
+        STATE_WAITING,
+        STATE_SIGNATURES,
+        STATE_END,
+        STATE_FAILED,
+        N_STATES,
+};
+
+/* Makes the call `call` of test_reader_orders() on `reader`, whose verifier
+ * is `j` where the call sets one, and returns what it returned. */
+static int reader_call(uapi16_reader *reader, int call, struct judge *j) {
+        static const char *const pkcs7[] = { "pkcs7" };
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *s = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = NULL;
+        const uapi16_file_object *root = NULL;
+
+        switch (call) {
+        case CALL_SET_VERIFIER:
+                return uapi16_reader_set_verifier(reader, pkcs7, 1, &judge_ops, sizeof(judge_ops), j);
+        case CALL_SET_VERIFY_FLAGS:
+                return uapi16_reader_set_verify_flags(reader, UAPI16_VERIFY_NONE);
+        case CALL_SET_MAX_SIGNATURES:
+                return uapi16_reader_set_max_signatures(reader, UAPI16_SIGNATURES_MAX_DEFAULT);
+        case CALL_NEXT:
+                return uapi16_reader_next(reader, &o, NULL);
+        case CALL_NEXT_SIGNATURE:
+                return uapi16_reader_next_signature(reader, &s, NULL);
+        default:
+                return uapi16_reader_root(reader, &root);
+        }
+}
+
+/* A reader of test_reader_orders() in the state `state`: of `fd` with the
+ * verifier `j`, but in STATE_MADE, where it has none, and in STATE_STARTED
+ * a fed one that has nothing yet. */
+static uapi16_reader *reader_in(int state, int fd, struct judge *j) {
+        /* How many of the reads below take the reader to each state. */
+        static const size_t reads[N_STATES] = {
+                [STATE_FILES] = 1, [STATE_WAITING] = 3, [STATE_SIGNATURES] = 4, [STATE_END] = 4, [STATE_FAILED] = 4,
+        };
+        const int last = state == STATE_SIGNATURES ? UAPI16_READ_SIGNATURE :
+                         state == STATE_END        ? UAPI16_READ_END :
+                                                     -EKEYREJECTED;
+        const int steps[][2] = {
+                { CALL_NEXT, UAPI16_READ_ROOT },
+                { CALL_NEXT, UAPI16_READ_FILE },
+                { CALL_NEXT, UAPI16_READ_SIGNATURES_BEGIN },
+                { state == STATE_SIGNATURES ? CALL_NEXT_SIGNATURE : CALL_NEXT, last },
+        };
+        uapi16_reader *reader = NULL;
+
+        if (state == STATE_STARTED)
+                check_eq(uapi16_reader_new(&reader), 0);
+        else {
+                check_eq(lseek(fd, 0, SEEK_SET), 0);
+                check_eq(uapi16_reader_open(fd, &reader, NULL), 0);
+        }
+        if (state != STATE_MADE)
+                check_eq(reader_call(reader, CALL_SET_VERIFIER, j), 0);
+        if (state == STATE_STARTED)
+                check_eq(reader_call(reader, CALL_NEXT, j), -EAGAIN);
+        for (size_t i = 0; i < reads[state]; i++)
+                check_eq(reader_call(reader, steps[i][0], j), steps[i][1]);
+        return reader;
+}
+
+/* The calls of a reader in each of its states, with what each returns and
+ * the state it leaves, which the call after it shows: a reader takes its
+ * configuration until its first read, also one that found nothing to read
+ * yet, reads the signature objects once the file objects are done, and
+ * says how it ended to every call after the end. In a child after fork()
+ * every call fails with -ECHILD first, and changes nothing. */
+struct orders {
+        uapi16_reader *reader;
+        struct judge *j;
+};
+
+static int every_call_in_a_child(void *argument) {
+        struct orders *o = argument;
+
+        for (int call = 0; call < N_CALLS; call++)
+                check_eq(reader_call(o->reader, call, o->j), -ECHILD);
+        return EXIT_SUCCESS;
+}
+
+static void test_reader_orders(void) {
+        enum { ROOT_READ = UAPI16_READ_ROOT, FILE_READ = UAPI16_READ_FILE, BEGIN = UAPI16_READ_SIGNATURES_BEGIN };
+        enum { SIGNATURE = UAPI16_READ_SIGNATURE, END = UAPI16_READ_END };
+        /* Each call in each state: what it returns, and a call after it
+         * with what that returns in the state the first one left. The
+         * calls that configure the reader come first. */
+        static const int table[N_STATES][N_CALLS][3] = {
+                [STATE_MADE] = {
+                        { 0, CALL_SET_VERIFIER, -EINVAL },
+                        { 0, CALL_NEXT, ROOT_READ },
+                        { 0, CALL_NEXT, ROOT_READ },
+                        { ROOT_READ, CALL_NEXT, FILE_READ },
+                        { -EINVAL, CALL_NEXT, ROOT_READ },
+                        { -ENODATA, CALL_NEXT, ROOT_READ },
+                },
+                [STATE_STARTED] = {
+                        { -EINVAL, CALL_NEXT, -EAGAIN },
+                        { -EINVAL, CALL_NEXT, -EAGAIN },
+                        { -EINVAL, CALL_NEXT, -EAGAIN },
+                        { -EAGAIN, CALL_ROOT, -ENODATA },
+                        { -EINVAL, CALL_NEXT, -EAGAIN },
+                        { -ENODATA, CALL_NEXT, -EAGAIN },
+                },
+                [STATE_FILES] = {
+                        { -EINVAL, CALL_NEXT, FILE_READ },
+                        { -EINVAL, CALL_NEXT, FILE_READ },
+                        { -EINVAL, CALL_NEXT, FILE_READ },
+                        { FILE_READ, CALL_NEXT, BEGIN },
+                        { -EINVAL, CALL_NEXT, FILE_READ },
+                        { 0, CALL_NEXT, FILE_READ },
+                },
+                [STATE_WAITING] = {
+                        { -EINVAL, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { -EINVAL, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { -EINVAL, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { END, CALL_NEXT, END },
+                        { SIGNATURE, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { 0, CALL_NEXT_SIGNATURE, SIGNATURE },
+                },
+                [STATE_SIGNATURES] = {
+                        { -EINVAL, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { -EINVAL, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { -EINVAL, CALL_NEXT_SIGNATURE, SIGNATURE },
+                        { END, CALL_NEXT_SIGNATURE, END },
+                        { SIGNATURE, CALL_NEXT_SIGNATURE, END },
+                        { 0, CALL_NEXT_SIGNATURE, SIGNATURE },
+                },
+                [STATE_END] = {
+                        { -EINVAL, CALL_NEXT, END },
+                        { -EINVAL, CALL_NEXT, END },
+                        { -EINVAL, CALL_NEXT, END },
+                        { END, CALL_NEXT_SIGNATURE, END },
+                        { END, CALL_NEXT, END },
+                        { 0, CALL_NEXT, END },
+                },
+                [STATE_FAILED] = {
+                        { -EINVAL, CALL_NEXT, -ESTALE },
+                        { -EINVAL, CALL_NEXT, -ESTALE },
+                        { -EINVAL, CALL_NEXT, -ESTALE },
+                        { -ESTALE, CALL_NEXT_SIGNATURE, -ESTALE },
+                        { -ESTALE, CALL_NEXT, -ESTALE },
+                        { 0, CALL_NEXT, -ESTALE },
+                },
+        };
+        _cleanup_(closep) int verified = signed_by((const char *const[]) { "pkcs7:bad", "pkcs7:good", NULL });
+        _cleanup_(closep) int refused = signed_by((const char *const[]) { "pkcs7:bad", NULL });
+        bool forks = wipes_on_fork();
+
+        for (int state = 0; state < N_STATES; state++) {
+                int fd = state == STATE_FAILED ? refused : verified;
+
+                for (int call = 0; call < N_CALLS; call++) {
+                        struct judge j = { 0 };
+                        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = reader_in(state, fd, &j);
+
+                        check_eq(reader_call(reader, call, &j), table[state][call][0]);
+                        check_eq(reader_call(reader, table[state][call][1], &j), table[state][call][2]);
+                }
+                /* In a child each call fails for that first, and the
+                 * reader of the parent is as it was. */
+                if (forks) {
+                        struct judge j = { 0 };
+                        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = reader_in(state, fd, &j);
+                        struct orders o = { .reader = reader, .j = &j };
+
+                        check_eq(in_child(every_call_in_a_child, &o), EXIT_SUCCESS);
+                        check_eq(reader_call(reader, table[state][CALL_ROOT][1], &j), table[state][CALL_ROOT][2]);
+                }
+        }
+}
+
+/* A signature object of `mechanism` with the data `data`, which a struct
+ * judge judges by. */
+static uapi16_signature_object *make_signature(const char *mechanism, const char *data) {
+        uapi16_signature_object *s = NULL;
+
+        check_eq(uapi16_signature_object_new(mechanism, &s), 0);
+        check_eq(uapi16_signature_object_set_data(s, data, strlen(data)), 0);
+        return s;
+}
+
+/* A writer with a verifier writes or adds a signature object only where the
+ * verifier judged it UAPI16_VERDICT_VERIFIED, and refuses the others with
+ * UAPI16_ERROR_NOT_VERIFIED, also one of another mechanism, which the
+ * verifier never sees: they are not written and don't count, and the writer
+ * goes on as if it had not been given them. A verifier that came before the
+ * signed part takes it through ops->signed_part, after the callback of the
+ * writer, and one that comes after takes none of it, and has no
+ * ops->signed_part. A writer takes one verifier, and one that fails ends
+ * it. */
+static void test_writer_verifiers(void) {
+        static const char *const pkcs7[] = { "pkcs7" };
+        _cleanup_(closep) int fd = scratch_file(), behind_fd = scratch_file(), dir = make_dir(tmp_fd, "verifiers");
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *m = NULL;
+        _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *good = make_signature("pkcs7", "good"),
+                                                                        *bad = make_signature("pkcs7", "bad"),
+                                                                        *declined = make_signature("pkcs7", "declined"),
+                                                                        *other = make_signature("openpgp", "good"),
+                                                                        *failing = make_signature("pkcs7", "EPERM"),
+                                                                        *two = make_signature("pkcs7", "two");
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_object("a"), *b = make_object("b");
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        struct {
+                uapi16_verifier_ops_t ops;
+                const void *later;
+        } later = { .ops = judge_ops, .later = &later };
+        uapi16_verifier_ops_t without_verify = judge_ops, without_part = judge_ops;
+        struct pieces taken = { .size = 0 };
+        struct judge j = { 0 };
+        size_t count = 0, size;
+        int r;
+
+        without_verify.verify = NULL;
+        without_part.signed_part = NULL;
+
+        /* What the call is given. */
+        check_eq(uapi16_writer_set_verifier(NULL, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_writer_open(fd, &w, NULL), 0);
+        check_eq(uapi16_writer_set_signed_part_fn(w, keep_piece, &taken), 0);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_verify, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 0, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &later.ops, sizeof(later), &j), -E2BIG);
+        /* Before the writer began, the verifier takes the signed part from
+         * its first byte, after the callback of the writer. */
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), 0);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_part, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_writer_begin(w, NULL, &e), 0);
+        check_eq(uapi16_writer_write_file(w, a, &e), 0);
+        check_eq(j.signed_size, taken.size);
+        check(memcmp(j.signed_part, taken.bytes, taken.size) == 0);
+        size = size_of(fd);
+        r = uapi16_writer_write_signature(w, bad, &e);
+        check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+        check_record(e, 2);
+        check_str(uapi16_error_message(e),
+                  "manifest record 2: the verifier of the writer, of pkcs7, did not verify the signature object: bad");
+        e = uapi16_error_free(e);
+        check_eq(uapi16_writer_write_signature(w, declined, NULL), -EKEYREJECTED);
+        r = uapi16_writer_write_signature(w, other, &e);
+        check_error(r, e, UAPI16_ERROR_NOT_VERIFIED, EKEYREJECTED, NULL, CHECK_RECORD);
+        check(!strstr(uapi16_error_message(e), "openpgp"));
+        e = uapi16_error_free(e);
+        check_eq(size_of(fd), size);
+        /* What was refused was not written: a file object still comes. */
+        check_eq(uapi16_writer_write_file(w, b, &e), 0);
+        check_eq(uapi16_writer_write_signature(w, good, &e), 0);
+        check_str(j.judged, " pkcs7:bad pkcs7:declined pkcs7:good");
+        check_eq(uapi16_writer_finish(w, &e), 0);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_part, sizeof(judge_ops), &j), -ESTALE);
+        w = uapi16_writer_free(w);
+        check_eq(read_signatures(fd, false, 0, &count, &e), UAPI16_READ_END);
+        check_eq(count, 1);
+
+        /* Once the writer began, the verifier takes none of the signed part,
+         * and judges what comes after it. What it refused doesn't count for
+         * the finish of a writer for a signer. */
+        empty(fd);
+        j = (struct judge) { 0 };
+        check_eq(uapi16_writer_open(fd, &w, NULL), 0);
+        check_eq(uapi16_writer_set_signed_part_fn(w, keep_piece, &taken), 0);
+        check_eq(uapi16_writer_begin(w, NULL, &e), 0);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_part, sizeof(judge_ops), &j), 0);
+        check_eq(uapi16_writer_write_signature(w, bad, NULL), -EKEYREJECTED);
+        check_eq(j.signed_size, 0);
+        check_eq(uapi16_writer_finish(w, NULL), -ENOKEY);
+        w = uapi16_writer_free(w);
+
+        /* A writer behind a signed part writes none, and takes no verifier
+         * that would take it. */
+        check_eq(uapi16_writer_open(behind_fd, &w, NULL), 0);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), 0);
+        check_misuse(uapi16_writer_begin_signatures(w, &e), &e, EINVAL);
+        w = uapi16_writer_free(w);
+        check_eq(uapi16_writer_open(behind_fd, &w, NULL), 0);
+        check_eq(uapi16_writer_begin_signatures(w, NULL), 0);
+        check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_part, sizeof(judge_ops), &j), 0);
+        check_eq(uapi16_writer_write_signature(w, good, NULL), 0);
+        check_eq(uapi16_writer_write_signature(w, declined, NULL), -EKEYREJECTED);
+        w = uapi16_writer_free(w);
+
+        /* A verifier that fails, or gives a verdict this library doesn't
+         * have, ends the writer. */
+        for (int i = 0; i < 2; i++) {
+                empty(fd);
+                check_eq(uapi16_writer_open(fd, &w, NULL), 0);
+                check_eq(uapi16_writer_begin(w, NULL, NULL), 0);
+                check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_part, sizeof(judge_ops), &j), 0);
+                r = uapi16_writer_write_signature(w, i ? two : failing, &e);
+                check_error(r, e, UAPI16_ERROR_CALLBACK, i ? EOPNOTSUPP : EPERM, NULL, CHECK_RECORD);
+                check(strstr(uapi16_error_message(e), "judging a signature object failed"));
+                e = uapi16_error_free(e);
+                r = uapi16_writer_write_signature(w, good, &e);
+                check_error(r, e, UAPI16_ERROR_ENDED, ESTALE, NULL, CHECK_RECORD);
+                e = uapi16_error_free(e);
+                check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &without_part, sizeof(judge_ops), &j), -ESTALE);
+                check_eq(uapi16_writer_finish(w, NULL), -ESTALE);
+                w = uapi16_writer_free(w);
+        }
+
+        /* A manifest writer takes the signed part in its verifier where it
+         * came before, after the callback of
+         * uapi16_manifest_writer_finish_signed_part(), and judges what comes
+         * after. One that it doesn't add again reaches no verifier. */
+        j = (struct judge) { 0 };
+        taken = (struct pieces) { .size = 0 };
+        check_eq(uapi16_manifest_writer_set_verifier(NULL, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        m = open_writer(o);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &without_verify, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), 0);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_manifest_writer_add_object(m, a, NULL), 0);
+        check_eq(uapi16_manifest_writer_set_signed_part_fn(m, keep_piece, &taken), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(m, NULL, NULL), 0);
+        check(taken.size > 0);
+        check_eq(j.signed_size, taken.size);
+        check(memcmp(j.signed_part, taken.bytes, taken.size) == 0);
+        check_eq(uapi16_manifest_writer_add_signature(m, bad, NULL), -EKEYREJECTED);
+        check_eq(uapi16_manifest_writer_add_signature(m, other, NULL), -EKEYREJECTED);
+        check_eq(uapi16_manifest_writer_add_signature(m, good, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_signature(m, good, NULL), 0);
+        check_str(j.judged, " pkcs7:bad pkcs7:good");
+        check_eq(uapi16_manifest_writer_finish(m, &report, NULL), 0);
+        m = uapi16_manifest_writer_free(m);
+
+        /* Once the signed part is written, a verifier takes none of it. */
+        m = open_writer(o);
+        check_eq(uapi16_manifest_writer_finish_signed_part(m, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &judge_ops, sizeof(judge_ops), &j), -EINVAL);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &without_part, sizeof(judge_ops), &j), 0);
+        check_eq(uapi16_manifest_writer_add_signature(m, declined, NULL), -EKEYREJECTED);
+        check_eq(uapi16_manifest_writer_finish(m, NULL, NULL), -ENOKEY);
+        m = uapi16_manifest_writer_free(m);
+
+        /* A verifier that fails ends the writer, and its new file goes. */
+        check_eq(uapi16_manifest_writer_create_at(o, dir, "manifest", &m, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(m, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &without_part, sizeof(judge_ops), &j), 0);
+        r = uapi16_manifest_writer_add_signature(m, failing, &e);
+        check_error(r, e, UAPI16_ERROR_CALLBACK, EPERM, NULL, CHECK_RECORD);
+        e = uapi16_error_free(e);
+        /* Every call after it says what the verifier failed with, about
+         * the record of the signature object, as for a writer of records. */
+        r = uapi16_manifest_writer_add_signature(m, good, &e);
+        check_write_ended(r, &e, 1, NULL, "judging a signature object failed");
+        check_eq(uapi16_manifest_writer_set_max_signatures(m, 1), -ESTALE);
+        check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &without_part, sizeof(judge_ops), &j), -ESTALE);
+        r = uapi16_manifest_writer_finish(m, NULL, &e);
+        check_write_ended(r, &e, 1, NULL, "judging a signature object failed");
+        check_eq(uapi16_manifest_writer_finish_signed_part(m, NULL, NULL), -ESTALE);
+        m = uapi16_manifest_writer_free(m);
+        check_eq(count_entries(tmp_fd, "verifiers"), 0);
+}
+
+/* The calls and the states of test_writer_orders() and
+ * test_manifest_writer_orders(). */
+enum {
+        W_BEGIN,
+        W_BEGIN_SIGNATURES,
+        W_WRITE_FILE,
+        W_WRITE_SIGNATURE,
+        W_FINISH,
+        W_FINISH_UNSIGNED,
+        W_SET_VERIFIER,
+        W_SET_MAX_SIGNATURES,
+        N_WRITER_CALLS,
+};
+enum {
+        W_NEW,
+        W_OPEN,
+        W_SIGNED,
+        W_ENDED,
+        W_FINISHED,
+        N_WRITER_STATES,
+};
+enum {
+        M_ADD_OBJECT,
+        M_FINISH_SIGNED_PART,
+        M_ADD_SIGNATURE,
+        M_FINISH,
+        M_FINISH_UNSIGNED,
+        M_SET_VERIFIER,
+        M_SET_MAX_SIGNATURES,
+        N_MANIFEST_CALLS,
+};
+enum {
+        M_ADDING,
+        M_SIGNED_NONE,
+        M_SIGNED_SOME,
+        M_ENDED,
+        M_FINISHED,
+        N_MANIFEST_STATES,
+};
+
+/* What the calls of the orders tests are given. */
+static struct {
+        uapi16_file_object *a, *b;
+        uapi16_signature_object *good, *failing;
+        uapi16_verifier_ops_t without_part;
+        struct judge j;
+} orders;
+
+/* Makes the call `call` of test_writer_orders() on `w`. */
+static int writer_call(uapi16_writer *w, int call) {
+        static const char *const pkcs7[] = { "pkcs7" };
+
+        switch (call) {
+        case W_BEGIN:
+                return uapi16_writer_begin(w, NULL, NULL);
+        case W_BEGIN_SIGNATURES:
+                return uapi16_writer_begin_signatures(w, NULL);
+        case W_WRITE_FILE:
+                return uapi16_writer_write_file(w, orders.b, NULL);
+        case W_WRITE_SIGNATURE:
+                return uapi16_writer_write_signature(w, orders.good, NULL);
+        case W_FINISH:
+                return uapi16_writer_finish(w, NULL);
+        case W_FINISH_UNSIGNED:
+                return uapi16_writer_finish_unsigned(w, NULL);
+        case W_SET_VERIFIER:
+                return uapi16_writer_set_verifier(w, pkcs7, 1, &orders.without_part, sizeof(orders.without_part),
+                                                  &orders.j);
+        default:
+                return uapi16_writer_set_max_signatures(w, UAPI16_SIGNATURES_MAX_DEFAULT);
+        }
+}
+
+/* A writer of records in the state `state`, which writes nowhere a test
+ * looks. */
+static uapi16_writer *writer_in(int state) {
+        static const char *const pkcs7[] = { "pkcs7" };
+        uapi16_writer *w = NULL;
+
+        orders.j = (struct judge) { 0 };
+        check_eq(uapi16_writer_open(null_fd, &w, NULL), 0);
+        if (state == W_NEW)
+                return w;
+        check_eq(uapi16_writer_begin(w, NULL, NULL), 0);
+        check_eq(uapi16_writer_write_file(w, orders.a, NULL), 0);
+        switch (state) {
+        case W_SIGNED:
+                check_eq(uapi16_writer_write_signature(w, orders.good, NULL), 0);
+                break;
+        case W_ENDED:
+                check_eq(uapi16_writer_set_verifier(w, pkcs7, 1, &orders.without_part, sizeof(orders.without_part),
+                                                    &orders.j),
+                         0);
+                check_eq(uapi16_writer_write_signature(w, orders.failing, NULL), -EPERM);
+                break;
+        case W_FINISHED:
+                check_eq(uapi16_writer_finish(w, NULL), 0);
+                break;
+        default:
+                break;
+        }
+        return w;
+}
+
+/* Makes the call `call` of test_manifest_writer_orders() on `m`. */
+static int manifest_writer_call(uapi16_manifest_writer *m, int call) {
+        static const char *const pkcs7[] = { "pkcs7" };
+
+        switch (call) {
+        case M_ADD_OBJECT:
+                return uapi16_manifest_writer_add_object(m, orders.b, NULL);
+        case M_FINISH_SIGNED_PART:
+                return uapi16_manifest_writer_finish_signed_part(m, NULL, NULL);
+        case M_ADD_SIGNATURE:
+                return uapi16_manifest_writer_add_signature(m, orders.good, NULL);
+        case M_FINISH:
+                return uapi16_manifest_writer_finish(m, NULL, NULL);
+        case M_FINISH_UNSIGNED:
+                return uapi16_manifest_writer_finish_unsigned(m, NULL, NULL);
+        case M_SET_VERIFIER:
+                return uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &orders.without_part,
+                                                           sizeof(orders.without_part), &orders.j);
+        default:
+                return uapi16_manifest_writer_set_max_signatures(m, UAPI16_SIGNATURES_MAX_DEFAULT);
+        }
+}
+
+/* A manifest writer of the options `o` in the state `state`. */
+static uapi16_manifest_writer *manifest_writer_in(const uapi16_manifest_options *o, int state) {
+        static const char *const pkcs7[] = { "pkcs7" };
+        uapi16_manifest_writer *m = open_writer(o);
+
+        orders.j = (struct judge) { 0 };
+        check_eq(uapi16_manifest_writer_add_object(m, orders.a, NULL), 0);
+        if (state == M_ADDING)
+                return m;
+        check_eq(uapi16_manifest_writer_finish_signed_part(m, NULL, NULL), 0);
+        switch (state) {
+        case M_SIGNED_SOME:
+                check_eq(uapi16_manifest_writer_add_signature(m, orders.good, NULL), 0);
+                break;
+        case M_ENDED:
+                check_eq(uapi16_manifest_writer_set_verifier(m, pkcs7, 1, &orders.without_part,
+                                                             sizeof(orders.without_part), &orders.j),
+                         0);
+                check_eq(uapi16_manifest_writer_add_signature(m, orders.failing, NULL), -EPERM);
+                break;
+        case M_FINISHED:
+                check_eq(uapi16_manifest_writer_finish(m, NULL, NULL), -ENOKEY);
+                break;
+        default:
+                break;
+        }
+        return m;
+}
+
+struct writer_orders {
+        uapi16_writer *w;
+        uapi16_manifest_writer *m;
+};
+
+/* Every call fails with -ECHILD first in a child, for each writer. */
+static int every_writer_call_in_a_child(void *argument) {
+        struct writer_orders *o = argument;
+
+        for (int call = 0; call < N_WRITER_CALLS; call++)
+                check_eq(writer_call(o->w, call), -ECHILD);
+        for (int call = 0; call < N_MANIFEST_CALLS; call++)
+                check_eq(manifest_writer_call(o->m, call), -ECHILD);
+        return EXIT_SUCCESS;
+}
+
+/* The calls of a writer of records in each of its states, with what each
+ * returns and the state it leaves, which the call after it shows: a new
+ * writer takes its configuration and writes nothing until it began, once,
+ * a writer that wrote a signature object takes no file object after it,
+ * and one that ended or is finished takes nothing more. In a child after
+ * fork() every call fails with -ECHILD first. */
+static void test_writer_orders(void) {
+        static const int table[N_WRITER_STATES][N_WRITER_CALLS][3] = {
+                [W_NEW] = {
+                        { 0, W_WRITE_FILE, 0 },
+                        { 0, W_WRITE_FILE, -EBADMSG },
+                        { -EINVAL, W_BEGIN, 0 },
+                        { -EINVAL, W_BEGIN, 0 },
+                        { -EINVAL, W_BEGIN, -ESTALE },
+                        { -EINVAL, W_BEGIN, -ESTALE },
+                        { 0, W_SET_VERIFIER, -EINVAL },
+                        { 0, W_BEGIN, 0 },
+                },
+                [W_OPEN] = {
+                        { -EINVAL, W_WRITE_SIGNATURE, 0 },
+                        { -EINVAL, W_WRITE_SIGNATURE, 0 },
+                        { 0, W_WRITE_SIGNATURE, 0 },
+                        { 0, W_WRITE_FILE, -EBADMSG },
+                        { 0, W_FINISH, 0 },
+                        { 0, W_WRITE_FILE, -ESTALE },
+                        { 0, W_SET_VERIFIER, -EINVAL },
+                        { 0, W_WRITE_SIGNATURE, 0 },
+                },
+                [W_SIGNED] = {
+                        { -EINVAL, W_FINISH, 0 },
+                        { -EINVAL, W_FINISH, 0 },
+                        { -EBADMSG, W_FINISH, 0 },
+                        { 0, W_FINISH, 0 },
+                        { 0, W_FINISH, 0 },
+                        { -EINVAL, W_FINISH, 0 },
+                        { 0, W_SET_VERIFIER, -EINVAL },
+                        { -EINVAL, W_FINISH, 0 },
+                },
+                [W_ENDED] = {
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                        { -ESTALE, W_FINISH, -ESTALE },
+                },
+                [W_FINISHED] = {
+                        { -ESTALE, W_FINISH, 0 },
+                        { -ESTALE, W_FINISH, 0 },
+                        { -ESTALE, W_FINISH, 0 },
+                        { -ESTALE, W_FINISH, 0 },
+                        { 0, W_FINISH_UNSIGNED, 0 },
+                        { 0, W_FINISH, 0 },
+                        { -ESTALE, W_FINISH, 0 },
+                        { -ESTALE, W_FINISH, 0 },
+                },
+        };
+        static const int manifest_table[N_MANIFEST_STATES][N_MANIFEST_CALLS][3] = {
+                [M_ADDING] = {
+                        { 0, M_FINISH_SIGNED_PART, 0 },
+                        { 0, M_ADD_OBJECT, -EINVAL },
+                        { -EINVAL, M_ADD_OBJECT, 0 },
+                        { 0, M_FINISH, 0 },
+                        { 0, M_ADD_OBJECT, -ESTALE },
+                        { 0, M_SET_VERIFIER, -EINVAL },
+                        { 0, M_ADD_OBJECT, 0 },
+                },
+                [M_SIGNED_NONE] = {
+                        { -EINVAL, M_ADD_SIGNATURE, 0 },
+                        { 0, M_ADD_SIGNATURE, 0 },
+                        { 0, M_FINISH_UNSIGNED, -EINVAL },
+                        { -ENOKEY, M_FINISH, -ENOKEY },
+                        { 0, M_ADD_SIGNATURE, -ESTALE },
+                        { 0, M_SET_VERIFIER, -EINVAL },
+                        { 0, M_ADD_SIGNATURE, 0 },
+                },
+                [M_SIGNED_SOME] = {
+                        { -EINVAL, M_FINISH, 0 },
+                        { 0, M_FINISH, 0 },
+                        { 0, M_FINISH, 0 },
+                        { 0, M_FINISH, 0 },
+                        { -EINVAL, M_FINISH, 0 },
+                        { 0, M_SET_VERIFIER, -EINVAL },
+                        { -EINVAL, M_FINISH, 0 },
+                },
+                [M_ENDED] = {
+                        { -ESTALE, M_FINISH, -ESTALE },
+                        { -ESTALE, M_FINISH, -ESTALE },
+                        { -ESTALE, M_FINISH, -ESTALE },
+                        { -ESTALE, M_FINISH, -ESTALE },
+                        { -ESTALE, M_FINISH, -ESTALE },
+                        { -ESTALE, M_FINISH, -ESTALE },
+                        { -ESTALE, M_FINISH, -ESTALE },
+                },
+                [M_FINISHED] = {
+                        { -ESTALE, M_FINISH, -ENOKEY },
+                        { 0, M_FINISH, -ENOKEY },
+                        { -ESTALE, M_FINISH, -ENOKEY },
+                        { -ENOKEY, M_FINISH_UNSIGNED, -ENOKEY },
+                        { -ENOKEY, M_FINISH, -ENOKEY },
+                        { -ESTALE, M_FINISH, -ENOKEY },
+                        { -ESTALE, M_FINISH, -ENOKEY },
+                },
+        };
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        bool forks = wipes_on_fork();
+
+        orders.a = make_object("a");
+        orders.b = make_object("b");
+        orders.good = make_signature("pkcs7", "good");
+        orders.failing = make_signature("pkcs7", "EPERM");
+        orders.without_part = judge_ops;
+        orders.without_part.signed_part = NULL;
+        for (int state = 0; state < N_WRITER_STATES; state++) {
+                for (int call = 0; call < N_WRITER_CALLS; call++) {
+                        _cleanup_(uapi16_writer_freep) uapi16_writer *w = writer_in(state);
+
+                        check_eq(writer_call(w, call), table[state][call][0]);
+                        check_eq(writer_call(w, table[state][call][1]), table[state][call][2]);
+                }
+        }
+        for (int state = 0; state < N_MANIFEST_STATES; state++) {
+                for (int call = 0; call < N_MANIFEST_CALLS; call++) {
+                        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *m = manifest_writer_in(o, state);
+
+                        check_eq(manifest_writer_call(m, call), manifest_table[state][call][0]);
+                        check_eq(manifest_writer_call(m, manifest_table[state][call][1]), manifest_table[state][call][2]);
+                }
+        }
+        /* In a child each call fails for that first, and the writers of the
+         * parent are as they were. */
+        if (forks) {
+                _cleanup_(uapi16_writer_freep) uapi16_writer *w = writer_in(W_OPEN);
+                _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *m = manifest_writer_in(o, M_SIGNED_NONE);
+                struct writer_orders child = { .w = w, .m = m };
+
+                check_eq(in_child(every_writer_call_in_a_child, &child), EXIT_SUCCESS);
+                check_eq(writer_call(w, W_WRITE_SIGNATURE), 0);
+                check_eq(manifest_writer_call(m, M_ADD_SIGNATURE), 0);
+        }
+        orders.a = uapi16_file_object_free(orders.a);
+        orders.b = uapi16_file_object_free(orders.b);
+        orders.good = uapi16_signature_object_free(orders.good);
+        orders.failing = uapi16_signature_object_free(orders.failing);
 }
 
 /* A contents object that says that the data of a file object is a part of
@@ -14061,9 +15604,10 @@ static void check_signed_part(const char *text, const char *signed_part, const u
                 int r;
 
                 if (fds[i] >= 0)
-                        check_eq(uapi16_reader_open(fds[i], keep_piece, &taken, &reader, NULL), 0);
+                        check_eq(uapi16_reader_open(fds[i], &reader, NULL), 0);
                 else
-                        check_eq(uapi16_reader_open_memory(text, strlen(text), keep_piece, &taken, &reader, NULL), 0);
+                        check_eq(uapi16_reader_open_memory(text, strlen(text), &reader, NULL), 0);
+                check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &taken), 0);
                 /* Making the reader hands over nothing. */
                 check_eq(taken.count, 0);
                 read_root(reader);
@@ -14083,7 +15627,8 @@ static void check_signed_part(const char *text, const char *signed_part, const u
                 /* The hash of what a callback gets is that of the bytes. */
                 if (fds[i] >= 0)
                         continue;
-                check_eq(uapi16_reader_open_memory(text, strlen(text), hash_piece, sha, &hashing, NULL), 0);
+                check_eq(uapi16_reader_open_memory(text, strlen(text), &hashing, NULL), 0);
+                check_eq(uapi16_reader_set_signed_part_fn(hashing, hash_piece, sha), 0);
                 read_to_the_end(hashing);
                 check_eq(uapi16_sha256_context_finish(sha, &hash), 0);
                 check_same(&hash, sizeof(hash), expected, sizeof(*expected));
@@ -14138,7 +15683,8 @@ static void test_signed_part(void) {
                 _cleanup_(closep) int behind = manifest_file(HASHED TRAILER RS);
                 struct pieces taken = { .size = 0 };
 
-                check_eq(uapi16_reader_open(cut, keep_piece, &taken, &reader, NULL), 0);
+                check_eq(uapi16_reader_open(cut, &reader, NULL), 0);
+                check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &taken), 0);
                 read_root(reader);
                 check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
                 check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_SIGNATURES_BEGIN);
@@ -14146,7 +15692,8 @@ static void test_signed_part(void) {
                 check_same(taken.bytes, taken.size, hashed, strlen(hashed));
                 reader = uapi16_reader_free(reader);
                 taken = (struct pieces) { .size = 0 };
-                check_eq(uapi16_reader_open(behind, keep_piece, &taken, &reader, NULL), 0);
+                check_eq(uapi16_reader_open(behind, &reader, NULL), 0);
+                check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &taken), 0);
                 read_root(reader);
                 check_eq(uapi16_reader_next(reader, &file, &e), UAPI16_READ_FILE);
                 check_broken(uapi16_reader_next(reader, &file, &e), &e, "dataAfterTrailer");
@@ -14167,7 +15714,8 @@ static void test_signed_part(void) {
                 check_eq(pipe2(ends, O_CLOEXEC | O_NONBLOCK), 0);
                 from = ends[0];
                 into = ends[1];
-                check_eq(uapi16_reader_open(from, keep_piece, &taken, &reader, NULL), 0);
+                check_eq(uapi16_reader_open(from, &reader, NULL), 0);
+                check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &taken), 0);
                 for (size_t i = 0; i < strlen(text); i++) {
                         check_eq(uapi16_reader_next(reader, &file, NULL), -EAGAIN);
                         check_eq(write(into, text + i, 1), 1);
@@ -14203,7 +15751,7 @@ static void test_signed_part(void) {
                 check_eq(pipe2(ends, O_CLOEXEC | O_NONBLOCK), 0);
                 from = ends[0];
                 into = ends[1];
-                check_eq(uapi16_reader_open(from, NULL, NULL, &reader, &e), 0);
+                check_eq(uapi16_reader_open(from, &reader, &e), 0);
                 for (size_t i = 0; i <= strlen(text); i++) {
                         for (;;) {
                                 r = in_signatures ? uapi16_reader_next_signature(reader, &signature, &e)
@@ -14258,9 +15806,8 @@ static void test_signed_part(void) {
                                 char said[64], named[32];
                                 int r;
 
-                                check_eq(uapi16_reader_open_memory(text, strlen(text), keep_piece, &taken, &reader,
-                                                                   NULL),
-                                         0);
+                                check_eq(uapi16_reader_open_memory(text, strlen(text), &reader, NULL), 0);
+                                check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &taken), 0);
                                 for (size_t k = 0; k < at[i].before; k++)
                                         check(uapi16_reader_next(reader, &file, NULL) > 0);
                                 r = uapi16_reader_next(reader, &file, &e);
@@ -14298,6 +15845,136 @@ static void test_signed_part(void) {
         check(!e);
 }
 
+/* The callback of the signed part comes through a setter, on a reader and a
+ * manifest writer alike: not NULL, once, and before the object acts, as a
+ * signer or a caller that hashes needs all of the signed part, so not once
+ * it read or wrote its signed part, ended or finished. A manifest writer
+ * with one writes for a signer, also where it writes the signed part in its
+ * finish. */
+static void test_signed_part_setters(void) {
+        _cleanup_(closep) int plain = manifest_file(ROOT FILE_OBJECT("a") TRAILER);
+        _cleanup_(closep) int broken = manifest_file(RS "{\n");
+        _cleanup_(closep) int fd = scratch_file();
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_object("a");
+        _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        uapi16_file_object *object = NULL;
+        uapi16_reader *reader = NULL;
+        uapi16_manifest_writer *m = NULL;
+        struct pieces taken = { .size = 0 }, failing = { .fail_at = 1, .returns = -EPERM };
+        int r;
+
+        /* A reader. */
+        check_eq(uapi16_reader_set_signed_part_fn(NULL, keep_piece, &taken), -EINVAL);
+        check_eq(uapi16_reader_open(plain, &reader, NULL), 0);
+        check_eq(uapi16_reader_set_signed_part_fn(reader, NULL, &taken), -EINVAL);
+        check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &taken), 0);
+        check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &taken), -EINVAL);
+        check_eq(uapi16_reader_next(reader, &object, NULL), UAPI16_READ_ROOT);
+        check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &taken), -EINVAL);
+        do
+                r = uapi16_reader_next(reader, &object, NULL);
+        while (r > 0);
+        check_eq(r, UAPI16_READ_END);
+        check(taken.count > 0);
+        check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &taken), -EINVAL);
+        reader = uapi16_reader_free(reader);
+        check_eq(uapi16_reader_open(broken, &reader, NULL), 0);
+        check(uapi16_reader_next(reader, &object, NULL) < 0);
+        check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &taken), -EINVAL);
+        reader = uapi16_reader_free(reader);
+        object = uapi16_file_object_free(object);
+
+        /* A manifest writer, whose callback gets the signed part in its
+         * finish where uapi16_manifest_writer_finish_signed_part() never
+         * came, and which writes for a signer then. */
+        check_eq(uapi16_manifest_writer_set_signed_part_fn(NULL, keep_piece, &taken), -EINVAL);
+        for (int unsigned_finish = 0; unsigned_finish < 2; unsigned_finish++) {
+                empty(fd);
+                taken.count = taken.size = 0;
+                check_eq(uapi16_manifest_writer_open(o, fd, &m, NULL), 0);
+                check_eq(uapi16_manifest_writer_add_object(m, a, NULL), 0);
+                check_eq(uapi16_manifest_writer_set_signed_part_fn(m, NULL, &taken), -EINVAL);
+                check_eq(uapi16_manifest_writer_set_signed_part_fn(m, keep_piece, &taken), 0);
+                check_eq(uapi16_manifest_writer_set_signed_part_fn(m, keep_piece, &taken), -EINVAL);
+                if (unsigned_finish) {
+                        check_eq(uapi16_manifest_writer_finish_unsigned(m, &report, NULL), 0);
+                        report = uapi16_manifest_report_free(report);
+                } else {
+                        r = uapi16_manifest_writer_finish(m, NULL, &e);
+                        check_error(r, e, UAPI16_ERROR_UNSIGNED, ENOKEY, NULL, 0);
+                        e = uapi16_error_free(e);
+                }
+                check(taken.count > 0);
+                m = uapi16_manifest_writer_free(m);
+        }
+
+        /* Behind its signed part, once it finished, and once a callback
+         * ended it, a manifest writer takes none. */
+        empty(fd);
+        check_eq(uapi16_manifest_writer_open(o, fd, &m, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(m, a, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(m, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_set_signed_part_fn(m, keep_piece, &taken), -EINVAL);
+        check_eq(uapi16_manifest_writer_finish_unsigned(m, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_set_signed_part_fn(m, keep_piece, &taken), -ESTALE);
+        m = uapi16_manifest_writer_free(m);
+        empty(fd);
+        check_eq(uapi16_manifest_writer_open(o, fd, &m, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(m, a, NULL), 0);
+        check_eq(uapi16_manifest_writer_set_signed_part_fn(m, keep_piece, &failing), 0);
+        check(uapi16_manifest_writer_finish_signed_part(m, NULL, NULL) < 0);
+        check_eq(uapi16_manifest_writer_set_signed_part_fn(m, keep_piece, &taken), -ESTALE);
+        m = uapi16_manifest_writer_free(m);
+}
+
+/* The callback of the signed part of a writer of records comes through a
+ * setter, as those of a reader and a manifest writer do, see
+ * test_signed_part_setters(): not NULL, once, before the writer began, also
+ * behind a signed part, and not on one that ended or finished. A writer
+ * with one writes for a signer. */
+static void test_writer_signed_part_setter(void) {
+        _cleanup_(closep) int fd = scratch_file(), full = open("/dev/full", O_WRONLY | O_CLOEXEC);
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        uapi16_writer *w = NULL;
+        struct pieces taken = { .size = 0 };
+        int r;
+
+        check_eq(uapi16_writer_set_signed_part_fn(NULL, keep_piece, &taken), -EINVAL);
+        check_eq(uapi16_writer_open(fd, &w, NULL), 0);
+        check_eq(uapi16_writer_set_signed_part_fn(w, NULL, &taken), -EINVAL);
+        check_eq(uapi16_writer_set_signed_part_fn(w, keep_piece, &taken), 0);
+        check_eq(uapi16_writer_set_signed_part_fn(w, keep_piece, &taken), -EINVAL);
+        check_misuse(uapi16_writer_begin_signatures(w, &e), &e, EINVAL);
+        check_eq(uapi16_writer_begin(w, NULL, NULL), 0);
+        check(taken.count > 0);
+        r = uapi16_writer_finish(w, &e);
+        check_error(r, e, UAPI16_ERROR_UNSIGNED, ENOKEY, NULL, 0);
+        e = uapi16_error_free(e);
+        w = uapi16_writer_free(w);
+        empty(fd);
+        check_eq(uapi16_writer_open(fd, &w, NULL), 0);
+        check_eq(uapi16_writer_begin(w, NULL, NULL), 0);
+        check_eq(uapi16_writer_set_signed_part_fn(w, keep_piece, &taken), -EINVAL);
+        check_eq(uapi16_writer_finish(w, NULL), 0);
+        check_eq(uapi16_writer_set_signed_part_fn(w, keep_piece, &taken), -ESTALE);
+        w = uapi16_writer_free(w);
+
+        /* Behind a signed part, and once a write ended it, a writer takes
+         * none either. */
+        empty(fd);
+        check_eq(uapi16_writer_open(fd, &w, NULL), 0);
+        check_eq(uapi16_writer_begin_signatures(w, NULL), 0);
+        check_eq(uapi16_writer_set_signed_part_fn(w, keep_piece, &taken), -EINVAL);
+        w = uapi16_writer_free(w);
+        check(full >= 0);
+        check_eq(uapi16_writer_open(full, &w, NULL), 0);
+        check(uapi16_writer_begin(w, NULL, NULL) < 0);
+        check_eq(uapi16_writer_set_signed_part_fn(w, keep_piece, &taken), -ESTALE);
+        w = uapi16_writer_free(w);
+}
+
 /* UAPI16_READ_ROOT stores nothing: an object of the caller in
  * `*ret_object` stays as it is, and the next file object fills it again. */
 static void test_read_root(void) {
@@ -14307,7 +15984,7 @@ static void test_read_root(void) {
         const uapi16_file_object *kept = mine;
         uint64_t size = 0;
 
-        check_eq(uapi16_reader_open(fd, NULL, NULL, &reader, NULL), 0);
+        check_eq(uapi16_reader_open(fd, &reader, NULL), 0);
         check_eq(uapi16_reader_next(reader, &mine, NULL), UAPI16_READ_ROOT);
         check(mine == kept);
         check_str(name_of(mine), "mine");
@@ -14403,7 +16080,8 @@ static void test_fed(void) {
                 struct pieces got = { .size = 0 };
 
                 count = 0;
-                check_eq(uapi16_reader_new(keep_piece, &got, &reader), 0);
+                check_eq(uapi16_reader_new(&reader), 0);
+                check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &got), 0);
                 check_eq(feed_in_pieces(reader, text, size, &count), 1);
                 /* The root, "a" and the signature object. */
                 check_eq(count, 3);
@@ -14415,7 +16093,7 @@ static void test_fed(void) {
 
         /* What it takes ends with the record it reads, and it takes none
          * after that until it needs more. */
-        check_eq(uapi16_reader_new(NULL, NULL, &reader), 0);
+        check_eq(uapi16_reader_new(&reader), 0);
         check_eq(uapi16_reader_feed(reader, text, strlen(text), &taken, NULL), 0);
         check_eq(taken, 1);
         check_eq(uapi16_reader_feed(reader, text + 1, strlen(text) - 1, &taken, NULL), 0);
@@ -14450,7 +16128,7 @@ static void test_fed(void) {
                         int r;
 
                         count = 0;
-                        check_eq(uapi16_reader_new(NULL, NULL, &reader), 0);
+                        check_eq(uapi16_reader_new(&reader), 0);
                         check_eq(feed_in_pieces(reader, broken[i].text, 7, &count), -EBADMSG);
                         r = uapi16_reader_next(reader, &o, &e);
                         check_read_ended(r, &e, broken[i].record, NULL, broken[i].said);
@@ -14468,8 +16146,8 @@ static void test_fed(void) {
         }
 
         /* What is not valid, which stores an error as every failure does. */
-        check_eq(uapi16_reader_new(NULL, NULL, NULL), -EINVAL);
-        check_eq(uapi16_reader_new(NULL, NULL, &reader), 0);
+        check_eq(uapi16_reader_new(NULL), -EINVAL);
+        check_eq(uapi16_reader_new(&reader), 0);
         taken = 77;
         check_misuse(uapi16_reader_feed(NULL, RS, 1, &taken, &e), &e, EINVAL);
         check_misuse(uapi16_reader_feed(reader, RS, 1, NULL, &e), &e, EINVAL);
@@ -14479,7 +16157,7 @@ static void test_fed(void) {
         check_eq(taken, 0);
         check_eq(uapi16_reader_feed_end(NULL), -EINVAL);
         reader = uapi16_reader_free(reader);
-        check_eq(uapi16_reader_open_memory(text, strlen(text), NULL, NULL, &reader, NULL), 0);
+        check_eq(uapi16_reader_open_memory(text, strlen(text), &reader, NULL), 0);
         check_misuse(uapi16_reader_feed(reader, RS, 1, &taken, &e), &e, EINVAL);
         check_eq(uapi16_reader_feed_end(reader), -EINVAL);
         reader = uapi16_reader_free(reader);
@@ -14495,7 +16173,8 @@ static void test_fed(void) {
                         struct pieces got = { .size = 0 };
 
                         count = 0;
-                        check_eq(uapi16_reader_new(keep_piece, &got, &reader), 0);
+                        check_eq(uapi16_reader_new(&reader), 0);
+                        check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &got), 0);
                         check_eq(feed_in_pieces(reader, other, size, &count), 1);
                         /* The root, "a" and the signature objects. */
                         check_eq(count, 4);
@@ -14557,7 +16236,7 @@ static void test_written_signed_part(void) {
                 int r;
 
                 empty(fd);
-                check_eq(uapi16_writer_begin(fd, NULL, keep_piece, &taken, &w, &e), 0);
+                check_eq(new_and_begin(fd, NULL, keep_piece, &taken, &w, &e), 0);
                 check_same(taken.bytes, taken.size, root, root_size);
                 if (files > 0) {
                         check_eq(uapi16_writer_write_file(w, a, &e), 0);
@@ -14573,7 +16252,8 @@ static void test_written_signed_part(void) {
                 w = uapi16_writer_free(w);
 
                 whole = read_all(fd, &whole_size);
-                check_eq(uapi16_reader_open_memory(whole, whole_size, keep_piece, &read, &reader, NULL), 0);
+                check_eq(uapi16_reader_open_memory(whole, whole_size, &reader, NULL), 0);
+                check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &read), 0);
                 while ((r = uapi16_reader_next(reader, &object, NULL)) > 0 && r != UAPI16_READ_SIGNATURES_BEGIN)
                         ;
                 check_eq(r, UAPI16_READ_SIGNATURES_BEGIN);
@@ -14589,7 +16269,7 @@ static void test_written_signed_part(void) {
 
                 /* At the root: no writer, and the root is there. */
                 empty(fd);
-                r = uapi16_writer_begin(fd, NULL, keep_piece, &taken, &w, &e);
+                r = new_and_begin(fd, NULL, keep_piece, &taken, &w, &e);
                 check_error(r, e, UAPI16_ERROR_CALLBACK, returned[j].error, NULL, CHECK_RECORD);
                 check_record(e, 0);
                 e = uapi16_error_free(e);
@@ -14605,7 +16285,7 @@ static void test_written_signed_part(void) {
                  * errors are about "a". */
                 taken = (struct pieces) { .fail_at = 2, .returns = returned[j].returns };
                 empty(fd);
-                check_eq(uapi16_writer_begin(fd, NULL, keep_piece, &taken, &w, &e), 0);
+                check_eq(new_and_begin(fd, NULL, keep_piece, &taken, &w, &e), 0);
                 r = uapi16_writer_write_file(w, a, &e);
                 check_error(r, e, UAPI16_ERROR_CALLBACK, returned[j].error, "a", CHECK_RECORD);
                 check_record(e, 1);
@@ -14657,12 +16337,13 @@ static int sign_again(const char *text, int out, uapi16_sha256_digest_t *ret_dig
         struct copy c = { .fd = out, .sha = sha };
         int r;
 
-        check_eq(uapi16_reader_open(in, copy_piece, &c, &reader, e), 0);
+        check_eq(uapi16_reader_open(in, &reader, e), 0);
+        check_eq(uapi16_reader_set_signed_part_fn(reader, copy_piece, &c), 0);
         while ((r = uapi16_reader_next(reader, &o, e)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
                 ;
         if (r < 0)
                 return r;
-        check_eq(uapi16_writer_begin_signatures(out, &w, e), 0);
+        check_eq(new_behind(out, &w, e), 0);
         if (r == UAPI16_READ_SIGNATURES_BEGIN)
                 while ((r = uapi16_reader_next_signature(reader, &signature, e)) == UAPI16_READ_SIGNATURE)
                         check_eq(uapi16_writer_write_signature(w, signature, e), 0);
@@ -14717,7 +16398,8 @@ static void test_second_signer(void) {
                 check_eq(sign_again(texts[i], out, &digest, &e), 0);
                 check(!e);
                 copy = read_all(out, &size);
-                check_eq(uapi16_reader_open_memory(copy, size, keep_piece, &read, &reader, NULL), 0);
+                check_eq(uapi16_reader_open_memory(copy, size, &reader, NULL), 0);
+                check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &read), 0);
                 while ((r = uapi16_reader_next(reader, &o, NULL)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
                         ;
                 check_eq(r, UAPI16_READ_SIGNATURES_BEGIN);
@@ -14754,7 +16436,7 @@ static void test_second_signer(void) {
         /* A file object is refused as one after a signature object, the
          * writer goes on, and nothing names a record. */
         empty(out);
-        check_eq(uapi16_writer_begin_signatures(out, &w, &e), 0);
+        check_eq(new_behind(out, &w, &e), 0);
         check_eq(size_of(out), 0);
         {
                 int r = uapi16_writer_write_file(w, b, &e);
@@ -14776,9 +16458,9 @@ static void test_second_signer(void) {
                            strlen(SIGNATURE_OBJECT("pkcs7") TRAILER));
         }
 
-        check_misuse(uapi16_writer_begin_signatures(-1, &w, &e), &e, EBADF);
-        check_misuse(uapi16_writer_begin_signatures(out, NULL, &e), &e, EINVAL);
-        check_eq(uapi16_writer_begin_signatures(out, NULL, NULL), -EINVAL);
+        check_misuse(new_behind(-1, &w, &e), &e, EBADF);
+        check_misuse(new_behind(out, NULL, &e), &e, EINVAL);
+        check_eq(new_behind(out, NULL, NULL), -EINVAL);
         check(!w && !e);
 }
 
@@ -14860,7 +16542,8 @@ static void test_signing_writer(void) {
         check_misuse(r, &e, EINVAL);
         check_misuse(uapi16_manifest_writer_add_signature(w, pkcs7, &e), &e, EINVAL);
         check_eq(size_of(fd), 0);
-        check_eq(uapi16_manifest_writer_finish_signed_part(w, keep_piece, &taken, &report, &e), 0);
+        check_eq(uapi16_manifest_writer_set_signed_part_fn(w, keep_piece, &taken), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(w, &report, &e), 0);
         check_same_report(report, expected);
         data = read_all(fd, &size);
         check_same(data, size, whole, whole_size - strlen(TRAILER));
@@ -14869,8 +16552,9 @@ static void test_signing_writer(void) {
          * one's, without the callback. */
         check_misuse(uapi16_manifest_writer_add_object(w, before, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), &e, EINVAL);
+        check_eq(uapi16_manifest_writer_set_signed_part_fn(w, keep_piece, &taken), -EINVAL);
         count = taken.count;
-        check_eq(uapi16_manifest_writer_finish_signed_part(w, keep_piece, &taken, &again, &e), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(w, &again, &e), 0);
         check_eq(taken.count, count);
         check(again && again != report);
         check_same_report(again, expected);
@@ -14891,7 +16575,8 @@ static void test_signing_writer(void) {
         w = uapi16_manifest_writer_free(w);
 
         check_eq(lseek(fd, 0, SEEK_SET), 0);
-        check_eq(uapi16_reader_open(fd, keep_piece, &read, &reader, NULL), 0);
+        check_eq(uapi16_reader_open(fd, &reader, NULL), 0);
+        check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &read), 0);
         while ((r = uapi16_reader_next(reader, &o_read, NULL)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
                 ;
         check_eq(r, UAPI16_READ_SIGNATURES_BEGIN);
@@ -14916,14 +16601,16 @@ static void test_signing_writer(void) {
 
                 empty(fd);
                 check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
-                check_eq(uapi16_manifest_writer_finish_signed_part(w, keep_piece, &written, NULL, &e), 0);
+                check_eq(uapi16_manifest_writer_set_signed_part_fn(w, keep_piece, &written), 0);
+                check_eq(uapi16_manifest_writer_finish_signed_part(w, NULL, &e), 0);
                 root = read_all(fd, &root_size);
                 check_same(root, root_size, ROOT, strlen(ROOT));
                 check_same(written.bytes, written.size, root, root_size);
-                check_eq(uapi16_manifest_writer_finish(w, NULL, &e), 0);
+                check_eq(uapi16_manifest_writer_finish_unsigned(w, NULL, &e), 0);
                 w = uapi16_manifest_writer_free(w);
                 check_eq(lseek(fd, 0, SEEK_SET), 0);
-                check_eq(uapi16_reader_open(fd, keep_piece, &root_read, &reader, NULL), 0);
+                check_eq(uapi16_reader_open(fd, &reader, NULL), 0);
+                check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &root_read), 0);
                 read_to_the_end(reader);
                 check_same(root_read.bytes, root_read.size, root, root_size);
                 reader = uapi16_reader_free(reader);
@@ -14938,8 +16625,9 @@ static void test_signing_writer(void) {
                 empty(fd);
                 check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
                 check_eq(uapi16_manifest_writer_add_object(w, before, NULL), 0);
+                check_eq(uapi16_manifest_writer_set_signed_part_fn(w, keep_piece, &failing), 0);
                 for (int i = 0; i < 2; i++) {
-                        r = uapi16_manifest_writer_finish_signed_part(w, keep_piece, &failing, &none, &e);
+                        r = uapi16_manifest_writer_finish_signed_part(w, &none, &e);
                         check_error(r, e, UAPI16_ERROR_CALLBACK, EPERM, NULL, 0);
                         e = uapi16_error_free(e);
                         check_eq(failing.count, 1);
@@ -14960,7 +16648,7 @@ static void test_signing_writer(void) {
         check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
         check_eq(uapi16_manifest_writer_add_object(w, before, NULL), 0);
         check_eq(uapi16_manifest_writer_add_object(w, other, NULL), 0);
-        r = uapi16_manifest_writer_finish_signed_part(w, NULL, NULL, NULL, &e);
+        r = uapi16_manifest_writer_finish_signed_part(w, NULL, &e);
         check_eq(r, -EEXIST);
         check_eq(uapi16_error_kind(e), UAPI16_ERROR_DUPLICATE);
         e = uapi16_error_free(e);
@@ -15000,7 +16688,8 @@ static void test_signing_writer(void) {
                         e = uapi16_error_free(e);
                         check_ended(uapi16_manifest_writer_add_object(w, after, &e), &e);
                         check_ended(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), &e);
-                        check_ended(uapi16_manifest_writer_finish_signed_part(w, keep_piece, &taken, NULL, &e), &e);
+                        check_ended(uapi16_manifest_writer_finish_signed_part(w, NULL, &e), &e);
+                        check_eq(uapi16_manifest_writer_set_signed_part_fn(w, keep_piece, &taken), -ESTALE);
                         check_ended(uapi16_manifest_writer_add_signature(w, pkcs7, &e), &e);
                         check_ended(uapi16_manifest_writer_finish(w, NULL, &e), &e);
                         w = uapi16_manifest_writer_free(w);
@@ -15011,10 +16700,10 @@ static void test_signing_writer(void) {
 
         /* What is missing or unknown. */
         check_misuse(uapi16_manifest_writer_add_tree(NULL, tree, UAPI16_ADD_NONE, &e), &e, EINVAL);
-        check_misuse(uapi16_manifest_writer_finish_signed_part(NULL, NULL, NULL, NULL, &e), &e, EINVAL);
+        check_misuse(uapi16_manifest_writer_finish_signed_part(NULL, NULL, &e), &e, EINVAL);
         check_misuse(uapi16_manifest_writer_add_signature(NULL, pkcs7, &e), &e, EINVAL);
         check_eq(uapi16_manifest_writer_add_tree(NULL, tree, UAPI16_ADD_NONE, NULL), -EINVAL);
-        check_eq(uapi16_manifest_writer_finish_signed_part(NULL, NULL, NULL, NULL, NULL), -EINVAL);
+        check_eq(uapi16_manifest_writer_finish_signed_part(NULL, NULL, NULL), -EINVAL);
         check_eq(uapi16_manifest_writer_add_signature(NULL, pkcs7, NULL), -EINVAL);
         check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
         check_misuse(uapi16_manifest_writer_add_tree(w, -1, UAPI16_ADD_NONE, &e), &e, EBADF);
@@ -15023,6 +16712,179 @@ static void test_signing_writer(void) {
         /* None of that changed the writer. */
         check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), 0);
         check(!e);
+}
+
+/* Checks that the file `fd` holds `text` and nothing else. */
+static void check_holds(int fd, const char *text) {
+        _cleanup_(freep) char *data = NULL;
+        size_t size;
+
+        data = read_all(fd, &size);
+        check_same(data, size, text, strlen(text));
+}
+
+/*
+ * A writer that handed its signed part to a signer finishes only with a
+ * signature object: a sorting writer once it wrote its signed part, with a
+ * callback or without one, a writer of records with a callback and one
+ * behind a signed part. Their finish fails with UAPI16_ERROR_UNSIGNED and
+ * writes nothing more, and is the end of the writer. The finish without a
+ * signature object writes what the finish of a writer for nobody writes,
+ * and after one fails with -EINVAL and changes nothing. A refused one
+ * doesn't count, and a writer that a write ended says so first.
+ */
+static void test_unsigned_finishes(void) {
+        _cleanup_(closep) int out = make_dir(tmp_fd, "unsigned"), fd = scratch_file(), plain = scratch_file(),
+                              full = open("/dev/full", O_WRONLY | O_CLOEXEC);
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *sorting = NULL;
+        _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL, *unsigned_report = NULL;
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *pkcs7 = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = make_object("a"), *read = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        _cleanup_(freep) char *expected = NULL;
+        struct pieces taken = { .size = 0 };
+        size_t expected_size;
+        int r;
+
+        check(full >= 0);
+        check_eq(uapi16_signature_object_new("pkcs7", &pkcs7), 0);
+
+        /* A sorting writer that wrote its signed part, with a callback and
+         * without one. Its new file goes, and a finish that comes again
+         * returns the same, also the one without a signature object. */
+        for (int with_callback = 0; with_callback < 2; with_callback++) {
+                check_eq(uapi16_manifest_writer_create_at(o, out, "m", &sorting, NULL), 0);
+                check_eq(uapi16_manifest_writer_add_object(sorting, a, NULL), 0);
+                if (with_callback)
+                        check_eq(uapi16_manifest_writer_set_signed_part_fn(sorting, keep_piece, &taken), 0);
+                r = uapi16_manifest_writer_finish_signed_part(sorting, NULL, NULL);
+                check_eq(r, 0);
+                r = uapi16_manifest_writer_finish(sorting, &report, &e);
+                check_error(r, e, UAPI16_ERROR_UNSIGNED, ENOKEY, NULL, 0);
+                check_str(uapi16_error_message(e),
+                          "the signed part went to a signer, and the writer added no signature object");
+                e = uapi16_error_free(e);
+                check(!report);
+                check_eq(uapi16_manifest_writer_finish(sorting, NULL, NULL), -ENOKEY);
+                check_eq(uapi16_manifest_writer_finish_unsigned(sorting, NULL, NULL), -ENOKEY);
+                check_ended(uapi16_manifest_writer_add_signature(sorting, pkcs7, &e), &e);
+                sorting = uapi16_manifest_writer_free(sorting);
+                check_eq(count_entries(tmp_fd, "unsigned"), 0);
+        }
+        /* One of a descriptor leaves its signed part there, without a
+         * trailer, which no reader takes. */
+        check_eq(uapi16_manifest_writer_open(o, fd, &sorting, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(sorting, a, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(sorting, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish(sorting, NULL, NULL), -ENOKEY);
+        sorting = uapi16_manifest_writer_free(sorting);
+        reader = open_reader(fd);
+        check_eq(uapi16_reader_next(reader, &read, NULL), UAPI16_READ_FILE);
+        check_refused(uapi16_reader_next(reader, &read, &e), &e, "noTrailer", NULL, NULL);
+        reader = uapi16_reader_free(reader);
+
+        /* Without a signature object it writes what a writer writes that
+         * wrote no signed part, before its signed part and after it. */
+        check_eq(uapi16_manifest_writer_open(o, plain, &sorting, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(sorting, a, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish(sorting, &report, NULL), 0);
+        sorting = uapi16_manifest_writer_free(sorting);
+        expected = read_all(plain, &expected_size);
+        for (int signed_part = 0; signed_part < 2; signed_part++) {
+                empty(fd);
+                check_eq(uapi16_manifest_writer_open(o, fd, &sorting, NULL), 0);
+                check_eq(uapi16_manifest_writer_add_object(sorting, a, NULL), 0);
+                if (signed_part)
+                        check_eq(uapi16_manifest_writer_finish_signed_part(sorting, NULL, NULL), 0);
+                check_eq(uapi16_manifest_writer_finish_unsigned(sorting, &unsigned_report, NULL), 0);
+                check_same_report(unsigned_report, report);
+                unsigned_report = uapi16_manifest_report_free(unsigned_report);
+                check_eq(uapi16_manifest_writer_finish_unsigned(sorting, &unsigned_report, NULL), 0);
+                check_same_report(unsigned_report, report);
+                unsigned_report = uapi16_manifest_report_free(unsigned_report);
+                sorting = uapi16_manifest_writer_free(sorting);
+                check_holds(fd, expected);
+        }
+        /* After a signature object it changes nothing, and the finish
+         * writes the signature object. */
+        empty(fd);
+        check_eq(uapi16_manifest_writer_open(o, fd, &sorting, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_object(sorting, a, NULL), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(sorting, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_signature(sorting, pkcs7, NULL), 0);
+        check_misuse(uapi16_manifest_writer_finish_unsigned(sorting, NULL, &e), &e, EINVAL);
+        check_eq(uapi16_manifest_writer_finish(sorting, NULL, NULL), 0);
+        sorting = uapi16_manifest_writer_free(sorting);
+        check_holds(fd, ROOT FILE_OBJECT("a") SIGNATURE_OBJECT("pkcs7") TRAILER);
+        /* A refused one doesn't count. */
+        check_eq(uapi16_manifest_writer_open(o, null_fd, &sorting, NULL), 0);
+        check_eq(uapi16_manifest_writer_set_max_signatures(sorting, 0), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(sorting, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_add_signature(sorting, pkcs7, NULL), -E2BIG);
+        check_eq(uapi16_manifest_writer_finish(sorting, NULL, NULL), -ENOKEY);
+        sorting = uapi16_manifest_writer_free(sorting);
+        check_misuse(uapi16_manifest_writer_finish_unsigned(NULL, NULL, &e), &e, EINVAL);
+
+        /* A writer of records with a callback writes no trailer without a
+         * signature object, and once it wrote one changes nothing. */
+        empty(fd);
+        check_eq(new_and_begin(fd, NULL, keep_piece, &taken, &w, NULL), 0);
+        r = uapi16_writer_finish(w, &e);
+        check_error(r, e, UAPI16_ERROR_UNSIGNED, ENOKEY, NULL, 0);
+        check_str(uapi16_error_message(e), "the signed part went to a signer, and the writer wrote no signature object");
+        e = uapi16_error_free(e);
+        check_eq(uapi16_writer_finish(w, NULL), -ENOKEY);
+        check_eq(uapi16_writer_finish_unsigned(w, NULL), -ENOKEY);
+        w = uapi16_writer_free(w);
+        check_holds(fd, ROOT);
+        empty(fd);
+        check_eq(new_and_begin(fd, NULL, keep_piece, &taken, &w, NULL), 0);
+        check_eq(uapi16_writer_finish_unsigned(w, NULL), 0);
+        w = uapi16_writer_free(w);
+        check_holds(fd, ROOT TRAILER);
+        empty(fd);
+        check_eq(new_and_begin(fd, NULL, keep_piece, &taken, &w, NULL), 0);
+        check_eq(uapi16_writer_write_signature(w, pkcs7, NULL), 0);
+        check_misuse(uapi16_writer_finish_unsigned(w, &e), &e, EINVAL);
+        check_eq(uapi16_writer_finish(w, NULL), 0);
+        w = uapi16_writer_free(w);
+        check_holds(fd, ROOT SIGNATURE_OBJECT("pkcs7") TRAILER);
+        /* Without a callback it finishes as ever. */
+        empty(fd);
+        check_eq(new_and_begin(fd, NULL, NULL, NULL, &w, NULL), 0);
+        check_eq(uapi16_writer_finish(w, NULL), 0);
+        w = uapi16_writer_free(w);
+        check_holds(fd, ROOT TRAILER);
+        /* Behind a signed part it needs a signature object as well. */
+        empty(fd);
+        check_eq(new_behind(fd, &w, NULL), 0);
+        check_eq(uapi16_writer_finish(w, NULL), -ENOKEY);
+        w = uapi16_writer_free(w);
+        check_holds(fd, "");
+        check_eq(new_behind(fd, &w, NULL), 0);
+        check_eq(uapi16_writer_finish_unsigned(w, NULL), 0);
+        w = uapi16_writer_free(w);
+        check_holds(fd, TRAILER);
+        /* A refused one doesn't count. */
+        check_eq(new_behind(null_fd, &w, NULL), 0);
+        check_eq(uapi16_writer_set_max_signatures(w, 0), 0);
+        check_eq(uapi16_writer_write_signature(w, pkcs7, NULL), -E2BIG);
+        check_eq(uapi16_writer_finish(w, NULL), -ENOKEY);
+        w = uapi16_writer_free(w);
+        /* A writer that a write ended says so first. */
+        check_eq(new_behind(full, &w, NULL), 0);
+        check_eq(uapi16_writer_write_signature(w, pkcs7, NULL), -ENOSPC);
+        r = uapi16_writer_finish(w, &e);
+        check_error(r, e, UAPI16_ERROR_ENDED, ESTALE, NULL, 0);
+        e = uapi16_error_free(e);
+        r = uapi16_writer_finish_unsigned(w, &e);
+        check_error(r, e, UAPI16_ERROR_ENDED, ESTALE, NULL, 0);
+        e = uapi16_error_free(e);
+        w = uapi16_writer_free(w);
+        check_misuse(uapi16_writer_finish_unsigned(NULL, &e), &e, EINVAL);
 }
 
 /*
@@ -15199,9 +17061,10 @@ static int read_verified(const struct crypto *c, size_t n, const struct test_key
 
         ossl_start(&v, c, true, n, keys);
         if (piece == 0)
-                check_eq(uapi16_reader_open_memory(text, size, ossl_piece, &v, &reader, NULL), 0);
+                check_eq(uapi16_reader_open_memory(text, size, &reader, NULL), 0);
         else
-                check_eq(uapi16_reader_new(ossl_piece, &v, &reader), 0);
+                check_eq(uapi16_reader_new(&reader), 0);
+        check_eq(uapi16_reader_set_signed_part_fn(reader, ossl_piece, &v), 0);
         for (;;) {
                 r = in_signatures ? uapi16_reader_next_signature(reader, &signature, NULL)
                                   : uapi16_reader_next(reader, &o, NULL);
@@ -15243,7 +17106,7 @@ static void write_signed_records(const struct crypto *c, const struct test_key *
         struct ossl s;
 
         ossl_start(&s, c, false, 1, &key);
-        check_eq(uapi16_writer_begin(fd, NULL, ossl_piece, &s, &w, NULL), 0);
+        check_eq(new_and_begin(fd, NULL, ossl_piece, &s, &w, NULL), 0);
         check_eq(uapi16_writer_write_file(w, a, NULL), 0);
         check_eq(uapi16_writer_write_file(w, b, NULL), 0);
         /* The callback had all of the signed part by now. */
@@ -15268,7 +17131,8 @@ static void write_signed_tree(const struct crypto *c, const struct test_key *key
         check_eq(uapi16_manifest_writer_open(o, fd, &w, NULL), 0);
         check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, NULL), 0);
         check_eq(uapi16_manifest_writer_add_object(w, zzz, NULL), 0);
-        check_eq(uapi16_manifest_writer_finish_signed_part(w, ossl_piece, &s, NULL, NULL), 0);
+        check_eq(uapi16_manifest_writer_set_signed_part_fn(w, ossl_piece, &s), 0);
+        check_eq(uapi16_manifest_writer_finish_signed_part(w, NULL, NULL), 0);
         signature = ossl_sign(&s, 0);
         check_eq(uapi16_manifest_writer_add_signature(w, signature, NULL), 0);
         check_eq(uapi16_manifest_writer_finish(w, NULL, NULL), 0);
@@ -15291,11 +17155,12 @@ static int sign_again_with(const struct crypto *c, const struct test_key *key, c
 
         ossl_start(&s, c, false, 1, &key);
         s.copy_to = fd;
-        check_eq(uapi16_reader_open_memory(text, size, ossl_piece, &s, &reader, NULL), 0);
+        check_eq(uapi16_reader_open_memory(text, size, &reader, NULL), 0);
+        check_eq(uapi16_reader_set_signed_part_fn(reader, ossl_piece, &s), 0);
         while ((r = uapi16_reader_next(reader, &o, NULL)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
                 ;
         if (r >= 0)
-                check_eq(uapi16_writer_begin_signatures(fd, &w, NULL), 0);
+                check_eq(new_behind(fd, &w, NULL), 0);
         if (r == UAPI16_READ_SIGNATURES_BEGIN)
                 while ((r = uapi16_reader_next_signature(reader, &signature, NULL)) == UAPI16_READ_SIGNATURE)
                         check_eq(uapi16_writer_write_signature(w, signature, NULL), 0);
@@ -15948,6 +17813,7 @@ int main(int argc, char *argv[]) {
                 { "handed-back partitions", test_handed_back_partitions },
                 { "added objects", test_added_objects },
                 { "refused objects", test_refused_objects },
+                { "writer begins", test_writer_begins },
                 { "records", test_records },
                 { "record fields", test_record_fields },
                 { "no order", test_no_order },
@@ -15962,16 +17828,24 @@ int main(int argc, char *argv[]) {
                 { "error records", test_error_records },
                 { "validity", test_validity },
                 { "signatures", test_signatures },
+                { "too many signatures", test_too_many_signatures },
+                { "verifiers", test_verifiers },
+                { "reader orders", test_reader_orders },
+                { "writer verifiers", test_writer_verifiers },
+                { "writer orders", test_writer_orders },
                 { "contents objects", test_contents_objects },
                 { "own strings", test_own_strings },
                 { "wiped values", test_wiped_values },
                 { "sources", test_sources },
                 { "signed part", test_signed_part },
+                { "signed part setters", test_signed_part_setters },
+                { "writer signed part setter", test_writer_signed_part_setter },
                 { "fed", test_fed },
                 { "read root", test_read_root },
                 { "written signed part", test_written_signed_part },
                 { "second signer", test_second_signer },
                 { "signing writer", test_signing_writer },
+                { "unsigned finishes", test_unsigned_finishes },
                 { "scratch files of a signed part", test_scratch_files_of_a_signed_part },
                 { "openssl", test_openssl },
                 { "sha256", test_sha256 },

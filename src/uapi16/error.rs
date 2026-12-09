@@ -259,10 +259,28 @@ pub enum ErrorKind {
     Expired,
     /// The tee of the caller failed, which took the signed part of a
     /// manifest from a reader or a writer, see
-    /// [`Reader::open_with_tee`](crate::Reader::open_with_tee).
-    /// [`Error::io_error`] is its error. The C API has it as the error of
-    /// a callback.
+    /// [`Reader::open_with_tee`](crate::Reader::open_with_tee), or its
+    /// verifier, which judged a signature object, see
+    /// [`SignatureVerifier`](crate::SignatureVerifier). [`Error::io_error`]
+    /// is its error. The C API has it as the error of a callback.
     Callback,
+    /// The manifest has no signature object that the verifier of the reader
+    /// needs, see [`Reader::open_with_verifier`](crate::Reader::open_with_verifier).
+    /// Or a writer that handed its signed part to a tee was to finish
+    /// without a signature object, see
+    /// [`SignedManifestWriter::finish_unsigned`](crate::SignedManifestWriter::finish_unsigned)
+    /// and [`Writer::finish_unsigned`](crate::Writer::finish_unsigned).
+    Unsigned,
+    /// No signature object got the verdict
+    /// [`Verdict::Verified`](crate::Verdict::Verified) that the reader
+    /// needs, see [`Reader::open_with_verifier`](crate::Reader::open_with_verifier),
+    /// or the verifier of a writer didn't judge a signature object so, see
+    /// [`Writer::with_verifier`](crate::Writer::with_verifier).
+    NotVerified,
+    /// A manifest has more signature objects than a reader takes, or a
+    /// writer was given more than it writes, see
+    /// [`Reader::set_max_signatures`](crate::Reader::set_max_signatures).
+    TooManySignatures,
 }
 
 impl ErrorKind {
@@ -290,6 +308,9 @@ impl ErrorKind {
             ErrorKind::NotYetValid => "notYetValid",
             ErrorKind::Expired => "expired",
             ErrorKind::Callback => "callback",
+            ErrorKind::Unsigned => "unsigned",
+            ErrorKind::NotVerified => "notVerified",
+            ErrorKind::TooManySignatures => "tooManySignatures",
         }
     }
 }
@@ -679,6 +700,52 @@ impl Error {
         };
         let message = format!("handing over the signed part failed: {}", error);
         Error::new(ErrorKind::Callback, message).caused_by(error)
+    }
+
+    /// The error `error` of the verifier of a reader or of a writer, which
+    /// judged a signature object, as [`Error::callback`] makes that of a
+    /// tee: the reader or the writer ends with it, so one that would block
+    /// or was interrupted becomes one of the kind Other, which keeps it as
+    /// its source.
+    pub(crate) fn verifier(error: io::Error) -> Error {
+        let error = match error.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => io::Error::other(error),
+            _ => error,
+        };
+        let message = format!("judging a signature object failed: {}", error);
+        Error::new(ErrorKind::Callback, message).caused_by(error)
+    }
+
+    /// A call that writes on a writer of records that did not begin its
+    /// manifest, see [`Writer::begin`](crate::Writer::begin).
+    pub(crate) fn not_begun() -> Error {
+        let message = "the writer did not begin its manifest, which begin or begin_signatures does first";
+        Error::new(ErrorKind::InvalidArgument, message.to_string())
+    }
+
+    /// The finish of a writer that handed its signed part to a signer and
+    /// that `took` no signature object: "wrote" for a writer of records, and
+    /// "added" for one of a manifest.
+    pub(crate) fn unsigned(took: &str) -> Error {
+        let message = format!(
+            "the signed part went to a signer, and the writer {} no signature object",
+            took
+        );
+        Error::new(ErrorKind::Unsigned, message)
+    }
+
+    /// A signature object past the `max` that a reader takes, see
+    /// [`Reader::set_max_signatures`](crate::Reader::set_max_signatures).
+    pub(crate) fn too_many_read(max: u64) -> Error {
+        let message = format!("the reader takes no more signature objects than {}", max);
+        Error::new(ErrorKind::TooManySignatures, message)
+    }
+
+    /// A signature object past the `max` that a writer writes, see
+    /// [`Writer::set_max_signatures`](crate::Writer::set_max_signatures).
+    pub(crate) fn too_many_written(max: u64) -> Error {
+        let message = format!("the writer writes no more signature objects than {}", max);
+        Error::new(ErrorKind::TooManySignatures, message)
     }
 
     /// A record that is not JSON, that has a key twice in an object, or
@@ -1319,6 +1386,9 @@ mod tests {
             (ErrorKind::NotYetValid, "notYetValid"),
             (ErrorKind::Expired, "expired"),
             (ErrorKind::Callback, "callback"),
+            (ErrorKind::Unsigned, "unsigned"),
+            (ErrorKind::NotVerified, "notVerified"),
+            (ErrorKind::TooManySignatures, "tooManySignatures"),
         ];
         let mut names = std::collections::HashSet::new();
         for (kind, name) in kinds {

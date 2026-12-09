@@ -269,11 +269,28 @@ pub(super) enum uapi16_error_kind_t {
     /// The time is not before the one a file object or a manifest may be
     /// used until. EKEYEXPIRED.
     UAPI16_ERROR_EXPIRED = 21,
-    /// The callback of the caller failed, which took the signed part of a
-    /// manifest, see uapi16_reader_open(). The errno is the one it returned,
-    /// or EIO for one that says that nothing was lost and for a number that
-    /// is no errno.
+    /// A callback of the caller failed: one that took the signed part, see
+    /// uapi16_reader_set_signed_part_fn() and uapi16_verifier_ops_t, or one
+    /// that judged a signature object, see uapi16_verify_fn_t. The errno is
+    /// the one it returned, EIO for one that says that nothing was lost and
+    /// for a number that is no errno, or EOPNOTSUPP for a verdict that this
+    /// library doesn't have.
     UAPI16_ERROR_CALLBACK = 22,
+    /// The manifest has no signature object that the verifier of the
+    /// reader needs, see uapi16_reader_set_verifier(). Or a writer that
+    /// handed out its signed part to be signed was to finish without a
+    /// signature object, see uapi16_manifest_writer_finish() and
+    /// uapi16_writer_finish(). ENOKEY.
+    UAPI16_ERROR_UNSIGNED = 23,
+    /// No signature object got the verdict UAPI16_VERDICT_VERIFIED that the
+    /// reader needs, see uapi16_reader_set_verifier(), or the verifier of a
+    /// writer didn't judge a signature object so, see
+    /// uapi16_writer_set_verifier(). EKEYREJECTED.
+    UAPI16_ERROR_NOT_VERIFIED = 24,
+    /// A manifest has more signature objects than a reader takes, or a
+    /// writer was given more than it writes, see
+    /// uapi16_reader_set_max_signatures(). E2BIG.
+    UAPI16_ERROR_TOO_MANY_SIGNATURES = 25,
 }
 
 /// Which rule of the names of a manifest a name breaks.
@@ -419,14 +436,16 @@ pub(super) enum uapi16_name_order_t {
 #[repr(u64)]
 pub(super) enum uapi16_read_t {
     /// The trailer was read and checked, and the input ended. The manifest
-    /// is complete, and the callback of the reader has had all of its
-    /// signed part, see uapi16_reader_open().
+    /// is complete, and the callbacks of the reader have had all of its
+    /// signed part, see uapi16_reader_set_signed_part_fn(). Where the reader
+    /// has a verifier, its verdict holds as well, see
+    /// uapi16_reader_set_verifier().
     UAPI16_READ_END = 0,
     /// One file object was read, and is in `ret_object`.
     UAPI16_READ_FILE = 1,
     /// The file objects have ended, and signature objects follow. The
     /// callback of the reader has had all that they sign, see
-    /// uapi16_reader_open().
+    /// uapi16_reader_set_signed_part_fn().
     UAPI16_READ_SIGNATURES_BEGIN = 2,
     /// One signature object was read, and is in `ret_signature`. Only
     /// uapi16_reader_next_signature() returns this.
@@ -434,6 +453,53 @@ pub(super) enum uapi16_read_t {
     /// The root was read and checked. uapi16_reader_next() returns this
     /// first, once, and uapi16_reader_root() has the root from now on.
     UAPI16_READ_ROOT = 4,
+}
+
+/// The verdict of a verifier on one signature object, see
+/// uapi16_verify_fn_t. Only UAPI16_VERDICT_VERIFIED counts. Its number is
+/// none of 0, 1 and true, so that no verifier says it by accident.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+pub(super) enum uapi16_verdict_t {
+    /// The verifier checked the signature against the signed part, and it
+    /// does not hold.
+    UAPI16_VERDICT_BAD = 0,
+    /// The signature decides nothing: it is not the verifier's to judge, as
+    /// it has no key that the signature names or doesn't take its
+    /// algorithm, or it holds but doesn't complete what the verifier needs
+    /// yet, such as several keys that all have to sign. It counts no more
+    /// than UAPI16_VERDICT_BAD does, and an error says which came.
+    UAPI16_VERDICT_DECLINED = 1,
+    /// The verifier checked the signature against the signed part with a
+    /// key it trusts, it holds, and the verifier needs no other: where it
+    /// needs several signatures, this is the one that completes them.
+    /// "VERI" in ASCII.
+    UAPI16_VERDICT_VERIFIED = 0x56455249,
+}
+
+impl uapi16_verdict_t {
+    /// Every verdict, as C has it.
+    pub(super) const ALL: [uapi16_verdict_t; 3] = [
+        uapi16_verdict_t::UAPI16_VERDICT_BAD,
+        uapi16_verdict_t::UAPI16_VERDICT_DECLINED,
+        uapi16_verdict_t::UAPI16_VERDICT_VERIFIED,
+    ];
+
+    /// The verdict of the number `verdict` of a caller in C, None for a
+    /// number that is no verdict of this library, which a later one may
+    /// have. UAPI16_VERDICT_VERIFIED is the explicit word of the caller,
+    /// which the C API takes as the assertion of a verification: this is
+    /// the one place that makes it for a caller in C.
+    pub(super) fn rust_of(verdict: VerdictNumber) -> Option<Verdict> {
+        let c = uapi16_verdict_t::ALL
+            .into_iter()
+            .find(|&c| c as VerdictNumber == verdict)?;
+        Some(match c {
+            uapi16_verdict_t::UAPI16_VERDICT_BAD => Verdict::Bad,
+            uapi16_verdict_t::UAPI16_VERDICT_DECLINED => Verdict::Declined,
+            uapi16_verdict_t::UAPI16_VERDICT_VERIFIED => Verdict::Verified(SignatureVerified::assertion()),
+        })
+    }
 }
 
 /// Where a source has its data, see uapi16_source_t. Enums only grow, so
@@ -609,6 +675,27 @@ const _: () = {
 /// A set of uapi16_add_flag_t: their bitwise OR.
 pub(super) type uapi16_add_flags_t = u64;
 
+/// A flag of uapi16_reader_set_verify_flags(). A set of them is a
+/// uapi16_verify_flags_t.
+#[derive(Clone, Copy, Debug)]
+#[repr(u64)]
+pub(super) enum uapi16_verify_flag_t {
+    /// No flag: one signature object that the verifier judged
+    /// UAPI16_VERDICT_VERIFIED is enough.
+    // Only C names it: a set without a flag is 0 here.
+    #[allow(dead_code)]
+    UAPI16_VERIFY_NONE = 0,
+    /// Each mechanism of the verifier needs a signature object of its own
+    /// that the verifier judged UAPI16_VERDICT_VERIFIED, such as for a
+    /// manifest that has to be signed with pkcs7 and with openpgp. Which
+    /// keys and how many of them is up to the verifier, see
+    /// uapi16_reader_set_verifier().
+    UAPI16_VERIFY_EVERY_MECHANISM = 1 << 0,
+}
+
+/// A set of uapi16_verify_flag_t: their bitwise OR.
+pub(super) type uapi16_verify_flags_t = u64;
+
 /// A set of uapi16_accept_flag_t: their bitwise OR.
 pub(super) type uapi16_accept_flags_t = u64;
 
@@ -718,9 +805,20 @@ pub const UAPI16_CONTENTS_MAX: usize = 256;
 
 const _: () = assert!(UAPI16_CONTENTS_MAX == crate::MAX_CONTENTS);
 
+/// The most signature objects a reader takes and a writer writes, unless
+/// uapi16_reader_set_max_signatures(), uapi16_writer_set_max_signatures() or
+/// uapi16_manifest_writer_set_max_signatures() says otherwise: 16, the most
+/// that systemd, erofs-utils and fsmanifest try.
+// It is for C, and Rust has DEFAULT_MAX_SIGNATURES, which the assertion
+// below holds it to. rustc 1.85 doesn't count that as a use.
+#[allow(unreachable_pub, dead_code)]
+pub const UAPI16_SIGNATURES_MAX_DEFAULT: u64 = 16;
+
+const _: () = assert!(UAPI16_SIGNATURES_MAX_DEFAULT == crate::DEFAULT_MAX_SIGNATURES);
+
 /// The largest record a reader takes and a writer writes, from its record
 /// separator up to the next one, 4 MiB. No piece of the signed part that a
-/// callback gets is larger, see uapi16_reader_open().
+/// callback gets is larger, see uapi16_reader_set_signed_part_fn().
 // It is for C, and Rust has MAX_RECORD_SIZE, which the assertion below holds
 // it to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
@@ -748,9 +846,53 @@ const _: () = assert!(UAPI16_NAME_MAX == Name::MAX_LEN);
 /// Takes a piece of the signed part of a manifest: the `size` bytes at
 /// `data`, which are there during the call only, with the `userdata` its
 /// caller passed with it. Returns 0, or a negative errno, see
-/// uapi16_reader_open().
+/// uapi16_reader_set_signed_part_fn().
 pub(super) type uapi16_signed_part_fn_t =
     Option<unsafe extern "C-unwind" fn(data: *const c_void, size: usize, userdata: *mut c_void) -> c_int>;
+
+/// Judges the signature object `signature` against the signed part of a
+/// manifest, which the verifier had in full before, and stores its verdict
+/// in `ret_verdict`, which holds UAPI16_VERDICT_BAD when the call starts, see
+/// uapi16_verifier_ops_t. Returns 0, or any other number that is not
+/// negative, where it judged. A negative errno fails the call that runs it
+/// with UAPI16_ERROR_CALLBACK, and ends the reader or the writer.
+/// `signature` is there during the call only: the callback reads it with
+/// the getters of uapi16_signature_object, and neither changes nor frees
+/// it. Its strings are as the manifest has them, see the top of this file,
+/// so a callback that prints one escapes it.
+pub(super) type uapi16_verify_fn_t = Option<
+    unsafe extern "C-unwind" fn(
+        signature: *const uapi16_signature_object,
+        userdata: *mut c_void,
+        ret_verdict: *mut VerdictNumber,
+    ) -> c_int,
+>;
+
+/// The callbacks of a verifier, see uapi16_reader_set_verifier(),
+/// uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier().
+/// They get the `userdata` of the call that set the verifier, which the
+/// struct doesn't hold: so one static const table of them serves every
+/// reader and writer, each with a verifier of its own, as one
+/// file_operations serves every open file. The call copies the struct.
+///
+/// The struct only grows, at its end, and each field it gets later is a
+/// callback that NULL leaves unused. A call takes its size, and reads it as
+/// copy_struct_from_user() does: a smaller struct, of an earlier header,
+/// has the fields it lacks NULL, and a larger one, of a later header, fails
+/// with -E2BIG where a field this library doesn't know is set, rather than
+/// have that callback go unused.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct uapi16_verifier_ops_t {
+    /// Takes the signed part of the manifest, piece by piece, as
+    /// uapi16_signed_part_fn_t says, such as to hash it. A reader needs it.
+    /// A writer calls it only where the verifier was set before the writer
+    /// wrote its signed part.
+    pub(super) signed_part: uapi16_signed_part_fn_t,
+    /// Judges a signature object, as uapi16_verify_fn_t says. A reader and
+    /// a writer need it.
+    pub(super) verify: uapi16_verify_fn_t,
+}
 
 // How many bytes a UUID has, and how many uint64_t that is. cbindgen writes
 // only the constants that are pub, and it takes a number or one name as
@@ -1013,6 +1155,7 @@ pub(super) struct uapi16_source_t {
 // x86-64 and of i386, which CI builds for, and tests/layout.h holds C to
 // them.
 const _: () = assert!(size_of::<uapi16_source_t>() == SourcePlace::SIZE_VER0);
+const _: () = assert!(size_of::<uapi16_verifier_ops_t>() == OpsPlace::SIZE_VER0);
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 const _: () = {
@@ -1058,6 +1201,7 @@ const _: () = {
         data_size: at(272, 244),
         data_sha256: at(280, 252),
     );
+    layout!(uapi16_verifier_ops_t, at(16, 8), signed_part: 0, verify: at(8, 4));
 };
 
 // This is for C, and Rust has it in GptPartition, which the assertion
@@ -1109,6 +1253,10 @@ impl uapi16_validity_t {
 /// uapi16_order_t, see cbindgen.toml.
 /// cbindgen:no-export
 pub(super) type OrderNumber = u64;
+/// A number of uapi16_verdict_t as a verifier of a caller stores it: any
+/// number. uapi16.h has it as uapi16_verdict_t.
+/// cbindgen:no-export
+pub(super) type VerdictNumber = u64;
 /// A number of uapi16_error_kind_t as a caller gets it, or 0 for none.
 /// uapi16.h has it as uapi16_error_kind_t.
 /// cbindgen:no-export
@@ -1617,6 +1765,35 @@ impl uapi16_add_flag_t {
             AddFlags::ONLY_AVAILABLE_FEATURES,
         ),
     ];
+}
+
+impl uapi16_verify_flag_t {
+    /// Every flag, as C has it and as Rust has it.
+    const ALL: [(uapi16_verify_flag_t, VerifyFlags); 1] = [(
+        uapi16_verify_flag_t::UAPI16_VERIFY_EVERY_MECHANISM,
+        VerifyFlags::EVERY_MECHANISM,
+    )];
+}
+
+impl VerifyFlags {
+    /// The flags a caller in C passes as `bits`: a set of
+    /// uapi16_verify_flag_t. A bit that is no flag of this library fails,
+    /// as one of a later library.
+    pub(super) fn from_bits(bits: uapi16_verify_flags_t) -> Result<VerifyFlags, uapi16_error> {
+        let mut flags = VerifyFlags::NONE;
+        let mut known = 0;
+        for (c, rust) in uapi16_verify_flag_t::ALL {
+            let bit = c as u64;
+            known |= bit;
+            if bits & bit != 0 {
+                flags |= rust;
+            }
+        }
+        if bits & !known != 0 {
+            return Err(uapi16_error::unknown());
+        }
+        Ok(flags)
+    }
 }
 
 impl AddFlags {

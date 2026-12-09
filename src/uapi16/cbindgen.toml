@@ -123,7 +123,8 @@ after_includes = '''
  *
  * - The numbers of an enum never change and new ones are only added, so a
  *   switch over one needs a default case. A set of flags has a type of its
- *   own: uapi16_add_flags_t and uapi16_accept_flags_t.
+ *   own: uapi16_add_flags_t, uapi16_accept_flags_t and
+ *   uapi16_verify_flags_t.
  *   uapi16_name_order_t is the one signed enum: it is 64 bits wide like
  *   the others, and its numbers are -1, 0 and 1.
  *
@@ -132,16 +133,27 @@ after_includes = '''
  *   the library runs once a call returned, so a caller can fork() between
  *   calls.
  *
- * - A callback of the caller, a uapi16_signed_part_fn_t, runs inside a
- *   call of the library, on the thread that makes it. It may use the
- *   library on other objects, such as uapi16_sha256_context_update() on a
- *   computation. It uses neither the object of that call, a reader or a
- *   writer, its free function included, nor anything that object owns,
- *   such as the root of a reader. It changes nothing the call was given,
- *   such as the file object of uapi16_writer_write_file(), and touches no
- *   place the call stores something in, such as `*ret_object`. The call
- *   holds all of them while the callback runs, and such a use is
- *   undefined, as using an object from two threads at once is.
+ * - A callback of the caller, a uapi16_signed_part_fn_t or a
+ *   uapi16_verify_fn_t, also as a field of uapi16_verifier_ops_t, runs
+ *   inside a call of the library, on the thread that makes it. It may use
+ *   the library on other objects, such as uapi16_sha256_context_update() on
+ *   a computation. It uses neither the object of that call, a reader or a
+ *   writer, its free function included, nor anything that object owns, such
+ *   as the root of a reader. It changes nothing the call was given, such as
+ *   the file object of uapi16_writer_write_file(), and touches no place the
+ *   call stores something in, such as `*ret_object`. The call holds all of
+ *   them while the callback runs, and such a use is undefined, as using an
+ *   object from two threads at once is. The signature object a
+ *   uapi16_verify_fn_t is given is the exception: it reads it with the
+ *   getters of uapi16_signature_object during the call. A callback that
+ *   fails ends the reader or the writer that ran it.
+ *
+ * - No call makes or verifies a signature. A reader counts the verdicts of
+ *   the caller's verifier, see uapi16_reader_set_verifier(), and a writer
+ *   refuses what the caller's verifier did not take, see
+ *   uapi16_writer_set_verifier(). A verifier judges in its verify, which it
+ *   needs. Who verifies is set by the caller before a reader reads, and
+ *   nothing in a manifest changes it.
  *
  * - After fork(), the child can't use the objects of its parent: a
  *   function that can fail fails with -ECHILD there. Reports and errors
@@ -179,13 +191,14 @@ after_includes = '''
  *   it.
  *
  * - A call is checked in this order: what it is given first, which fails
- *   with -EINVAL or -EBADF, and after those with -EOPNOTSUPP, then the
- *   process it is made in, which fails with -ECHILD, and then its options
- *   or its writer. Options with a feature of partitions fail with
- *   -EINVAL in the calls that make a manifest writer, and a writer fails
- *   with -ESTALE once it takes nothing more. So a call that is not valid
- *   fails for that in a child and on such a writer as well, and a child
- *   gets -ECHILD for options with a feature of partitions.
+ *   with -EINVAL or -EBADF, and after those with -EOPNOTSUPP or -E2BIG,
+ *   then the process it is made in, which fails with -ECHILD, and then its
+ *   options, its reader or its writer. Options with a feature of
+ *   partitions fail with -EINVAL in the calls that make a manifest
+ *   writer, and a writer fails with -ESTALE once it takes nothing more.
+ *   So a call that is not valid fails for that in a child and on such a
+ *   writer as well, and a child gets -ECHILD for options with a feature
+ *   of partitions.
  *
  * - Bytes go in as a pointer and a size, and are copied during the call,
  *   but for those uapi16_reader_open_memory() borrows, see above. The
@@ -200,11 +213,19 @@ after_includes = '''
  *   take theirs, and the call fills it as copy_struct_to_user() does: what
  *   fits, with the bit of each field it filled in, and the rest cleared.
  *
- * - Such a struct ends at its last field on every ABI, with no padding
- *   after it, so the bytes past the struct of the library are those past
- *   its last field, and where each of its fields is never changes. Its
- *   pointers and sizes have their own types, as the caller and the
- *   library share an ABI, and it has no bools: a flag is a bit.
+ * - A struct that only the library reads, uapi16_verifier_ops_t, carries no
+ *   size either. The caller passes sizeof() of it to the call, and the call
+ *   reads it as copy_struct_from_user() does: the fields that a smaller
+ *   struct of an earlier header lacks are NULL, and a larger struct of a
+ *   later header fails with -E2BIG where a field this library doesn't know
+ *   is set. Such a struct grows only at its end, by fields that NULL or 0
+ *   leaves unused.
+ *
+ * - Both end at their last field on every ABI, with no padding after it,
+ *   so the bytes past the struct of the library are those past its last
+ *   field, and where each of its fields is never changes. Their pointers
+ *   and sizes have their own types, as the caller and the library share an
+ *   ABI, and they have no bools: a flag is a bit.
  *
  * - A getter of a field that an object does not have fails with -ENODATA
  *   and stores nothing. A few store the value of an object without the
@@ -241,24 +262,35 @@ after_includes = '''
  *   UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE. inodeToken 0 reads as no
  *   token, as the specification has it.
  *
- * - A setter fails with -EINVAL for an argument it can't take, with
- *   -EOPNOTSUPP for a value that only a later library knows, see above,
- *   and with -ECHILD in a child after fork(), and in no other way.
+ * - A setter of a field fails with -EINVAL for an argument it can't take,
+ *   with -EOPNOTSUPP for a value that only a later library knows, see
+ *   above, and with -ECHILD in a child after fork(), and in no other way.
+ *   The calls that configure a reader or a writer, such as
+ *   uapi16_reader_set_verifier() and uapi16_writer_set_max_signatures(),
+ *   store no error either and fail as such a setter does, with -E2BIG for
+ *   a struct of a later header besides, and also for the state of their
+ *   object: a reader with -EINVAL once it read, a writer with -ESTALE once
+ *   it takes nothing more and with -EINVAL once it wrote a signature object
+ *   for how many it writes, and either with -EINVAL for a second verifier.
  *
  * - A setter that is called again with the same arguments changes nothing
- *   more, and returns what it returned before. The exception is
+ *   more, and returns what it returned before. The exceptions are
  *   uapi16_file_object_set_contents(), which takes the contents objects it
  *   is given and leaves NULL in their places, so a second call with them
- *   fails with -EINVAL.
+ *   fails with -EINVAL, and uapi16_reader_set_verifier(),
+ *   uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier(),
+ *   as an object takes one verifier, so a second call fails with -EINVAL
+ *   whatever its arguments.
  *
  * - A file object that no thread changes can be read from any thread, and
  *   so can the contents objects it lends.
  *
- * - A reader that failed to read an object, a writer that failed to write
- *   a record or whose callback failed, a manifest writer whose walk failed,
- *   and a writer and a computation that are finished take nothing more: a
- *   later call that gives them more fails with -ESTALE. A finish that comes
- *   again returns what the first one returned, and writes nothing.
+ * - A reader that failed to read an object or whose callback failed, a
+ *   writer that failed to write a record or whose callback failed, a
+ *   manifest writer whose walk or whose verifier failed, and a writer and a
+ *   computation that are finished take nothing more: a later call that
+ *   gives them more fails with -ESTALE. A finish that comes again returns
+ *   what the first one returned, and writes nothing.
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \
@@ -378,6 +410,8 @@ include = [
     "uapi16_accept_flag_t",
     "uapi16_gpt_flag_t",
     "uapi16_validity_t",
+    "uapi16_verdict_t",
+    "uapi16_verify_flag_t",
 ]
 
 # In Rust, a function of the C API takes and returns the number of an enum
@@ -395,6 +429,7 @@ include = [
 "SourceKindNumber" = "uapi16_source_kind_t"
 "RefusedNumber" = "uapi16_refused_t"
 "ValidityNumber" = "uapi16_validity_t"
+"VerdictNumber" = "uapi16_verdict_t"
 
 [fn]
 args = "auto"

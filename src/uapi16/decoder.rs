@@ -239,20 +239,6 @@ impl fmt::Debug for RecordSplitter {
     }
 }
 
-/// An object of a manifest, as a [`Reader`] hands it out.
-///
-/// [`Reader`]: crate::Reader
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Object {
-    /// The root file object. It comes first, once.
-    Root(Box<RootObject>),
-    /// A file object.
-    File(Box<FileObject>),
-    /// A signature object. It comes after the last file object.
-    Signature(SignatureObject),
-}
-
 /// How far a decoder has got in the manifest.
 #[derive(Debug)]
 enum Stage {
@@ -277,8 +263,10 @@ pub(crate) enum Step {
     Input,
     /// The root file object. It comes first, once.
     Root(Box<RootObject>),
-    /// A file object or a signature object.
-    Object(Object),
+    /// A file object.
+    File(Box<FileObject>),
+    /// A signature object. It comes after the last file object.
+    Signature(SignatureObject),
     /// The end of the manifest, after its trailer object. Once
     /// [`Decoder::process`] returned an error, it returns this as well.
     End,
@@ -289,8 +277,8 @@ pub(crate) enum Step {
 /// [`Decoder::process`] says what comes next. [`Step::Input`] asks for more
 /// of the manifest: [`Decoder::feed`] takes the bytes that come next, and
 /// [`Decoder::feed_end`] says that there are no more. [`Step::Root`] is the
-/// root file object, [`Step::Object`] each object after it, and
-/// [`Step::End`] the end of the manifest.
+/// root file object, [`Step::File`] and [`Step::Signature`] each object
+/// after it, and [`Step::End`] the end of the manifest.
 ///
 /// [`Decoder::process`] hands the signed part of the manifest to the tee it
 /// is given, see [`Reader::open_with_tee`]: each record of it once it took
@@ -324,6 +312,8 @@ pub(crate) struct Decoder {
     next_record_number: u64,
     /// The number of the record the object handed out last came from.
     last_record_number: u64,
+    /// The number of the record of the trailer object, once it was read.
+    trailer_record_number: Option<u64>,
     stage: Stage,
     /// Whether the signed part goes on: no signature object and no trailer
     /// object was read yet.
@@ -391,6 +381,7 @@ impl Decoder {
             splitter: RecordSplitter::default(),
             next_record_number: ROOT_RECORD,
             last_record_number: ROOT_RECORD,
+            trailer_record_number: None,
             stage: Stage::Root,
             in_signed_part: true,
             windows: ValidityStack::default(),
@@ -433,6 +424,13 @@ impl Decoder {
     /// do not count.
     pub(crate) fn record_number(&self) -> u64 {
         self.last_record_number
+    }
+
+    /// The number of the record of the trailer object, once
+    /// [`Decoder::process`] read it and returned [`Step::End`]: the record
+    /// an error about the end of the manifest is about.
+    pub(crate) fn trailer_record_number(&self) -> Option<u64> {
+        self.trailer_record_number
     }
 
     /// An error `error` of the input the manifest is read from, as an error
@@ -490,6 +488,7 @@ impl Decoder {
                 // record or whitespace.
                 DecodedObject::Trailer if self.splitter.ends_with_trailer() => {
                     self.in_signed_part = false;
+                    self.trailer_record_number = Some(record_number);
                     return Ok(Step::End);
                 }
                 DecodedObject::Trailer => return Err(Error::data_after_trailer(self.next_record_number)),
@@ -502,7 +501,7 @@ impl Decoder {
                     self.stage = Stage::Signatures;
                     self.in_signed_part = false;
                     self.last_record_number = record_number;
-                    return Ok(Step::Object(Object::Signature(signature)));
+                    return Ok(Step::Signature(signature));
                 }
                 DecodedObject::File(object) => {
                     // A file object behind a signature is one the signature
@@ -522,7 +521,7 @@ impl Decoder {
                     object.set_inherited_window(inherited);
                     tee_record(tee, &self.splitter.record).map_err(|e| e.in_record(record_number))?;
                     self.last_record_number = record_number;
-                    return Ok(Step::Object(Object::File(object)));
+                    return Ok(Step::File(object));
                 }
             }
         }
@@ -537,7 +536,7 @@ mod tests {
     use crate::reader::READ_SIZE;
     use crate::testing::{manifest, sequence, ROOT, SIGNATURE, TRAILER};
     use crate::testing::{read_whole, unordered_root, Whole, HELLO, PIECES};
-    use crate::{Features, InodeType, Order, Reader, RootObject, Sha256};
+    use crate::{Features, InodeType, Object, Order, Reader, RootObject, Sha256};
     use std::collections::BTreeMap;
 
     /// Reads `bytes` to the end and returns the names of the file objects
@@ -548,7 +547,7 @@ mod tests {
         for object in Reader::open(bytes) {
             match object? {
                 Object::Root(_) => {}
-                Object::File(object) => names.push(object.name().to_string()),
+                Object::File(object) => names.push(object.unverified().name().to_string()),
                 Object::Signature(_) => signatures += 1,
             }
         }
@@ -1100,13 +1099,14 @@ mod tests {
                         signatures: Vec::new(),
                     });
                 }
-                Step::Object(object) => {
+                Step::File(object) => {
                     let whole = whole.as_mut().expect("an object before the root file object");
-                    match object {
-                        Object::File(object) => whole.objects.push(*object),
-                        Object::Signature(signature) => whole.signatures.push(signature),
-                        Object::Root(_) => panic!("the root file object as an object"),
-                    }
+                    whole.objects.push(*object);
+                    numbers.push(decoder.record_number());
+                }
+                Step::Signature(signature) => {
+                    let whole = whole.as_mut().expect("an object before the root file object");
+                    whole.signatures.push(signature);
                     numbers.push(decoder.record_number());
                 }
                 Step::End => {
@@ -1321,7 +1321,9 @@ mod tests {
                 match decoder.process(&mut io::sink()).unwrap() {
                     Step::Input if taken == bytes.len() => decoder.feed_end(),
                     Step::Input => taken += decoder.feed(&bytes[taken..][..size.min(bytes.len() - taken)]),
-                    Step::Object(_) => assert_eq!(decoder.splitter.record.len(), MAX_RECORD_TEXT_SIZE),
+                    Step::File(_) | Step::Signature(_) => {
+                        assert_eq!(decoder.splitter.record.len(), MAX_RECORD_TEXT_SIZE)
+                    }
                     Step::Root(_) => {}
                     Step::End => break,
                 }
