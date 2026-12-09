@@ -321,7 +321,7 @@ impl<T: Write> Reader<Fed, T> {
     /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
     pub fn feed(&mut self, bytes: &[u8]) -> Result<usize, Error> {
         if self.input.get_ref().ended {
-            let message = "the input of the reader ended, and it takes nothing more".to_string();
+            let message = "the input of the reader ended, and it accepts no further input".to_string();
             return Err(Error::new(ErrorKind::InvalidArgument, message));
         }
         self.check_ended()?;

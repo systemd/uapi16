@@ -133,7 +133,7 @@ impl uapi16_error {
         uapi16_error::new(
             kind,
             errno,
-            c"the object takes nothing more: it is finished, or a write, a walk or its callback failed",
+            c"the object accepts no further calls: it is finished, or a write, a walk or its callback failed",
         )
     }
 
