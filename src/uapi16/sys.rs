@@ -61,7 +61,8 @@ pub(crate) use crate::ioctl::{DosAttributes, FsLabel, FsUuid};
 pub(crate) use crate::nss::UserDatabase;
 use crate::object::{FatSerial, FileObject, InodeFlags};
 use crate::tree::{
-    DataFailure, DeviceNumber, Entry, Failure, Handle, Identity, InodeId, MountId, Place, Status, Timestamp, Unreadable,
+    DataFailure, DeviceNumber, Entry, Failure, Handle, Identity, InodeId, Location, MountId, Status, Timestamp,
+    Unreadable,
 };
 use crate::{Features, Mode, Sha256, MAX_RECORD_SIZE, STRING_RULES, USER_NAMESPACE};
 
@@ -192,7 +193,7 @@ impl<'fd> PinnedFile<'fd> {
             Err(Errno::NOENT) if !PinnedFile::has_procfs() => return Err(Errno::NOSYS.into()),
             Err(e) => return Err(e.into()),
         };
-        if InodeId::of(file.as_fd())? != InodeId::of(self.handle)? {
+        if InodeId::stat(file.as_fd())? != InodeId::stat(self.handle)? {
             return Err(FdLink::elsewhere());
         }
         Ok(file)
@@ -254,7 +255,7 @@ impl<'fd> FdLink<'fd> {
     pub(crate) fn check(&self) -> io::Result<()> {
         let statx =
             retry_on_intr(|| rustix::fs::statx(CWD, self.path.as_str(), AtFlags::NO_AUTOMOUNT, InodeId::REQUEST))?;
-        if InodeId::from_statx(&statx) != InodeId::of(self.fd)? {
+        if InodeId::from_statx(&statx) != InodeId::stat(self.fd)? {
             return Err(FdLink::elsewhere());
         }
         Ok(())
@@ -267,7 +268,7 @@ impl InodeId {
     const REQUEST: StatxFlags = StatxFlags::INO.union(Status::SUBVOL);
 
     /// The inode of the file `fd` refers to.
-    fn of(fd: BorrowedFd<'_>) -> rustix::io::Result<InodeId> {
+    fn stat(fd: BorrowedFd<'_>) -> rustix::io::Result<InodeId> {
         let statx = retry_on_intr(|| rustix::fs::statx(fd, c"", Status::OF_DESCRIPTOR, InodeId::REQUEST))?;
         Ok(InodeId::from_statx(&statx))
     }
@@ -316,7 +317,7 @@ impl Status {
     const OF_DESCRIPTOR: AtFlags = AtFlags::EMPTY_PATH.union(AtFlags::SYMLINK_NOFOLLOW);
 
     /// The status of the file `fd` refers to.
-    pub(crate) fn of(fd: BorrowedFd<'_>) -> Result<Status, Failure> {
+    pub(crate) fn stat(fd: BorrowedFd<'_>) -> Result<Status, Failure> {
         Status::from_statx(&retry_on_intr(|| {
             rustix::fs::statx(fd, c"", Status::OF_DESCRIPTOR, Status::REQUEST)
         })?)
@@ -401,14 +402,14 @@ impl<'fd> Entry<'fd> {
     pub(crate) fn open_at(dir: BorrowedFd<'_>, name: &CStr) -> Result<Entry<'static>, Failure> {
         debug_assert!(!matches!(name.to_bytes(), b"" | b"." | b"..") && !name.to_bytes().contains(&b'/'));
         let handle = Entry::handle_at(dir, name)?;
-        Entry::of_handle(Handle::Owned(handle), true)
+        Entry::from_handle(Handle::Owned(handle), true)
     }
 
     /// The entry of the file `handle` refers to, a descriptor that a caller
     /// gave: a handle, or the file open for reading. The entry borrows the
     /// descriptor, and neither duplicates nor closes it.
-    pub(crate) fn of(handle: BorrowedFd<'fd>) -> Result<Entry<'fd>, Failure> {
-        Entry::of_handle(Handle::Borrowed(handle), false)
+    pub(crate) fn from_fd(handle: BorrowedFd<'fd>) -> Result<Entry<'fd>, Failure> {
+        Entry::from_handle(Handle::Borrowed(handle), false)
     }
 
     /// Takes the handle of the entry `name` of the directory `dir` with
@@ -445,7 +446,7 @@ impl<'fd> Entry<'fd> {
     /// then. So only the root of a mount can be on autofs, and only that is
     /// asked for its file system then, where statx() tells one, which it
     /// does since Linux 5.8.
-    fn of_handle(handle: Handle<'fd>, opened_here: bool) -> Result<Entry<'fd>, Failure> {
+    fn from_handle(handle: Handle<'fd>, opened_here: bool) -> Result<Entry<'fd>, Failure> {
         let statx = retry_on_intr(|| rustix::fs::statx(&handle, c"", Status::OF_DESCRIPTOR, Status::REQUEST))?;
         let status = Status::from_statx(&statx)?;
         let mut automount = false;
@@ -470,12 +471,12 @@ impl<'fd> Entry<'fd> {
     /// Opens the regular file or the directory of the entry for reading, so
     /// that no other file takes its place. A regular file is opened through
     /// its handle and never through its name, as [`PinnedFile`] opens one.
-    /// A directory is opened by its name in its directory, `place`, with
+    /// A directory is opened by its name in its directory, `location`, with
     /// O_DIRECTORY and O_NOFOLLOW, which refuse anything else with ENOTDIR
     /// before it is opened, and what is opened has to be the file of the
     /// entry. That takes no procfs, and nothing but the permission to read
     /// the directory, which its listing takes anyway. A directory without a
-    /// place, that of a descriptor a caller gave, such as the top directory
+    /// location, that of a descriptor a caller gave, such as the top directory
     /// of a walk, has no name to be opened by, and is opened through its
     /// handle, see [`PinnedFile::reopen`]: without O_EMPTYPATH as `.` in
     /// itself, which takes the permission to search it, as the walk of it
@@ -491,10 +492,10 @@ impl<'fd> Entry<'fd> {
     /// the tree changed. This is a known limit, and nothing here closes it.
     /// It takes someone who can mount in the mount namespace of the
     /// process, or an automount unit that is started at that moment.
-    pub(crate) fn reopen(&self, place: Option<Place<'_>>) -> Result<Readable, Failure> {
-        match (self.status().file_type, place) {
+    pub(crate) fn reopen(&self, location: Option<Location<'_>>) -> Result<Readable, Failure> {
+        match (self.status().file_type, location) {
             (FileType::Directory, _) if self.is_automount() => Err(Errno::INVAL.into()),
-            (FileType::Directory, Some(place)) => self.reopen_directory(place),
+            (FileType::Directory, Some(location)) => self.reopen_directory(location),
             (file_type @ (FileType::RegularFile | FileType::Directory), _) => {
                 Ok(Readable(PinnedFile::new(self.handle(), file_type).reopen()?))
             }
@@ -503,18 +504,23 @@ impl<'fd> Entry<'fd> {
     }
 
     /// Opens the directory of the entry by its name in its directory,
-    /// `place`. Where the name leads to nothing by then, to something that
+    /// `location`. Where the name leads to nothing by then, to something that
     /// is not a directory or to another directory, the tree changed.
-    fn reopen_directory(&self, place: Place<'_>) -> Result<Readable, Failure> {
+    fn reopen_directory(&self, location: Location<'_>) -> Result<Readable, Failure> {
         let opened = retry_on_intr(|| {
-            rustix::fs::openat(place.dir, place.name, Entry::DIRECTORY_FLAGS, rustix::fs::Mode::empty())
+            rustix::fs::openat(
+                location.dir,
+                location.name,
+                Entry::DIRECTORY_FLAGS,
+                rustix::fs::Mode::empty(),
+            )
         });
         let directory = match opened {
             Ok(directory) => directory,
             Err(Errno::NOENT | Errno::NOTDIR) => return Err(Failure::Changed),
             Err(e) => return Err(e.into()),
         };
-        if Status::of(directory.as_fd())?.identity != self.status().identity {
+        if Status::stat(directory.as_fd())?.identity != self.status().identity {
             return Err(Failure::Changed);
         }
         Ok(Readable(File::from(directory)))
@@ -727,7 +733,7 @@ impl Entries {
 
     /// The status of the directory now.
     pub(crate) fn status(&self) -> Result<Status, Failure> {
-        Status::of(self.as_fd())
+        Status::stat(self.as_fd())
     }
 
     /// Reads the names of the next entries with getdents(), and again where
@@ -882,7 +888,7 @@ impl XattrReader {
                 // can also say so of a file that was removed, as a FUSE
                 // file system does that finds its files by their names.
                 // The handle itself tells the two apart.
-                return Err(match InodeId::of(entry.handle()) {
+                return Err(match InodeId::stat(entry.handle()) {
                     Err(Errno::NOENT | Errno::STALE) => Failure::Changed,
                     _ => Failure::Unavailable(Features::USER_XATTR, Unreadable::NoProcfs),
                 });
@@ -1113,7 +1119,7 @@ impl OwnFiles {
     pub(crate) fn contains(&self, found: &Status) -> Result<bool, Failure> {
         let own = self.open.get(&found.identity.inode_id());
         for file in own.into_iter().flatten() {
-            if found.matches(&Status::of(file.as_fd())?) {
+            if found.matches(&Status::stat(file.as_fd())?) {
                 return Ok(true);
             }
         }
@@ -1268,7 +1274,7 @@ impl ScratchFile {
     /// `own`.
     fn new(file: OwnedFd, own: &mut OwnFiles) -> rustix::io::Result<ScratchFile> {
         ScratchFile::without_copy_on_write(file.as_fd());
-        let inode = InodeId::of(file.as_fd())?;
+        let inode = InodeId::stat(file.as_fd())?;
         let file = Arc::new(File::from(file));
         own.keep(inode, Arc::clone(&file));
         Ok(ScratchFile { file })
@@ -1541,7 +1547,7 @@ pub(crate) mod faults {
     /// know it.
     pub(crate) fn inode_of(dir: &Path) -> InodeId {
         let directory = ScratchFile::open_directory(dir).unwrap();
-        InodeId::of(directory.as_fd()).unwrap()
+        InodeId::stat(directory.as_fd()).unwrap()
     }
 
     /// Fails with EOPNOTSUPP where O_TMPFILE fails in the directory `dir`,
@@ -1549,7 +1555,7 @@ pub(crate) mod faults {
     pub(super) fn check_tmpfile(dir: BorrowedFd<'_>) -> rustix::io::Result<()> {
         match WITHOUT_TMPFILE.get() {
             Some(WithoutTmpfile::Everywhere) => Err(Errno::OPNOTSUPP),
-            Some(WithoutTmpfile::In(inode)) if InodeId::of(dir)? == inode => Err(Errno::OPNOTSUPP),
+            Some(WithoutTmpfile::In(inode)) if InodeId::stat(dir)? == inode => Err(Errno::OPNOTSUPP),
             _ => Ok(()),
         }
     }
@@ -1557,7 +1563,7 @@ pub(crate) mod faults {
     /// Notes that a scratch file with the name `name` was made in the
     /// directory `dir`.
     pub(super) fn note_named(dir: BorrowedFd<'_>, name: &CStr) {
-        let inode = InodeId::of(dir).expect("the directory of a new file has an inode");
+        let inode = InodeId::stat(dir).expect("the directory of a new file has an inode");
         NAMED.with_borrow_mut(|named| named.push((inode, name.to_owned())));
     }
 
@@ -1817,7 +1823,7 @@ impl NewFile {
     /// kind Exists where it becomes one of this crate: where the name is
     /// looked at before the file is made, and where the file gets it. One
     /// of a temporary name is no such name, see
-    /// [`NewFile::of_temporary_name`], and stays an error of the kind Io.
+    /// [`NewFile::temporary_name_error`], and stays an error of the kind Io.
     fn about(name: &Path, error: io::Error) -> io::Error {
         let (kind, error) = match error.downcast::<TemporaryNameError>() {
             Ok(TemporaryNameError(error)) => (ErrorKind::Io, error),
@@ -1830,7 +1836,7 @@ impl NewFile {
     /// The I/O error `error` of a temporary name of the file, see
     /// [`TemporaryName`], as one that [`NewFile::about`] tells apart from
     /// one of the name of the file.
-    fn of_temporary_name(error: io::Error) -> io::Error {
+    fn temporary_name_error(error: io::Error) -> io::Error {
         io::Error::new(error.kind(), TemporaryNameError(error))
     }
 
@@ -1880,7 +1886,7 @@ impl NewFile {
                     NewFile::NAMED_FLAGS,
                     NewFile::MODE,
                 )
-                .map_err(NewFile::of_temporary_name)?;
+                .map_err(NewFile::temporary_name_error)?;
                 (file, Some(temporary))
             }
             Err(e) => return Err(e.into()),
@@ -1920,7 +1926,7 @@ impl NewFile {
         if self.temporary.is_none() {
             return Ok(None);
         }
-        let inode = Status::of(self.file.as_fd())?.identity.inode_id();
+        let inode = Status::stat(self.file.as_fd())?.identity.inode_id();
         Ok(Some((inode, Arc::clone(&self.file))))
     }
 
@@ -2080,7 +2086,7 @@ impl NewFile {
     fn link_through(&self, path: &str) -> Result<Option<TemporaryName>, Unnamed> {
         let directory = self.directory.as_fd();
         let temporary =
-            TemporaryName::link(directory, NewFile::NAME_PREFIX, path).map_err(NewFile::of_temporary_name)?;
+            TemporaryName::link(directory, NewFile::NAME_PREFIX, path).map_err(NewFile::temporary_name_error)?;
         let renamed = match self.names_file(temporary.as_c_str()) {
             Ok(true) => self.rename(&temporary),
             Ok(false) => Err(FdLink::elsewhere().into()),
@@ -2187,7 +2193,7 @@ impl NewFile {
         let found =
             retry_on_intr(|| rustix::fs::statx(&self.directory, name, AtFlags::SYMLINK_NOFOLLOW, InodeId::REQUEST));
         match found {
-            Ok(statx) => Ok(InodeId::from_statx(&statx) == InodeId::of(self.file.as_fd())?),
+            Ok(statx) => Ok(InodeId::from_statx(&statx) == InodeId::stat(self.file.as_fd())?),
             Err(Errno::NOENT) => Ok(false),
             Err(e) => Err(e),
         }
@@ -2243,7 +2249,7 @@ impl DataHash {
     /// opened, see [`DataHash::check_hashable`].
     pub(crate) fn start(entry: &Entry<'_>) -> Result<DataHash, Failure> {
         DataHash::check_hashable(entry.status())?;
-        DataHash::of(entry, entry.reopen(None)?)
+        DataHash::compute(entry, entry.reopen(None)?)
     }
 
     /// The hash of the data of the regular file of `entry`, read through
@@ -2251,7 +2257,7 @@ impl DataHash {
     /// a file that is open already, for its inode flags for example, is
     /// not opened once more for its data. A file whose data is not hashed
     /// fails, see [`DataHash::check_hashable`].
-    pub(crate) fn of(entry: &Entry<'_>, opened: Readable) -> Result<DataHash, Failure> {
+    pub(crate) fn compute(entry: &Entry<'_>, opened: Readable) -> Result<DataHash, Failure> {
         DataHash::check_hashable(entry.status())?;
         Ok(DataHash {
             file: opened.0,
@@ -2302,7 +2308,7 @@ impl DataHash {
         } = self;
         let read = end.map(|()| context.finish());
         before
-            .check_read(read, Status::of(file.as_fd()))
+            .check_read(read, Status::stat(file.as_fd()))
             .map(ControlFlow::Break)
     }
 }
@@ -2486,7 +2492,7 @@ mod tests {
 
     impl Opens {
         /// Watches the file `path`.
-        fn of(path: &Path) -> Opens {
+        fn new(path: &Path) -> Opens {
             let inotify = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK).unwrap();
             inotify::add_watch(&inotify, path, inotify::WatchFlags::OPEN).unwrap();
             Opens(inotify)
@@ -2560,7 +2566,7 @@ mod tests {
         make_fifo(&dir.join("fifo"));
         let _socket = UnixListener::bind(dir.join("socket")).unwrap();
         let tree = open_dir(dir);
-        let mount = Status::of(tree.as_fd()).unwrap().identity.mount;
+        let mount = Status::stat(tree.as_fd()).unwrap().identity.mount;
         let names = [c"file", c"link", c"dir", c"symlink", c"fifo", c"socket"];
         let entries: Vec<Entry<'_>> = names
             .iter()
@@ -2640,7 +2646,7 @@ mod tests {
                 (FileType::RegularFile, 4)
             );
             let opened = File::open(dir.join("a/b/file")).unwrap();
-            assert_eq!(Status::of(opened.as_fd()).unwrap().identity, file.status().identity);
+            assert_eq!(Status::stat(opened.as_fd()).unwrap().identity, file.status().identity);
         });
     }
 
@@ -2659,12 +2665,12 @@ mod tests {
             OwnedFd::from(File::open(dir.join("file")).unwrap()),
             handle.handle().try_clone_to_owned().unwrap(),
         ] {
-            let entry = Entry::of(fd.as_fd()).unwrap();
+            let entry = Entry::from_fd(fd.as_fd()).unwrap();
             assert_eq!(entry.handle().as_raw_fd(), fd.as_raw_fd());
             assert_eq!(entry.status().identity, handle.status().identity);
             assert!(!entry.status().changed_since(handle.status()));
             drop(entry);
-            assert_eq!(Status::of(fd.as_fd()).unwrap().identity, handle.status().identity);
+            assert_eq!(Status::stat(fd.as_fd()).unwrap().identity, handle.status().identity);
         }
     }
 
@@ -2760,7 +2766,7 @@ mod tests {
     /// which `mount` is a bind mount of `source`.
     fn check_bind_mount(dir: &Path) {
         let top = open_dir(dir);
-        let top_mount = Status::of(top.as_fd()).unwrap().identity.mount;
+        let top_mount = Status::stat(top.as_fd()).unwrap().identity.mount;
         let source = Entry::open_at(top.as_fd(), c"source").unwrap();
         let mount = Entry::open_at(top.as_fd(), c"mount").unwrap();
         assert_eq!(source.status().identity.mount, top_mount);
@@ -2901,7 +2907,7 @@ mod tests {
                         let mtime = UNIX_EPOCH + Duration::new(seconds, before.mtime.nanoseconds);
                         open().set_modified(mtime).unwrap();
                         // Only the change time is different.
-                        let now = Status::of(entry.handle()).unwrap();
+                        let now = Status::stat(entry.handle()).unwrap();
                         assert_eq!((now.size, now.mtime), (before.size, before.mtime));
                         assert_ne!(now.ctime, before.ctime);
                     }
@@ -3027,7 +3033,7 @@ mod tests {
             wait_for_clock(dir, entry.status().ctime);
             make_fifo(&dir.join("fifo"));
             fs::rename(dir.join("fifo"), &path).unwrap();
-            let opens = Opens::of(&path);
+            let opens = Opens::new(&path);
             let read = hash(&entry, &mut buffer);
             assert!(matches!(read, Err(Failure::Changed)), "{:?}", read);
             let fifo = Entry::open_at(tree.as_fd(), c"file").unwrap();
@@ -3043,7 +3049,7 @@ mod tests {
         fs::create_dir(dir.join("dir")).unwrap();
         symlink("dir", dir.join("link")).unwrap();
         let dev = open_dir(Path::new("/dev"));
-        let opens = Opens::of(&dir.join("dir"));
+        let opens = Opens::new(&dir.join("dir"));
         for (parent, name) in [(tree.as_fd(), c"dir"), (tree.as_fd(), c"link"), (dev.as_fd(), c"null")] {
             let entry = Entry::open_at(parent, name).unwrap();
             assert_eq!(errno(DataHash::start(&entry)), libc::EINVAL, "{:?}", name);
@@ -3221,7 +3227,7 @@ mod tests {
         let _socket = UnixListener::bind(dir.join("socket")).unwrap();
         let tree = open_dir(dir);
         let at = |name| {
-            Some(Place {
+            Some(Location {
                 dir: tree.as_fd(),
                 name,
             })
@@ -3250,8 +3256,8 @@ mod tests {
         let _setting = SETTING_EMPTYPATH.lock().unwrap_or_else(PoisonError::into_inner);
         for state in [EmptyPath::UNKNOWN, EmptyPath::MISSING] {
             EMPTYPATH.store(state, Ordering::Relaxed);
-            for place in [None, at(c"file")] {
-                let opened = file.reopen(place).unwrap();
+            for location in [None, at(c"file")] {
+                let opened = file.reopen(location).unwrap();
                 check_flags(&opened);
                 let mut data = [0; 16];
                 let read = rustix::io::pread(opened.as_fd(), &mut data, 0).unwrap();
@@ -3283,21 +3289,21 @@ mod tests {
             let reopened = directory.reopen(at(name));
             assert!(matches!(reopened, Err(Failure::Changed)), "{:?}: {:?}", name, reopened);
         }
-        let opens = Opens::of(&dir.join("fifo"));
+        let opens = Opens::new(&dir.join("fifo"));
         for name in [c"link", c"fifo", c"socket"] {
             let entry = Entry::open_at(tree.as_fd(), name).unwrap();
-            for place in [None, at(name)] {
-                assert_eq!(errno(entry.reopen(place)), libc::EINVAL, "{:?}", name);
+            for location in [None, at(name)] {
+                assert_eq!(errno(entry.reopen(location)), libc::EINVAL, "{:?}", name);
             }
         }
         assert!(!opens.seen());
         let dev = open_dir(Path::new("/dev"));
         let null = Entry::open_at(dev.as_fd(), c"null").unwrap();
-        let place = Place {
+        let location = Location {
             dir: dev.as_fd(),
             name: c"null",
         };
-        assert_eq!(errno(null.reopen(Some(place))), libc::EINVAL);
+        assert_eq!(errno(null.reopen(Some(location))), libc::EINVAL);
     }
 
     /// The data of a file that is open already is hashed through that
@@ -3313,7 +3319,7 @@ mod tests {
         let tree = open_dir(dir);
         let entry = Entry::open_at(tree.as_fd(), c"file").unwrap();
         let mut buffer = vec![0; DATA_BUFFER_SIZE];
-        let mut hash = DataHash::of(&entry, entry.reopen(None).unwrap()).unwrap();
+        let mut hash = DataHash::compute(&entry, entry.reopen(None).unwrap()).unwrap();
         let found = loop {
             match hash.read(&mut buffer, 4096).unwrap() {
                 ControlFlow::Break(found) => break found,
@@ -3323,7 +3329,7 @@ mod tests {
         assert_eq!(found, Sha256::digest(&data));
         // A file that changes after it was opened again changed while it
         // was read.
-        let hash = DataHash::of(&entry, entry.reopen(None).unwrap()).unwrap();
+        let hash = DataHash::compute(&entry, entry.reopen(None).unwrap()).unwrap();
         wait_for_clock(dir, entry.status().ctime);
         OpenOptions::new()
             .append(true)
@@ -3335,12 +3341,12 @@ mod tests {
         assert!(matches!(read, Err(Failure::Changed)), "{:?}", read);
         let directory = Entry::open_at(tree.as_fd(), c"dir").unwrap();
         let opened = directory
-            .reopen(Some(Place {
+            .reopen(Some(Location {
                 dir: tree.as_fd(),
                 name: c"dir",
             }))
             .unwrap();
-        assert_eq!(errno(DataHash::of(&directory, opened)), libc::EINVAL);
+        assert_eq!(errno(DataHash::compute(&directory, opened)), libc::EINVAL);
     }
 
     /// A directory lists every entry once, in the order getdents() gives
@@ -3367,7 +3373,7 @@ mod tests {
         }
         let tree = open_dir(dir);
         let at = |name| {
-            Some(Place {
+            Some(Location {
                 dir: tree.as_fd(),
                 name,
             })
@@ -3580,7 +3586,7 @@ mod tests {
         assert_eq!(fs::read(dir.join("synced")).unwrap(), b"synced");
         fs::remove_file(dir.join("synced")).unwrap();
         let (mut file, made) = new(c"m");
-        let inode = Status::of(file.as_fd()).unwrap().identity.inode_id();
+        let inode = Status::stat(file.as_fd()).unwrap().identity.inode_id();
         // What a walk passes over is the file by the descriptor the new
         // file has of it: no other one is taken for it.
         let (named, shared) = made.named_file().unwrap().unwrap();
@@ -3623,7 +3629,7 @@ mod tests {
             ),
             (Unnamed::Failed(Errno::EXIST.into()), 0, ErrorKind::Exists),
             (
-                Unnamed::Failed(NewFile::of_temporary_name(Errno::EXIST.into())),
+                Unnamed::Failed(NewFile::temporary_name_error(Errno::EXIST.into())),
                 0,
                 ErrorKind::Io,
             ),
@@ -4107,7 +4113,7 @@ mod tests {
         let directory = ScratchFile::open_directory(dir).unwrap();
         let mut own = OwnFiles::default();
         // What a walk finds of the file: its status, with its inode.
-        let found = |file: &File| Status::of(file.as_fd()).unwrap();
+        let found = |file: &File| Status::stat(file.as_fd()).unwrap();
         let first = ScratchFile::create_in(directory.as_fd(), &mut own).unwrap();
         let second = ScratchFile::create_and_unlink(directory.as_fd(), &mut own).unwrap();
         let one = found(&first.file).identity.inode_id();
@@ -4165,7 +4171,7 @@ mod tests {
         fs::write(dir.join("ours"), b"ours").unwrap();
         fs::write(dir.join("theirs"), b"of the tree").unwrap();
         let open = |name: &str| File::open(dir.join(name)).unwrap();
-        let found = |name: &str| Status::of(open(name).as_fd()).unwrap();
+        let found = |name: &str| Status::stat(open(name).as_fd()).unwrap();
         let mut own = OwnFiles::default();
         assert!(!own.contains(&found("ours")).unwrap());
         own.keep(found("theirs").identity.inode_id(), Arc::new(open("ours")));
@@ -4199,7 +4205,7 @@ mod tests {
         fs::write(dir.join("newer"), b"newer").unwrap();
         fs::write(dir.join("theirs"), b"of the tree").unwrap();
         let open = |name: &str| File::open(dir.join(name)).unwrap();
-        let found = |name: &str| Status::of(open(name).as_fd()).unwrap();
+        let found = |name: &str| Status::stat(open(name).as_fd()).unwrap();
         // What a walk finds of the file `name` where the file system gives
         // it the inode of the older file.
         let numbered = |name: &str| Status {
@@ -4312,14 +4318,14 @@ mod tests {
             match made {
                 Ok(file) => {
                     assert!(kept, "{}", case);
-                    let found = Status::of(file.file.as_fd()).unwrap();
+                    let found = Status::stat(file.file.as_fd()).unwrap();
                     assert!(own.contains(&found).unwrap() && found.nlink == 0, "{}", case);
                 }
                 Err(e) => {
                     assert!(!kept, "{}", case);
                     assert_eq!(e.raw_os_error(), None, "{}", case);
-                    let said = "the file system there does not keep a file to its owner";
-                    assert_eq!(e.to_string(), said, "{}", case);
+                    let message = "the file system there does not keep a file to its owner";
+                    assert_eq!(e.to_string(), message, "{}", case);
                 }
             }
         }
@@ -4332,8 +4338,8 @@ mod tests {
             match ScratchFile::create_in(directory.as_fd(), &mut OwnFiles::default()) {
                 Ok(_) => panic!("{:?} not filled in, and the file was taken", unfilled),
                 Err(e) => {
-                    let said = "the file system there does not keep a file to its owner";
-                    assert_eq!(e.to_string(), said, "{:?}", unfilled);
+                    let message = "the file system there does not keep a file to its owner";
+                    assert_eq!(e.to_string(), message, "{:?}", unfilled);
                 }
             }
             assert_eq!(faults.named().len(), 1, "{:?}", unfilled);
@@ -4671,7 +4677,7 @@ mod tests {
         assert_eq!(errno(DataHash::check_hashable(entry.status())), libc::EFBIG);
         assert_eq!(errno(DataHash::start(&entry)), libc::EFBIG);
         let opened = entry.reopen(None).unwrap();
-        assert_eq!(errno(DataHash::of(&entry, opened)), libc::EFBIG);
+        assert_eq!(errno(DataHash::compute(&entry, opened)), libc::EFBIG);
         // A file that may not be opened fails for its size all the same:
         // nothing opens it.
         fs::set_permissions(dir.join("file"), fs::Permissions::from_mode(0o000)).unwrap();
@@ -4716,17 +4722,17 @@ mod tests {
                 let entry = Entry::open_at(parent.as_fd(), name).unwrap();
                 assert!(entry.is_automount(), "{}", point.display());
                 assert_eq!(entry.status().file_type, FileType::Directory);
-                Status::of(entry.handle()).unwrap();
+                Status::stat(entry.handle()).unwrap();
                 FdLink::new(entry.handle()).check().unwrap();
                 // Whether it has extended attributes is its file system's
                 // to say. Asking mounts nothing.
                 let _ = XattrReader::new().read_unopened(&entry);
-                let place = Place {
+                let location = Location {
                     dir: parent.as_fd(),
                     name,
                 };
-                for place in [Some(place), None] {
-                    assert_eq!(errno(entry.reopen(place)), libc::EINVAL);
+                for location in [Some(location), None] {
+                    assert_eq!(errno(entry.reopen(location)), libc::EINVAL);
                 }
             }
         });

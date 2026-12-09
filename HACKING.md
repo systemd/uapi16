@@ -109,9 +109,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 - A call that comes again with the same arguments is idempotent, but for
   one that takes an object over.
   uapi16_file_object_add_contents_object() leaves NULL where the
-  contents object was, so a second call with the same place fails with
+  contents object was, so a second call with the same pointer fails with
   -EINVAL and adds nothing. uapi16_file_object_set_contents() leaves
-  NULL in each of its places, so a second call with the same places
+  NULL in each of its pointers, so a second call with the same pointers
   fails with -EINVAL and changes nothing.
   FileObject::add_contents_object() can come again only with a clone,
   which it adds. The other add calls replace what has the same name, and
@@ -310,7 +310,7 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 - Masks are 64 bits wide. So are enums, which only grow, so a switch
   over one needs a default case.
-- A place a call stores into is named `ret_<what>`, such as `ret_size`.
+- What a call stores into is named `ret_<what>`, such as `ret_size`.
   No parameter has a single letter for a name.
 - A C function is named `uapi16_<object>_<call>` after its Rust
   counterpart, where it has one: uapi16_file_object_name() is

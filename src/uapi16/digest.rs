@@ -91,7 +91,7 @@ impl FromStr for Sha256 {
     fn from_str(text: &str) -> Result<Sha256, InvalidValue> {
         Hex::decode_array(text)
             .map(Sha256)
-            .ok_or_else(|| InvalidValue::of_text("the hex digits of a hash", text))
+            .ok_or_else(|| InvalidValue::with_text("the hex digits of a hash", text))
     }
 }
 
@@ -243,7 +243,7 @@ mod tests {
             &format!("+{}", &hex[1..]),
             &format!("0x{}", &hex[2..]),
         ] {
-            let refused = InvalidValue::of_text("the hex digits of a hash", text);
+            let refused = InvalidValue::with_text("the hex digits of a hash", text);
             assert_eq!(text.parse::<Sha256>(), Err(refused), "{:?}", text);
         }
         assert_eq!(Sha256::from(*hash.as_bytes()), hash);

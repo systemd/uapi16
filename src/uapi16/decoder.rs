@@ -340,9 +340,9 @@ struct ValidityStack {
 impl ValidityStack {
     /// The windows of a manifest whose root file object has the window
     /// `window`.
-    fn of_root(window: ValidityWindow) -> ValidityStack {
+    fn from_root(window: ValidityWindow) -> ValidityStack {
         ValidityStack {
-            root: InheritedWindow::of_root(window),
+            root: InheritedWindow::from_root(window),
             directories: Vec::new(),
         }
     }
@@ -459,7 +459,7 @@ impl Decoder {
             .check_root_fields(&root, Subject::root(Some(ROOT_RECORD)))
             .map_err(|e| e.in_record(ROOT_RECORD).named(Name::ROOT.as_str()))?;
         root.fill_in(features);
-        self.windows = ValidityStack::of_root(root.validity_window());
+        self.windows = ValidityStack::from_root(root.validity_window());
         tee_record(tee, &self.splitter.record).map_err(|e| e.in_record(ROOT_RECORD))?;
         self.stage = Stage::Files(sequence_check);
         self.next_record_number = ROOT_RECORD + 1;
@@ -1495,16 +1495,19 @@ mod tests {
             // The error names the directory that is revoked or whose window
             // the time is not in, or the manifest for the root, and quotes
             // names as the error of the object's own window does.
-            let said = |name: &str, now| {
+            let message_for = |name: &str, now| {
                 let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
                 object.check_validity(now).unwrap_err().to_string()
             };
-            assert_eq!(said("d/e/f", 1199), "'d/e/f' is in 'd/e', which is not valid yet");
-            assert_eq!(said("d/e/f", 1800), "'d/e/f' has expired");
-            assert_eq!(said("d/g", 1900), "'d/g' is in 'd', which has expired");
-            assert_eq!(said("r", 1500), "'r' is revoked");
-            assert_eq!(said("r/f", 999), "'r/f' is in 'r', which is revoked");
-            assert_eq!(said("x", 2000), "'x' is in the manifest, which has expired");
+            assert_eq!(
+                message_for("d/e/f", 1199),
+                "'d/e/f' is in 'd/e', which is not valid yet"
+            );
+            assert_eq!(message_for("d/e/f", 1800), "'d/e/f' has expired");
+            assert_eq!(message_for("d/g", 1900), "'d/g' is in 'd', which has expired");
+            assert_eq!(message_for("r", 1500), "'r' is revoked");
+            assert_eq!(message_for("r/f", 999), "'r/f' is in 'r', which is revoked");
+            assert_eq!(message_for("x", 2000), "'x' is in the manifest, which has expired");
         }
     }
 
@@ -1536,7 +1539,7 @@ mod tests {
                 let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
                 object.check_validity(now).err().map(|e| (e.kind(), e.to_string()))
             };
-            let not_valid = |kind, said: &str| Some((kind, said.to_string()));
+            let not_valid = |kind, message: &str| Some((kind, message.to_string()));
             assert_eq!(
                 problem("d/e/f", 110),
                 not_valid(ErrorKind::NotYetValid, "'d/e/f' is in 'd/e', which is not valid yet")
@@ -1610,7 +1613,7 @@ mod tests {
     /// directory without being in it.
     #[test]
     fn revocations_of_directories() {
-        let revoked = |said: &str| Some((ErrorKind::Revoked, said.to_string()));
+        let revoked = |message: &str| Some((ErrorKind::Revoked, message.to_string()));
         for order in ["", r#","order":"codepoint""#] {
             let root = format!(r#"{{"mediaType":"application/vnd.uapi.16.manifest"{}}}"#, order);
             let bytes = sequence(&[
@@ -1663,8 +1666,8 @@ mod tests {
         );
         for object in &m.objects {
             let e = object.check_validity(0).map_err(|e| (e.kind(), e.to_string()));
-            let said = format!("'{}' is in the manifest, which is revoked", object.name().as_str());
-            assert_eq!(e.err(), revoked(&said));
+            let message = format!("'{}' is in the manifest, which is revoked", object.name().as_str());
+            assert_eq!(e.err(), revoked(&message));
         }
     }
 

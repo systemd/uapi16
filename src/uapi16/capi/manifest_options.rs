@@ -127,7 +127,7 @@ pub(super) unsafe extern "C" fn uapi16_manifest_options_new(ret_options: *mut *m
     };
     // SAFETY: by the rules of the caller `ret_options` is NULL or valid for
     // the write of a pointer.
-    unsafe { uapi16_manifest_options::returned(made, ret_options, ErrorPlace::NONE) }
+    unsafe { uapi16_manifest_options::returned(made, ret_options, ErrorOut::NONE) }
 }
 
 /// Sets the features to record to the `n_features` at `features`, and no
@@ -159,7 +159,7 @@ pub(super) unsafe extern "C" fn uapi16_manifest_options_set_features(
     let set = options
         .ok_or_else(uapi16_error::misuse)
         .and_then(|options| options.set_features(features.features()?));
-    ErrorPlace::NONE.returned(set)
+    ErrorOut::NONE.returned(set)
 }
 
 /// Adds the feature `feature` to the features to record, the default ones
@@ -177,7 +177,7 @@ pub(super) unsafe extern "C" fn uapi16_manifest_options_add_feature(
     let added = options
         .ok_or_else(uapi16_error::misuse)
         .and_then(|options| options.add_feature(feature));
-    ErrorPlace::NONE.returned(added)
+    ErrorOut::NONE.returned(added)
 }
 
 /// Takes the feature `feature` out of the features to record. A feature
@@ -196,7 +196,7 @@ pub(super) unsafe extern "C" fn uapi16_manifest_options_remove_feature(
     let removed = options
         .ok_or_else(uapi16_error::misuse)
         .and_then(|options| options.remove_feature(feature));
-    ErrorPlace::NONE.returned(removed)
+    ErrorOut::NONE.returned(removed)
 }
 
 /// Sets whether the new file of uapi16_manifest_writer_create_at() is
@@ -218,7 +218,7 @@ unsafe extern "C" fn uapi16_manifest_options_set_sync(options: *mut uapi16_manif
         Some(options) => options.set_sync(sync),
         None => Err(uapi16_error::misuse()),
     };
-    ErrorPlace::NONE.returned(set)
+    ErrorOut::NONE.returned(set)
 }
 
 /// Frees options. NULL is fine. Returns NULL, so that

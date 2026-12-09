@@ -200,8 +200,11 @@ mod reader;
 mod record_decoder;
 mod scratch;
 // The seeded cases of the gate, which the tests of the reader and of the C
-// API share.
+// API share. They are in tests/support/, with the other files of the
+// tests, and not directly in tests/, where Cargo makes a test of its own
+// of every .rs file.
 #[cfg(test)]
+#[path = "tests/support/seeded.rs"]
 mod seeded;
 mod sequence;
 mod sort;
@@ -410,7 +413,7 @@ pub(crate) mod testing {
                     continue;
                 };
                 if made_at.parent() == Some(dir.as_path()) {
-                    let status = Status::of(handle.as_fd()).unwrap();
+                    let status = Status::stat(handle.as_fd()).unwrap();
                     files.push(OpenFile {
                         inode: status.identity.inode_id(),
                         size: status.size,
@@ -724,7 +727,7 @@ pub(crate) mod testing {
     }
 
     impl Script {
-        pub(crate) fn of(mechanisms: &[&str]) -> Script {
+        pub(crate) fn new(mechanisms: &[&str]) -> Script {
             Script {
                 mechanisms: mechanisms.iter().map(|mechanism| mechanism.to_string()).collect(),
                 ..Script::default()

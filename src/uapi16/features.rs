@@ -352,7 +352,7 @@ impl FromStr for Features {
     /// The one feature with the name `name`, as the specification names
     /// it.
     fn from_str(name: &str) -> Result<Features, InvalidValue> {
-        Features::listed(name).ok_or_else(|| InvalidValue::of_text("a feature of a manifest", name))
+        Features::listed(name).ok_or_else(|| InvalidValue::with_text("a feature of a manifest", name))
     }
 }
 
@@ -437,7 +437,7 @@ mod tests {
             "readOnly",
             "gpt-flag",
         ] {
-            let refused = InvalidValue::of_text("a feature of a manifest", unknown);
+            let refused = InvalidValue::with_text("a feature of a manifest", unknown);
             assert_eq!(unknown.parse::<Features>(), Err(refused), "{:?}", unknown);
             assert_eq!(Features::listed(unknown), None, "{:?}", unknown);
         }

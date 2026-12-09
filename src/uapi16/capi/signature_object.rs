@@ -36,9 +36,9 @@ pub(super) struct uapi16_signature_object {
 
 impl Object for uapi16_signature_object {}
 
-impl uapi16_signature_object {
+impl From<SignatureObject> for uapi16_signature_object {
     /// The object of this process for the signature object `signature`.
-    pub(super) fn of(signature: SignatureObject) -> uapi16_signature_object {
+    fn from(signature: SignatureObject) -> uapi16_signature_object {
         uapi16_signature_object {
             signature,
             mechanism: OnceBox::new(),
@@ -46,11 +46,13 @@ impl uapi16_signature_object {
             process: Process::current(),
         }
     }
+}
 
+impl uapi16_signature_object {
     /// What uapi16_signature_object_new() does with the copy of the
     /// mechanism it is given.
     pub(super) fn new(mechanism: String) -> uapi16_signature_object {
-        uapi16_signature_object::of(SignatureObject::new(mechanism))
+        uapi16_signature_object::from(SignatureObject::new(mechanism))
     }
 
     /// What uapi16_signature_object_set_mechanism() does with the copy of
@@ -143,7 +145,7 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_new(
     };
     // SAFETY: by the rules of the caller `ret_signature` is NULL or valid for
     // the write of a pointer.
-    unsafe { uapi16_signature_object::returned(made, ret_signature, ErrorPlace::NONE) }
+    unsafe { uapi16_signature_object::returned(made, ret_signature, ErrorOut::NONE) }
 }
 
 /// Sets how the signature was made, its mechanism, to `mechanism`, such as
@@ -198,7 +200,7 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_key(
         let key = key?;
         signature.signature_mut().map(|signature| signature.set_key(key))
     });
-    ErrorPlace::NONE.returned(set)
+    ErrorOut::NONE.returned(set)
 }
 
 /// Stores what identifies the key in `ret_key`, and its size in `ret_size`. No
@@ -241,7 +243,7 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_data(
         let data = data?;
         signature.signature_mut().map(|signature| signature.set_data(data))
     });
-    ErrorPlace::NONE.returned(set)
+    ErrorOut::NONE.returned(set)
 }
 
 /// Stores the signature in `ret_data`, and its size in `ret_size`. No NUL ends
@@ -277,7 +279,7 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_extensions(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `extensions` is NULL, or aligned and
     // valid for the read of `n_extensions` extension fields unless that count
     // is 0 or more than anything in memory holds. Their names and values are
@@ -309,7 +311,7 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_add_extension(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `name` and `value` are NULL or
     // strings that do not change during the call.
     let (name, value) = unsafe { (Text::new(name), Text::new(value)) };

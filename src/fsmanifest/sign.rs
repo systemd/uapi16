@@ -201,7 +201,7 @@ Exit status: 0 on success, 2 on failure.
             }
             Output::File(path) => path,
         };
-        let (dir, name) = Output::place(path)?;
+        let (dir, name) = Output::location(path)?;
         let io_failed = |error: io::Error| match error.kind() {
             io::ErrorKind::AlreadyExists => Failure::Exists(path.clone()),
             _ => Failure::open(path, error),
@@ -326,7 +326,7 @@ mod tests {
                     eprintln!("skipping new_signatures_are_checked: {}", problem);
                     return;
                 }
-                Err(Failure::Message(said)) => assert!(!verifies && said == "NotVerified", "{}", said),
+                Err(Failure::Message(message)) => assert!(!verifies && message == "NotVerified", "{}", message),
                 Ok(signed) => {
                     assert!(verifies);
                     let objects = Reader::open(&signed[..]).collect::<Result<Vec<_>, _>>().unwrap();

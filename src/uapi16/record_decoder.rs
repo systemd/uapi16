@@ -195,14 +195,14 @@ impl<'a> Subject<'a> {
         }
     }
 
-    /// The message of an error about the object that says `said`. Where
+    /// The message of an error about the object that says `message`. Where
     /// the object is in a record, the error names the record and the
-    /// object, and the message is `said` alone. Otherwise the message says
+    /// object, and the message is `message` alone. Otherwise the message says
     /// in front which object it is about.
-    pub(crate) fn says(self, said: impl fmt::Display) -> String {
+    pub(crate) fn says(self, message: impl fmt::Display) -> String {
         match self.record_number {
-            Some(_) => said.to_string(),
-            None => format!("{}: {}", self, said),
+            Some(_) => message.to_string(),
+            None => format!("{}: {}", self, message),
         }
     }
 
@@ -1592,7 +1592,7 @@ impl<'a> RecordDecoder<'a> {
         key: &str,
         contents: Option<usize>,
     ) -> Result<(), A::Error> {
-        let Some(name) = ExtensionName::of_key(key) else {
+        let Some(name) = ExtensionName::from_key(key) else {
             return members.skip(&mut self.json);
         };
         let value: &'a RawValue = members.value(PhantomData)?;
@@ -3894,8 +3894,8 @@ mod tests {
     /// A reader takes a URL of any scheme and the encoding that stands for
     /// none, which a consumer refuses, and the writer writes them back as
     /// they were. A URL that is no absolute URI and an encoding without a
-    /// name are refused by both, see refused.jsonl and the tests of the
-    /// writer.
+    /// name are refused by both, see tests/refused.jsonl and the tests of
+    /// the writer.
     #[test]
     fn takes_any_scheme_and_identity() {
         for (contents, url, encoding) in [
@@ -4367,14 +4367,14 @@ mod tests {
         }
     }
 
-    /// refused.jsonl holds manifests a reader refuses, one to a line: its
-    /// records, the problem by the name [`ManifestProblem::as_str`] gives it,
-    /// the number of the record and the name of the object the error is about,
-    /// the field, and what the error says. The test holds the reader to all
-    /// of it.
+    /// tests/refused.jsonl holds manifests a reader refuses, one to a line:
+    /// its records, the problem by the name [`ManifestProblem::as_str`] gives
+    /// it, the number of the record and the name of the object the error is
+    /// about, the field, and what the error says. The test holds the reader to
+    /// all of it.
     #[test]
     fn refuses_what_the_vectors_refuse() {
-        let vectors = include_str!("refused.jsonl");
+        let vectors = include_str!("tests/refused.jsonl");
         let mut problems = HashSet::new();
         for line in vectors.lines() {
             let vector: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -4657,8 +4657,8 @@ mod tests {
                 let e = refused(&record);
                 assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NotJson), "{}", e);
                 let byte = front.len() + r#""xA":"#.len() + at;
-                let said = format!("the record is not valid JSON: number out of range at byte {}", byte);
-                assert!(e.to_string().ends_with(&said), "{}: {}", record, e);
+                let expected = format!("the record is not valid JSON: number out of range at byte {}", byte);
+                assert!(e.to_string().ends_with(&expected), "{}: {}", record, e);
             }
         }
         for value in [

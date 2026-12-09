@@ -69,12 +69,12 @@ impl Verifiers {
             let content = keys::read(path)?;
             certificates.extend(pkcs7::certificates(path, &content)?);
         }
-        Verifiers::of(certificates, files)
+        Verifiers::from_certificates(certificates, files)
     }
 
     /// The verifiers of the certificates `certificates`, for pkcs7, which
     /// the files `files` held.
-    pub(crate) fn of(certificates: Vec<Trusted>, files: &[PathBuf]) -> Result<Verifiers, Failure> {
+    pub(crate) fn from_certificates(certificates: Vec<Trusted>, files: &[PathBuf]) -> Result<Verifiers, Failure> {
         let pkcs7 = match certificates.is_empty() {
             true => None,
             false => Some(Pkcs7Verifier::new(certificates)?),

@@ -167,8 +167,8 @@ impl uapi16_writer {
         if writer.has_begun() && !signed_part.is_none() {
             return Err(uapi16_error::misuse());
         }
-        let judging = WriterVerifier::of_caller(mechanisms, !signed_part.is_none())?;
-        Ok(writer.set_verifier_of(WriterOps::new(signed_part, verify), judging)?)
+        let judging = WriterVerifier::from_mechanisms(mechanisms, !signed_part.is_none())?;
+        Ok(writer.set_c_verifier(WriterOps::new(signed_part, verify), judging)?)
     }
 
     /// What uapi16_writer_set_max_signatures() does. A writer that is
@@ -232,7 +232,7 @@ pub(super) unsafe extern "C" fn uapi16_writer_open(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `fd` is one of its descriptors
     // unless it is negative.
     let fd = unsafe { Descriptor::new(fd) };
@@ -316,7 +316,7 @@ pub(super) unsafe extern "C" fn uapi16_writer_begin(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `writer` is NULL or an object that
     // nothing else uses during the call, and `root` is NULL or an object
     // that nothing changes during it.
@@ -354,7 +354,7 @@ pub(super) unsafe extern "C" fn uapi16_writer_begin_signatures(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `writer` is NULL or an object that
     // nothing else uses during the call.
     let writer = unsafe { writer.as_mut() };
@@ -383,7 +383,7 @@ pub(super) unsafe extern "C" fn uapi16_writer_write_file(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `writer` is NULL or an object that
     // nothing else uses during the call, and `object` is NULL or an object
     // that nothing changes during it.
@@ -419,7 +419,7 @@ pub(super) unsafe extern "C" fn uapi16_writer_write_signature(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `writer` is NULL or an object that
     // nothing else uses during the call, and `signature` is NULL or an object
     // that nothing changes during it.
@@ -482,7 +482,7 @@ pub(super) unsafe extern "C" fn uapi16_writer_set_verifier(
     let (mechanisms, ops) = unsafe {
         (
             TextList::new(mechanisms, n_mechanisms).copy(),
-            OpsPlace::new(ops, size).read(),
+            CallerOps::new(ops, size).read(),
         )
     };
     let verifier = ops.map(|(ops, later)| {
@@ -541,7 +541,7 @@ pub(super) unsafe extern "C" fn uapi16_writer_finish(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `writer` is NULL or an object that
     // nothing else uses during the call.
     let writer = unsafe { writer.as_mut() };
@@ -565,7 +565,7 @@ pub(super) unsafe extern "C" fn uapi16_writer_finish_unsigned(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `writer` is NULL or an object that
     // nothing else uses during the call.
     let writer = unsafe { writer.as_mut() };

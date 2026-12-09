@@ -277,9 +277,9 @@ jobs:
             [ -n "$(ls -A "$licenses/crates/$crate")" ] ||
               { echo "::error::$licenses/crates/$crate is empty"; exit 1; }
           done < "$RUNNER_TEMP/crates"
-          said=$(bin/fsmanifest --version) || { echo "::error::bin/fsmanifest does not run"; exit 1; }
-          if [ "$said" != "fsmanifest $VERSION" ]; then
-            echo "::error::bin/fsmanifest --version says '$said' and not 'fsmanifest $VERSION'"
+          version_line=$(bin/fsmanifest --version) || { echo "::error::bin/fsmanifest does not run"; exit 1; }
+          if [ "$version_line" != "fsmanifest $VERSION" ]; then
+            echo "::error::bin/fsmanifest --version says '$version_line' and not 'fsmanifest $VERSION'"
             exit 1
           fi
           tree=$RUNNER_TEMP/fsmanifest

@@ -2314,8 +2314,8 @@ mod tests {
             (e.kind(), e.name(), e.record_number()),
             (ErrorKind::TooLarge, Some(""), Some(0))
         );
-        let said = format!("manifest record 0: the record exceeds {} bytes", MAX_RECORD_SIZE);
-        assert_eq!(e.to_string(), said);
+        let message = format!("manifest record 0: the record exceeds {} bytes", MAX_RECORD_SIZE);
+        assert_eq!(e.to_string(), message);
         let tmp = TempDir::new("listing-large-root");
         let mut listing = listing(features, Memory::All, &tmp);
         let e = add(&mut listing, &root(MAX_BODY_SIZE)).unwrap_err();
@@ -2323,11 +2323,11 @@ mod tests {
             (e.kind(), e.name(), e.record_number()),
             (ErrorKind::TooLarge, Some(""), None)
         );
-        let said = format!(
+        let message = format!(
             "the root of the tree: its record would exceed {} bytes",
             MAX_RECORD_SIZE
         );
-        assert_eq!(e.to_string(), said);
+        assert_eq!(e.to_string(), message);
         assert!(listing.body.capacity() <= BODY_KEPT, "{}", listing.body.capacity());
     }
 
@@ -2522,15 +2522,18 @@ mod tests {
             .env(FILES, count.to_string())
             .output()
             .unwrap();
-        let said = String::from_utf8_lossy(&output.stdout);
+        let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success(),
             "{}\n{}",
-            said,
+            stdout,
             String::from_utf8_lossy(&output.stderr)
         );
         // The harness can have its own words in front on the same line.
-        if let Some(measured) = said.lines().find_map(|line| line.find(MEASURED).map(|at| &line[at..])) {
+        if let Some(measured) = stdout
+            .lines()
+            .find_map(|line| line.find(MEASURED).map(|at| &line[at..]))
+        {
             println!("{}", measured);
         }
     }

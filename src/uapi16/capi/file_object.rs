@@ -54,9 +54,9 @@ struct SourceTexts {
     http_headers: Box<[(CString, WipedCString)]>,
 }
 
-impl SourceTexts {
+impl From<&Source<'_>> for SourceTexts {
     /// The strings of the source `source`.
-    fn of(source: &Source<'_>) -> SourceTexts {
+    fn from(source: &Source<'_>) -> SourceTexts {
         let text = |text: &str| CString::new(text).unwrap_or_default();
         let (file, url) = match source.location() {
             SourceLocation::File(path) => (Some(text(path.as_str())), None),
@@ -224,6 +224,48 @@ pub(super) struct uapi16_file_object {
 
 impl Object for uapi16_file_object {}
 
+impl From<FileObject> for uapi16_file_object {
+    /// The object of this process for the file object `object`, which says
+    /// nothing of what only the root says.
+    fn from(object: FileObject) -> uapi16_file_object {
+        uapi16_file_object {
+            file: object,
+            file_system: FileSystemIdentity::default(),
+            gpt_disk_uuid: None,
+            features: None,
+            order: None,
+            texts: Texts::default(),
+            lent: OnceBox::new(),
+            process: Process::current(),
+        }
+    }
+}
+
+impl From<&RootObject> for uapi16_file_object {
+    /// The object of this process for the root file object `root`, such as
+    /// one that a reader read, with all it says. A root that records the
+    /// default features lists none, as a writer writes it.
+    fn from(root: &RootObject) -> uapi16_file_object {
+        let mut object = FileObject::new(Name::ROOT.to_owned());
+        object.set_inode_type(InodeType::Directory);
+        *object.inode_mut() = root.inode().clone();
+        object.set_validity_window(root.validity_window());
+        object.set_extensions(
+            root.extensions()
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect(),
+        );
+        let features = root.features();
+        uapi16_file_object {
+            file_system: root.file_system().clone(),
+            gpt_disk_uuid: root.gpt_disk_uuid(),
+            features: (features != Features::DEFAULT).then_some(features),
+            order: root.order(),
+            ..uapi16_file_object::from(object)
+        }
+    }
+}
+
 impl uapi16_file_object {
     /// The Linux inode flags a manifest has: the bit FS_IOC_GETFLAGS has
     /// for each, how it is read and how it is set.
@@ -288,52 +330,14 @@ impl uapi16_file_object {
         ),
     ];
 
-    /// The object of this process for the file object `object`, which says
-    /// nothing of what only the root says.
-    pub(super) fn of_file(object: FileObject) -> uapi16_file_object {
-        uapi16_file_object {
-            file: object,
-            file_system: FileSystemIdentity::default(),
-            gpt_disk_uuid: None,
-            features: None,
-            order: None,
-            texts: Texts::default(),
-            lent: OnceBox::new(),
-            process: Process::current(),
-        }
-    }
-
     /// What uapi16_file_object_new() does with the copy of the name it is
     /// given. A new root is that of a new root file object, which declares
     /// the code point order.
     pub(super) fn new(name: NameBuf) -> uapi16_file_object {
         if name.is_root() {
-            return uapi16_file_object::of_root(&RootObject::default());
+            return uapi16_file_object::from(&RootObject::default());
         }
-        uapi16_file_object::of_file(FileObject::new(name))
-    }
-
-    /// The object of this process for the root file object `root`, such as
-    /// one that a reader read, with all it says. A root that records the
-    /// default features lists none, as a writer writes it.
-    pub(super) fn of_root(root: &RootObject) -> uapi16_file_object {
-        let mut object = FileObject::new(Name::ROOT.to_owned());
-        object.set_inode_type(InodeType::Directory);
-        *object.inode_mut() = root.inode().clone();
-        object.set_validity_window(root.validity_window());
-        object.set_extensions(
-            root.extensions()
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect(),
-        );
-        let features = root.features();
-        uapi16_file_object {
-            file_system: root.file_system().clone(),
-            gpt_disk_uuid: root.gpt_disk_uuid(),
-            features: (features != Features::DEFAULT).then_some(features),
-            order: root.order(),
-            ..uapi16_file_object::of_file(object)
-        }
+        uapi16_file_object::from(FileObject::new(name))
     }
 
     /// Whether the object is the root: the one with the empty name.
@@ -805,7 +809,7 @@ impl uapi16_file_object {
         // its own name. The contents objects that were lent go, as they go
         // where the contents objects are set.
         match (self.texts.sources.get_mut(), self.file.source(added, Accept::NONE)) {
-            (Some(texts), Some(source)) if added > 0 => texts.push(SourceTexts::of(&source)),
+            (Some(texts), Some(source)) if added > 0 => texts.push(SourceTexts::from(&source)),
             _ => self.texts.sources.reset(),
         }
         self.lent.reset();
@@ -839,7 +843,7 @@ impl uapi16_file_object {
                 return vec![own];
             }
             let sources = (0..object.contents().len()).filter_map(|index| object.source(index, Accept::NONE));
-            sources.map(|source| SourceTexts::of(&source)).collect()
+            sources.map(|source| SourceTexts::from(&source)).collect()
         };
         self.texts.sources.get_or_init(made)
     }
@@ -899,7 +903,7 @@ impl uapi16_file_object {
             index: source.index(),
             kind: kind as SourceKindNumber,
             flags: flags.fold(0, |flags, (_, flag)| flags | flag as u64),
-            refused: uapi16_refused_t::of(source.refused_with(&plan)) as RefusedNumber,
+            refused: uapi16_refused_t::from(source.refused_with(&plan)) as RefusedNumber,
             file: c_str(texts.and_then(|texts| texts.file.as_ref())),
             url: c_str(texts.and_then(|texts| texts.url.as_ref())),
             n_http_headers: source.http_headers().len(),
@@ -930,14 +934,14 @@ impl uapi16_file_object {
         &self,
         accept: Accept,
         cursor: &mut usize,
-        place: SourcePlace<'_>,
+        out: SourceOut<'_>,
     ) -> Result<bool, uapi16_error> {
         let object = self.file()?;
         let mut next = (*cursor..object.source_count()).filter_map(|index| object.source(index, accept));
         let Some(source) = next.find(|source| accept.contains(source.kind())) else {
             return Ok(false);
         };
-        place.store(uapi16_file_object::c_source(&source, self.source_texts()));
+        out.store(uapi16_file_object::c_source(&source, self.source_texts()));
         *cursor = source.index() + 1;
         Ok(true)
     }
@@ -982,7 +986,7 @@ impl uapi16_file_object {
         let place = lent
             .get(index)
             .expect("the contents objects that are lent go with every change of them");
-        Ok(place.get_or_init(|| uapi16_contents_object::of(contents.clone())))
+        Ok(place.get_or_init(|| uapi16_contents_object::from(contents.clone())))
     }
 
     /// What uapi16_file_object_set_fs_label() does with the copy of the
@@ -1143,7 +1147,7 @@ impl uapi16_file_object {
     pub(super) fn order(&self) -> Result<uapi16_order_t, uapi16_error> {
         self.process.check()?;
         let order = self.order.ok_or_else(uapi16_error::absent)?;
-        Ok(uapi16_order_t::of(Some(order)))
+        Ok(uapi16_order_t::from(Some(order)))
     }
 
     /// Changes when the object may be used with `change`, in the process
@@ -1271,7 +1275,7 @@ pub(super) unsafe extern "C" fn uapi16_file_object_new(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
@@ -1309,7 +1313,7 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_name(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `name` is NULL or a string that
     // does not change during the call.
     let name = unsafe { Text::new(name) };
@@ -1803,7 +1807,7 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_extensions(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `extensions` is NULL, or aligned and
     // valid for the read of `n_extensions` extension fields unless that count
     // is 0 or more than anything in memory holds. Their names and values are
@@ -1853,7 +1857,7 @@ pub(super) unsafe extern "C" fn uapi16_file_object_add_extension(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `name` and `value` are NULL or
     // strings that do not change during the call.
     let (name, value) = unsafe { (Text::new(name), Text::new(value)) };
@@ -1956,7 +1960,7 @@ pub(super) unsafe extern "C" fn uapi16_file_object_read_only(
     unsafe {
         uapi16_file_object::read(object, ret_read_only, |object| {
             let read_only = object.inode()?.read_only().ok_or_else(uapi16_error::absent)?;
-            Ok(uapi16_read_only_t::of(Some(read_only)) as ReadOnlyNumber)
+            Ok(uapi16_read_only_t::from(Some(read_only)) as ReadOnlyNumber)
         })
     }
 }
@@ -2140,17 +2144,17 @@ pub(super) unsafe extern "C" fn uapi16_file_object_next_source(
     // SAFETY: by the rules of the caller `ret_source` is NULL or valid for
     // the write of `size` bytes, which nothing else reads or writes during
     // the call: not even through `cursor`, which is none of them.
-    let place = unsafe { SourcePlace::new(ret_source, size) };
-    let found = match (object, cursor, place) {
-        (Some(object), Some(cursor), Ok(place)) => match Accept::from_bits(accept) {
-            Some(accept) => object.next_source(accept, cursor, place),
+    let out = unsafe { SourceOut::new(ret_source, size) };
+    let found = match (object, cursor, out) {
+        (Some(object), Some(cursor), Ok(out)) => match Accept::from_bits(accept) {
+            Some(accept) => object.next_source(accept, cursor, out),
             None => Err(uapi16_error::unknown()),
         },
         _ => Err(uapi16_error::misuse()),
     };
     match found {
         Ok(found) => c_int::from(found),
-        Err(e) => ErrorPlace::NONE.returned(Err(e)),
+        Err(e) => ErrorOut::NONE.returned(Err(e)),
     }
 }
 
@@ -2196,7 +2200,7 @@ pub(super) unsafe extern "C" fn uapi16_accept_from_encoding(
     let name = unsafe { Text::new(name) };
     // SAFETY: by the rules of the caller `ret_accept` is NULL or valid for
     // the write of a set of flags.
-    let ret_accept = unsafe { Place::new(ret_accept) };
+    let ret_accept = unsafe { Out::new(ret_accept) };
     let stored = match (name.read().map(CString::into_string), ret_accept.needed()) {
         (Some(Ok(name)), Ok(ret_accept)) => {
             let bit = Accept::from_encoding(&name).ok_or_else(uapi16_error::absent);
@@ -2204,7 +2208,7 @@ pub(super) unsafe extern "C" fn uapi16_accept_from_encoding(
         }
         _ => Err(uapi16_error::misuse()),
     };
-    ErrorPlace::NONE.returned(stored)
+    ErrorOut::NONE.returned(stored)
 }
 
 /// The name of the refusal `refused`, such as "unverifiable", which never
@@ -2459,7 +2463,7 @@ pub(super) unsafe extern "C" fn uapi16_fat_serial_from_uuid(
     let uuid = unsafe { uuid.cast::<[u8; UAPI16_UUID_SIZE]>().as_ref() };
     // SAFETY: by the rules of the caller `ret_fat_serial` is NULL or valid
     // for the write of what is stored there.
-    let ret_fat_serial = unsafe { Place::new(ret_fat_serial) };
+    let ret_fat_serial = unsafe { Out::new(ret_fat_serial) };
     let derived = match (uuid, ret_fat_serial.needed()) {
         (Some(uuid), Ok(ret_fat_serial)) => {
             ret_fat_serial.store(FatSerial::from_uuid(&Uuid::new(*uuid)).get());
@@ -2467,7 +2471,7 @@ pub(super) unsafe extern "C" fn uapi16_fat_serial_from_uuid(
         }
         _ => Err(uapi16_error::misuse()),
     };
-    ErrorPlace::NONE.returned(derived)
+    ErrorOut::NONE.returned(derived)
 }
 
 /// Sets gptLabel, the label of the partition, to `label`. NULL takes it
@@ -2961,7 +2965,7 @@ pub(super) unsafe extern "C" fn uapi16_file_object_validity(
     // for the write of what is stored there.
     unsafe {
         uapi16_file_object::read(object, ret_validity, |object| {
-            Ok(uapi16_validity_t::of(object.validity_window()?.validity()) as ValidityNumber)
+            Ok(uapi16_validity_t::from(object.validity_window()?.validity()) as ValidityNumber)
         })
     }
 }
@@ -2988,7 +2992,7 @@ pub(super) unsafe extern "C" fn uapi16_file_object_check_validity(
 ) -> c_int {
     // SAFETY: by the rules of the caller `reterr_error` is NULL or valid for
     // the read and the write of a pointer that nothing else uses now.
-    let reterr_error = unsafe { ErrorPlace::new(reterr_error) };
+    let reterr_error = unsafe { ErrorOut::new(reterr_error) };
     // SAFETY: by the rules of the caller `object` is NULL or an object that
     // nothing changes during the call.
     let object = unsafe { object.as_ref() };

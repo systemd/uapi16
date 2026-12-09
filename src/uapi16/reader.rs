@@ -176,7 +176,7 @@ impl FailedRead {
         FailedRead {
             record_number: error.record_number(),
             name: error.name().map(str::to_owned),
-            message: format!("an earlier read failed: {}", error.said()),
+            message: format!("an earlier read failed: {}", error.message()),
         }
     }
 
@@ -587,7 +587,7 @@ impl<R: Read, T: Write> Reader<R, T> {
             let message = "the reader did not read the manifest to its end yet".to_string();
             return Err(Error::new(ErrorKind::InvalidArgument, message));
         }
-        Ok(ManifestVerified::of(self.number))
+        Ok(ManifestVerified::new(self.number))
     }
 
     /// What the manifest is read from. The reader reads ahead of the
@@ -717,7 +717,7 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// [`Reader::open_with_verifier`]. A reader takes one verifier, before
     /// its first read.
     #[cfg(feature = "capi")]
-    pub(crate) fn set_verifier_of_caller(&mut self, mechanisms: Vec<String>) -> Result<(), Error> {
+    pub(crate) fn set_c_verifier(&mut self, mechanisms: Vec<String>) -> Result<(), Error> {
         self.gate.set_verifier(mechanisms)
     }
 
@@ -730,11 +730,11 @@ impl<R: Read, T: Write> Reader<R, T> {
         self.gate.mechanism(signature).filter(|&at| self.gate.wants(at))
     }
 
-    /// Notes the verdict `verdict` on a signature object of the mechanism
+    /// Counts the verdict `verdict` on a signature object of the mechanism
     /// `at` of the verifier, see [`Reader::wanted`].
     #[cfg(feature = "capi")]
-    pub(crate) fn record(&mut self, at: usize, verdict: &Verdict) {
-        self.gate.record(at, verdict);
+    pub(crate) fn count_verdict(&mut self, at: usize, verdict: &Verdict) {
+        self.gate.count_verdict(at, verdict);
     }
 
     /// Whether an error ended the reading, after which [`Reader::next`]
@@ -826,7 +826,7 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
     /// tell a manifest that is complete from one that is cut short or
     /// broken by what this returns: [`Reader::is_complete`] says it.
     fn next(&mut self) -> Option<Result<Object, Error>> {
-        self.gate.close();
+        self.gate.start_reading();
         if self.failed.is_some() {
             return None;
         }
@@ -867,12 +867,12 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// where the verifier fails, which ends the reading.
     fn judged(&mut self, signature: &SignatureObject) -> Result<(), Error> {
         let record = self.decoder.record_number();
-        let Some(at) = self.gate.count(signature, record)? else {
+        let Some(at) = self.gate.count_signature(signature, record)? else {
             return Ok(());
         };
         if let Some(judge) = self.judge.filter(|_| self.gate.wants(at)) {
             let verdict = judge(&mut self.tee, signature).map_err(|e| Error::verifier(e).in_record(record))?;
-            self.gate.record(at, &verdict);
+            self.gate.count_verdict(at, &verdict);
         }
         Ok(())
     }
@@ -1169,16 +1169,16 @@ mod tests {
         step: usize,
         blocking: bool,
         /// Whether it said so before the next piece.
-        said: bool,
+        blocked: bool,
     }
 
     impl Read for Hiccups<'_> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if self.blocking && !self.said {
-                self.said = true;
+            if self.blocking && !self.blocked {
+                self.blocked = true;
                 return Err(io::ErrorKind::WouldBlock.into());
             }
-            self.said = false;
+            self.blocked = false;
             let n = self.step.min(buf.len()).min(self.bytes.len());
             buf[..n].copy_from_slice(&self.bytes[..n]);
             self.bytes = &self.bytes[n..];
@@ -1215,7 +1215,7 @@ mod tests {
                 bytes: &bytes,
                 step,
                 blocking: true,
-                said: false,
+                blocked: false,
             };
             let mut reader = Reader::open_with_tee(hiccups, Vec::new());
             let mut read = Whole {

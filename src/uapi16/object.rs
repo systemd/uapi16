@@ -112,7 +112,7 @@ impl FromStr for InodeType {
             "chr" => InodeType::CharDevice,
             "blk" => InodeType::BlockDevice,
             "sock" => InodeType::Socket,
-            _ => return Err(InvalidValue::of_text(InodeType::EXPECTED, name)),
+            _ => return Err(InvalidValue::with_text(InodeType::EXPECTED, name)),
         })
     }
 }
@@ -324,7 +324,7 @@ impl ValidityWindow {
     /// that it is not revoked and that the time is inside the window.
     fn check(&self, now_usec: u64, subject: impl fmt::Display) -> Result<(), Error> {
         match self.problem(now_usec) {
-            Some((kind, said)) => Err(Error::new(kind, format!("{} {}", subject, said))),
+            Some((kind, problem)) => Err(Error::new(kind, format!("{} {}", subject, problem))),
             None => Ok(()),
         }
     }
@@ -363,7 +363,7 @@ const _: () = assert!(Name::MAX_LEN <= u16::MAX as usize);
 
 impl InheritedWindow {
     /// The window of the root file object, whose window is `window`.
-    pub(crate) fn of_root(window: ValidityWindow) -> InheritedWindow {
+    pub(crate) fn from_root(window: ValidityWindow) -> InheritedWindow {
         InheritedWindow {
             valid_since_usec: window.valid_since_usec,
             valid_until_usec: window.valid_until_usec,
@@ -414,22 +414,22 @@ impl InheritedWindow {
                 None => Validity::Good,
             },
         };
-        let Some((kind, said)) = window.problem(now_usec) else {
+        let Some((kind, problem)) = window.problem(now_usec) else {
             return Ok(());
         };
-        let of = match kind {
+        let directory_len = match kind {
             ErrorKind::Revoked => self.revoked_by.unwrap_or(0),
             ErrorKind::NotYetValid => self.valid_since_of,
             _ => self.valid_until_of,
         };
-        let message = match name.get(..usize::from(of)).filter(|_| of > 0) {
+        let message = match name.get(..usize::from(directory_len)).filter(|_| directory_len > 0) {
             Some(directory) => format!(
                 "'{}' is in '{}', which {}",
                 name.escape_debug(),
                 directory.escape_debug(),
-                said
+                problem
             ),
-            None => format!("'{}' is in the manifest, which {}", name.escape_debug(), said),
+            None => format!("'{}' is in the manifest, which {}", name.escape_debug(), problem),
         };
         Err(Error::new(kind, message))
     }
@@ -505,7 +505,7 @@ impl FromStr for Uuid {
     type Err = InvalidValue;
 
     fn from_str(text: &str) -> Result<Uuid, InvalidValue> {
-        let invalid = || InvalidValue::of_text("a UUID", text);
+        let invalid = || InvalidValue::with_text("a UUID", text);
         // Compare bytes: the string comes from a manifest, and cutting it
         // at a byte offset could cut a character.
         let text = match text.as_bytes().split_at_checked(Uuid::URN.len()) {
@@ -768,7 +768,7 @@ pub(crate) trait FlagSet:
     fn from_field(field: Field) -> Option<Self> {
         Self::FIELDS
             .iter()
-            .find(|&&(_, of, _)| of == field)
+            .find(|&&(_, flag_field, _)| flag_field == field)
             .map(|&(flag, _, _)| flag)
     }
 
@@ -1294,7 +1294,7 @@ impl FromStr for FatSerial {
     type Err = InvalidValue;
 
     fn from_str(text: &str) -> Result<FatSerial, InvalidValue> {
-        let invalid = || InvalidValue::of_text("a FAT volume serial number", text);
+        let invalid = || InvalidValue::with_text("a FAT volume serial number", text);
         let group = |digits: &str| {
             // from_str_radix would also take a sign.
             if digits.len() != FatSerial::GROUP_DIGITS || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -4243,10 +4243,10 @@ mod tests {
         let (contents, symlink): (usize, usize) = (bit(Features::SYMLINK), bit(Features::NONE));
         // Every feature a file object has a field of is in the table.
         let every = fields.iter().fold(Features::NONE, |every, part| every | part.0);
-        let of_the_root = RootObject::FEATURE_FIELDS
+        let root_features = RootObject::FEATURE_FIELDS
             .iter()
             .fold(Features::NONE, |every, (_, feature)| every | *feature);
-        assert_eq!(every, Features::ALL.without(of_the_root));
+        assert_eq!(every, Features::ALL.without(root_features));
         // The features the fields `given` state.
         let stated = |given: usize| {
             fields

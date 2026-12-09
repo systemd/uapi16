@@ -15,7 +15,6 @@ categories = ["filesystem", "parser-implementations", "encoding"]
 # and the two scripts are what the C library is built and installed with.
 include = [
     "/*.rs",
-    "/refused.jsonl",
     "/tests/",
     "/examples/",
     "/README.md",

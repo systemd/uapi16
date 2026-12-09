@@ -542,8 +542,8 @@ mod tests {
         faults.seen_as(None, Some(libc::S_IFREG | 0o755));
         let mut scratch = beside();
         let e = Error::from(scratch.take_block().unwrap_err());
-        let said = "the file system there does not keep a file to its owner";
-        assert_eq!(e.to_string(), format!("{}: {}", unusable_here(), said));
+        let message = "the file system there does not keep a file to its owner";
+        assert_eq!(e.to_string(), format!("{}: {}", unusable_here(), message));
         assert_eq!(e.io_error().and_then(io::Error::raw_os_error), None);
         assert!(scratch.blocks_file().is_none());
         let named = faults.named();
@@ -596,9 +596,9 @@ mod tests {
         // this one is none of its files.
         let mut other = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         assert!(!other.own_files().contains(&again[0].status).unwrap());
-        let of_other = other.take_block().unwrap();
+        let other_block = other.take_block().unwrap();
         assert_eq!(OpenFile::made_in(&tmp.0).len(), 2);
-        drop((of_other, other));
+        drop((other_block, other));
         assert_eq!(OpenFile::made_in(&tmp.0).len(), 1);
         // The file is closed with its scratch space.
         drop(scratch);
@@ -649,7 +649,7 @@ mod tests {
                     assert_eq!(expected, Path::new(NONE), "{}", e);
                     let e = Error::from(e);
                     assert_eq!(e.io_error().and_then(io::Error::raw_os_error), Some(libc::ENOENT));
-                    let said = match env::var_os(Scratch::TMPDIR).filter(|tmpdir| !tmpdir.is_empty()) {
+                    let unusable = match env::var_os(Scratch::TMPDIR).filter(|tmpdir| !tmpdir.is_empty()) {
                         Some(tmpdir) => format!(
                             "the directory TMPDIR names, '{}', cannot be used",
                             Path::new(&tmpdir).display()
@@ -657,7 +657,7 @@ mod tests {
                         None => "TMPDIR names no directory, and '/var/tmp' cannot be used".to_string(),
                     };
                     let enoent = io::Error::from_raw_os_error(libc::ENOENT);
-                    assert_eq!(e.to_string(), format!("{}: {}", said, enoent));
+                    assert_eq!(e.to_string(), format!("{}: {}", unusable, enoent));
                     assert!(scratch.directory.is_none());
                 }
             }

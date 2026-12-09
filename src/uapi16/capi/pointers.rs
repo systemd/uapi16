@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! The pointers of callers, as the C API takes them: strings, bytes,
-//! lists, places, callbacks and objects, see the module capi. Fields are
-//! private to a module and not to a type, so these have a module of their
-//! own, and the rest of the module capi can't reach into them. It makes
-//! one of a pointer only with an unsafe function of its type, which says
-//! what the pointer has to be, but for the tests of [`SourcePlace`], which
-//! make one of a slice.
+//! lists, where calls store what they return, callbacks and objects, see
+//! the module capi. Fields are private to a module and not to a type, so
+//! these have a module of their own, and the rest of the module capi
+//! can't reach into them. It makes one of a pointer only with an unsafe
+//! function of its type, which says what the pointer has to be, but for
+//! the tests of [`SourceOut`], which make one of a slice.
 
 use super::*;
 
@@ -306,32 +306,32 @@ impl<'a> Text<'a> {
 }
 
 /// Where a call stores its error, as a caller passes it in `reterr_error`:
-/// NULL for a caller that wants no error, or a place for one, which a caller
-/// is told to set to NULL.
+/// NULL for a caller that wants no error, or a pointer that the call stores
+/// one in, which a caller is told to set to NULL.
 #[derive(Debug)]
-pub(super) struct ErrorPlace<'a>(Option<&'a mut *mut uapi16_error>);
+pub(super) struct ErrorOut<'a>(Option<&'a mut *mut uapi16_error>);
 
-impl<'a> ErrorPlace<'a> {
-    /// No place: what a function has that takes no `reterr_error`.
-    pub(super) const NONE: ErrorPlace<'static> = ErrorPlace(None);
+impl<'a> ErrorOut<'a> {
+    /// Nowhere: what a function has that takes no `reterr_error`.
+    pub(super) const NONE: ErrorOut<'static> = ErrorOut(None);
 
-    /// The place `reterr_error` of a caller.
+    /// The `reterr_error` of a caller.
     ///
     /// # Safety
     ///
     /// `reterr_error` is NULL, or aligned and valid for the read and the
     /// write of a pointer for `'a`, and nothing else uses what it points to
     /// for `'a`.
-    pub(super) unsafe fn new(reterr_error: *mut *mut uapi16_error) -> ErrorPlace<'a> {
+    pub(super) unsafe fn new(reterr_error: *mut *mut uapi16_error) -> ErrorOut<'a> {
         // SAFETY: `reterr_error` is NULL or points to a pointer that can be
         // read and written for `'a` and that nothing else uses then, as the
         // caller says.
-        ErrorPlace(unsafe { reterr_error.as_mut() })
+        ErrorOut(unsafe { reterr_error.as_mut() })
     }
 
-    /// Whether a call can store an error here: there is no place, or it
-    /// holds NULL. A place that holds anything else is not clear, and a
-    /// call that is given one is no valid call. What it holds may be an
+    /// Whether a call can store an error here: the caller passed NULL, or a
+    /// pointer that holds NULL. One that holds anything else is not clear,
+    /// and a call that is given one is no valid call. What it holds may be an
     /// error that was not freed, which a new one would leak, or no error at
     /// all, so nothing ever reads through it, frees it or replaces it.
     pub(super) fn is_clear(&self) -> bool {
@@ -339,23 +339,23 @@ impl<'a> ErrorPlace<'a> {
     }
 
     /// What a call returns that ended as `result`: 0, or the errno of the
-    /// error, negated. The error goes to the place if there is one, and
-    /// nothing is written there for a call that did not fail. A place that
+    /// error, negated. The call stores the error where the caller asked for
+    /// one, and writes nothing there where it did not fail. A pointer that
     /// is not clear keeps what it holds: the call was refused for it.
     pub(super) fn returned(self, result: Result<(), uapi16_error>) -> c_int {
         let Err(error) = result else {
             return 0;
         };
         let errno = error.errno;
-        if let Some(place) = self.0.filter(|place| place.is_null()) {
-            *place = error.into_raw();
+        if let Some(out) = self.0.filter(|out| out.is_null()) {
+            *out = error.into_raw();
         }
         -errno
     }
 
     /// What a call returns that was to read an object and ended as `read`:
     /// the number of what it read, -EAGAIN without an error where the input
-    /// has nothing right now, or what [`ErrorPlace::returned`] returns for
+    /// has nothing right now, or what [`ErrorOut::returned`] returns for
     /// the error.
     pub(super) fn read(self, read: Result<uapi16_read_t, Unread>) -> c_int {
         match read {
@@ -393,7 +393,7 @@ pub(super) trait Object: Sized {
 
     /// What a call returns that was to make an object of this type and
     /// ended as `made`: 0 with the object in `ret_object`, or what
-    /// [`ErrorPlace::returned`] returns for the error, which goes to
+    /// [`ErrorOut::returned`] returns for the error, which goes to
     /// `reterr_error`. A caller that passes NULL for `ret_object` does not
     /// want the object, which is dropped.
     ///
@@ -403,7 +403,7 @@ pub(super) trait Object: Sized {
     unsafe fn returned(
         made: Result<Self, uapi16_error>,
         ret_object: *mut *mut Self,
-        reterr_error: ErrorPlace<'_>,
+        reterr_error: ErrorOut<'_>,
     ) -> c_int {
         let stored = made.map(|object| {
             if !ret_object.is_null() {
@@ -426,12 +426,12 @@ pub(super) trait Object: Sized {
         // SAFETY: `object` is NULL or an object nothing else uses now, as the
         // caller says.
         let object = unsafe { object.as_mut() };
-        ErrorPlace::NONE.returned(object.ok_or_else(uapi16_error::misuse).and_then(set))
+        ErrorOut::NONE.returned(object.ok_or_else(uapi16_error::misuse).and_then(set))
     }
 
     /// What a getter returns that stores in `ret_value` what `get` reads of
     /// the object `object` points to: 0, or a negative errno, for which
-    /// nothing is stored. NULL is no object, and no place to store anything.
+    /// nothing is stored. NULL is no object, and nowhere to store anything.
     ///
     /// # Safety
     ///
@@ -447,17 +447,17 @@ pub(super) trait Object: Sized {
         let object = unsafe { object.as_ref() };
         // SAFETY: `ret_value` is NULL or valid for the write of a `T`, as the
         // caller says.
-        let ret_value = unsafe { Place::new(ret_value) };
+        let ret_value = unsafe { Out::new(ret_value) };
         let got = match (object, ret_value.needed()) {
             (Some(object), Ok(ret_value)) => get(object).map(|value| ret_value.store(value)),
             _ => Err(uapi16_error::misuse()),
         };
-        ErrorPlace::NONE.returned(got)
+        ErrorOut::NONE.returned(got)
     }
 
     /// What a getter of bytes returns that stores where the bytes `get`
     /// finds in the object `object` points to are in `ret_bytes`, and how many
-    /// there are in `ret_size`. Both places are needed. NULL is no object.
+    /// there are in `ret_size`. Both are needed. NULL is no object.
     ///
     /// # Safety
     ///
@@ -475,7 +475,7 @@ pub(super) trait Object: Sized {
         let object = unsafe { object.as_ref() };
         // SAFETY: each of the two is NULL or valid for the write of what is
         // stored there, as the caller says.
-        let (ret_bytes, ret_size) = unsafe { (Place::new(ret_bytes), Place::new(ret_size)) };
+        let (ret_bytes, ret_size) = unsafe { (Out::new(ret_bytes), Out::new(ret_size)) };
         let got = match (object, ret_bytes.needed(), ret_size.needed()) {
             (Some(object), Ok(ret_bytes), Ok(ret_size)) => get(object).map(|bytes| {
                 ret_bytes.store(bytes.as_ptr().cast());
@@ -483,7 +483,7 @@ pub(super) trait Object: Sized {
             }),
             _ => Err(uapi16_error::misuse()),
         };
-        ErrorPlace::NONE.returned(got)
+        ErrorOut::NONE.returned(got)
     }
 }
 
@@ -497,7 +497,7 @@ pub(super) trait Object: Sized {
 pub(super) struct Refill<'a, T: Object>(&'a mut *mut T);
 
 impl<'a, T: Object> Refill<'a, T> {
-    /// The place `ret_object` of a caller, or None where that is NULL.
+    /// The `ret_object` of a caller, or None where that is NULL.
     ///
     /// # Safety
     ///
@@ -533,26 +533,26 @@ impl<'a, T: Object> Refill<'a, T> {
 
 /// Where a caller holds an object that it hands over to a call, as
 /// uapi16_file_object_add_contents_object() takes a contents object. A call
-/// that takes the object sets the place to NULL. One that fails leaves both
-/// alone, so the object stays the caller's.
+/// that takes the object sets the pointer of the caller to NULL. One that
+/// fails leaves both alone, so the object stays the caller's.
 #[derive(Debug)]
 pub(super) struct Handover<'a, T: Object>(&'a mut *mut T);
 
 impl<'a, T: Object> Handover<'a, T> {
-    /// The place `place` of a caller, or None where that is NULL.
+    /// The pointer `pointer` of a caller, or None where that is NULL.
     ///
     /// # Safety
     ///
-    /// `place` is NULL, or aligned and valid for the read and the write of a
+    /// `pointer` is NULL, or aligned and valid for the read and the write of a
     /// pointer for `'a`. That pointer is NULL, or came from
     /// [`Object::into_raw`] and was not freed since. Nothing else uses the
     /// pointer or the object for `'a`, and the caller uses neither once a
     /// call took the object.
-    pub(super) unsafe fn new(place: *mut *mut T) -> Option<Handover<'a, T>> {
-        // SAFETY: `place` is NULL or points to a pointer that can be read
+    pub(super) unsafe fn new(pointer: *mut *mut T) -> Option<Handover<'a, T>> {
+        // SAFETY: `pointer` is NULL or points to a pointer that can be read
         // and written for `'a` and that nothing else uses then, as the
         // caller says.
-        unsafe { place.as_mut() }.map(Handover)
+        unsafe { pointer.as_mut() }.map(Handover)
     }
 
     /// The object, if the caller has one there.
@@ -562,79 +562,79 @@ impl<'a, T: Object> Handover<'a, T> {
         unsafe { (*self.0).as_ref() }
     }
 
-    /// Takes the object, and sets the place of the caller to NULL. None
-    /// where the place holds none, which stays as it is then.
+    /// Takes the object, and sets the pointer of the caller to NULL. None
+    /// where the pointer holds none, which stays as it is then.
     pub(super) fn take(self) -> Option<T> {
         let object = NonNull::new(*self.0)?;
         *self.0 = ptr::null_mut();
         // SAFETY: the pointer is not NULL, so it came from Box::into_raw()
         // and was not freed, and nothing else uses it, as whoever made this
-        // said. The caller has it no longer: its place holds NULL now.
+        // said. The caller has it no longer: its pointer holds NULL now.
         Some(*unsafe { Box::from_raw(object.as_ptr()) })
     }
 }
 
 /// Where a caller holds objects that it hands over to a call all at once,
-/// as uapi16_file_object_set_contents() takes contents objects: places in a
-/// row, as many as the caller says. Every place holds an object, and no
-/// object is in two of them. A call that takes the objects sets every place
-/// to NULL. One that fails leaves all of them alone, so the objects stay
-/// the caller's.
+/// as uapi16_file_object_set_contents() takes contents objects: pointers in
+/// a row, as many as the caller says. Every pointer holds an object, and no
+/// object is in two of them. A call that takes the objects sets every
+/// pointer to NULL. One that fails leaves all of them alone, so the objects
+/// stay the caller's.
 #[derive(Debug)]
 pub(super) struct Handovers<'a, T: Object>(&'a mut [*mut T]);
 
 impl<'a, T: Object> Handovers<'a, T> {
-    /// The `count` places at `places` of a caller. NULL and a count of 0
-    /// are no places. None for a count that nothing in memory has, for a
-    /// place that holds NULL and for an object in two places.
+    /// The `count` pointers at `pointers` of a caller. NULL and a count of 0
+    /// are none. None for a count that nothing in memory has, for a pointer
+    /// that holds NULL and for an object in two pointers.
     ///
     /// # Safety
     ///
-    /// `places` is NULL, or aligned and valid for the read and the write of
+    /// `pointers` is NULL, or aligned and valid for the read and the write of
     /// `count` pointers for `'a`, unless `count` is 0 or more than anything
     /// in memory holds. Each pointer is NULL, or came from
     /// [`Object::into_raw`] and was not freed since. Nothing else uses the
-    /// places or the objects for `'a`, and the caller uses none of the
+    /// pointers or the objects for `'a`, and the caller uses none of the
     /// objects once a call took them.
-    pub(super) unsafe fn new(places: *mut *mut T, count: usize) -> Option<Handovers<'a, T>> {
-        if places.is_null() || count == 0 {
+    pub(super) unsafe fn new(pointers: *mut *mut T, count: usize) -> Option<Handovers<'a, T>> {
+        if pointers.is_null() || count == 0 {
             return Some(Handovers(&mut []));
         }
         let size = count.checked_mul(size_of::<*mut T>());
         if size.is_none_or(|size| isize::try_from(size).is_err()) {
             return None;
         }
-        // SAFETY: `places` is not NULL and the count fits in memory, so the
-        // pointer is valid for the read and the write of `count` pointers
-        // for `'a`, which nothing else uses then, as the caller says.
-        let places = unsafe { slice::from_raw_parts_mut(places, count) };
+        // SAFETY: `pointers` is not NULL and the count fits in memory, so it
+        // is valid for the read and the write of `count` pointers for `'a`,
+        // which nothing else uses then, as the caller says.
+        let pointers = unsafe { slice::from_raw_parts_mut(pointers, count) };
         let mut objects = BTreeSet::new();
-        for &object in places.iter() {
+        for &object in pointers.iter() {
             if object.is_null() || !objects.insert(object) {
                 return None;
             }
         }
-        Some(Handovers(places))
+        Some(Handovers(pointers))
     }
 
-    /// The objects, in the order of their places.
+    /// The objects, in the order of their pointers.
     pub(super) fn objects(&self) -> impl Iterator<Item = &T> {
-        // SAFETY: every place holds an object that is not NULL, as new()
+        // SAFETY: every pointer holds an object that is not NULL, as new()
         // found, which was not freed and which nothing else uses for `'a`,
         // as whoever made this said.
         self.0.iter().map(|&object| unsafe { &*object })
     }
 
-    /// Takes the objects, in the order of their places, and sets every
-    /// place of the caller to NULL.
+    /// Takes the objects, in the order of their pointers, and sets every
+    /// pointer of the caller to NULL.
     pub(super) fn take(self) -> Vec<T> {
-        let places = self.0.iter_mut();
-        let taken = places.map(|place| {
-            let object = mem::replace(place, ptr::null_mut());
+        let pointers = self.0.iter_mut();
+        let taken = pointers.map(|pointer| {
+            let object = mem::replace(pointer, ptr::null_mut());
             // SAFETY: the pointer is not NULL, as new() found, so it came
             // from Box::into_raw() and was not freed, and nothing else uses
-            // it, as whoever made this said. No other place holds it, and
-            // the caller has it no longer: its place holds NULL now.
+            // it, as whoever made this said. No other pointer holds it, and
+            // the caller has it no longer: its pointer holds NULL now.
             *unsafe { Box::from_raw(object) }
         });
         taken.collect()
@@ -960,32 +960,32 @@ impl<'a> FeatureList<'a> {
 }
 
 /// Where a call stores a value, as a caller passes it in one of its `ret_`
-/// arguments: NULL, or a place for the value.
+/// arguments: NULL, or a pointer that the call stores the value in.
 #[derive(Debug)]
-pub(super) struct Place<'a, T>(*mut T, PhantomData<&'a mut T>);
+pub(super) struct Out<'a, T>(*mut T, PhantomData<&'a mut T>);
 
-impl<'a, T> Place<'a, T> {
-    /// The place `to` of a caller.
+impl<'a, T> Out<'a, T> {
+    /// The `ret_` argument `to` of a caller.
     ///
     /// # Safety
     ///
     /// `to` is NULL, or aligned and valid for the write of a `T` for `'a`.
-    pub(super) unsafe fn new(to: *mut T) -> Place<'a, T> {
-        Place(to, PhantomData)
+    pub(super) unsafe fn new(to: *mut T) -> Out<'a, T> {
+        Out(to, PhantomData)
     }
 
-    /// The place, which has to be one.
-    pub(super) fn needed(self) -> Result<Place<'a, T>, uapi16_error> {
+    /// The same, and a misuse where the caller passed NULL.
+    pub(super) fn needed(self) -> Result<Out<'a, T>, uapi16_error> {
         if self.0.is_null() {
             return Err(uapi16_error::misuse());
         }
         Ok(self)
     }
 
-    /// Stores `value`, unless there is no place for it.
+    /// Stores `value`, unless the caller passed NULL.
     pub(super) fn store(self, value: T) {
         if !self.0.is_null() {
-            // SAFETY: the place is not NULL, so it is valid for the write of
+            // SAFETY: the pointer is not NULL, so it is valid for the write of
             // a `T`, as whoever made it said.
             unsafe { self.0.write(value) };
         }
@@ -1086,13 +1086,13 @@ impl<'a> TextList<'a> {
 /// ever made: a call copies what the library knows of it into a struct of
 /// its own, as copy_struct_from_user() does.
 #[derive(Debug)]
-pub(super) struct OpsPlace<'a> {
+pub(super) struct CallerOps<'a> {
     from: *const u8,
     size: usize,
-    place: PhantomData<&'a [u8]>,
+    borrowed: PhantomData<&'a [u8]>,
 }
 
-impl<'a> OpsPlace<'a> {
+impl<'a> CallerOps<'a> {
     /// The size of the first uapi16_verifier_ops_t, which every library
     /// takes: up to the end of its last field. A field that is added later
     /// goes after that one, and this stays what it is.
@@ -1104,15 +1104,15 @@ impl<'a> OpsPlace<'a> {
     /// # Safety
     ///
     /// Unless `from` is NULL, or `size` is below
-    /// [`OpsPlace::SIZE_VER0`] or above isize::MAX, which nothing in memory
+    /// [`CallerOps::SIZE_VER0`] or above isize::MAX, which nothing in memory
     /// has, `from` is valid for the read of `size` bytes, which do not
     /// change for `'a`. Those of the struct of the library are its two
     /// callbacks, each NULL or a function.
-    pub(super) unsafe fn new(from: *const uapi16_verifier_ops_t, size: usize) -> OpsPlace<'a> {
-        OpsPlace {
+    pub(super) unsafe fn new(from: *const uapi16_verifier_ops_t, size: usize) -> CallerOps<'a> {
+        CallerOps {
             from: from.cast(),
             size,
-            place: PhantomData,
+            borrowed: PhantomData,
         }
     }
 
@@ -1124,23 +1124,23 @@ impl<'a> OpsPlace<'a> {
     /// struct or one that nothing in memory has. A smaller struct of an
     /// earlier header has the fields it lacks NULL.
     pub(super) fn read(self) -> Result<(uapi16_verifier_ops_t, bool), uapi16_error> {
-        if self.from.is_null() || self.size < OpsPlace::SIZE_VER0 || isize::try_from(self.size).is_err() {
+        if self.from.is_null() || self.size < CallerOps::SIZE_VER0 || isize::try_from(self.size).is_err() {
             return Err(uapi16_error::misuse());
         }
         let known = self.size.min(size_of::<uapi16_verifier_ops_t>());
         let mut ops = uapi16_verifier_ops_t::default();
-        // SAFETY: the place is valid for the read of its size, as whoever
-        // made it said, and `known` is no more than that, and no more than
-        // the struct of the library, which is a local. The bytes are those
-        // of the callbacks of the struct of the caller, which has the
-        // layout of the library's up to its size, each NULL or a function,
-        // and those of a struct that is cut short are past `known`, where
-        // the local is NULL.
+        // SAFETY: the struct of the caller is valid for the read of its
+        // size, as whoever made this said, and `known` is no more than
+        // that, and no more than the struct of the library, which is a
+        // local. The bytes are those of the callbacks of the struct of
+        // the caller, which has the layout of the library's up to its
+        // size, each NULL or a function, and those of a struct that is
+        // cut short are past `known`, where the local is NULL.
         unsafe { ptr::copy_nonoverlapping(self.from, (&raw mut ops).cast::<u8>(), known) };
         let later = (known..self.size).any(|offset| {
-            // SAFETY: the offset is below the size of the place, which is
-            // valid for the read of that many bytes, as whoever made it
-            // said.
+            // SAFETY: the offset is below the size of the struct of the
+            // caller, which is valid for the read of that many bytes, as
+            // whoever made this said.
             let byte = unsafe { self.from.add(offset).read() };
             byte != 0
         });
@@ -1154,36 +1154,36 @@ impl<'a> OpsPlace<'a> {
 /// one is ever made: each field is written through the pointer of the
 /// caller where it fits, as copy_struct_to_user() fills a struct.
 #[derive(Debug)]
-pub(super) struct SourcePlace<'a> {
+pub(super) struct SourceOut<'a> {
     to: *mut u8,
     size: usize,
-    place: PhantomData<&'a mut [u8]>,
+    borrowed: PhantomData<&'a mut [u8]>,
 }
 
-impl<'a> SourcePlace<'a> {
+impl<'a> SourceOut<'a> {
     /// The size of the first uapi16_source_t, which every library takes:
     /// up to the end of its last field. A field that is added later goes
     /// after that one, and this stays what it is.
     pub(super) const SIZE_VER0: usize =
         mem::offset_of!(uapi16_source_t, data_sha256) + size_of::<uapi16_sha256_digest_t>();
 
-    /// The place `to` of a caller, which is `size` bytes long. NULL is no
-    /// place, and neither is a size below [`SourcePlace::SIZE_VER0`] nor
-    /// one above isize::MAX, which nothing in memory has.
+    /// The uapi16_source_t `to` of a caller, which is `size` bytes long.
+    /// NULL is none, and neither is a size below [`SourceOut::SIZE_VER0`]
+    /// nor one above isize::MAX, which nothing in memory has.
     ///
     /// # Safety
     ///
-    /// Unless the size is no size of a place, `to` is NULL or valid for the
+    /// Unless the size is one of no struct, `to` is NULL or valid for the
     /// write of `size` bytes for `'a`, which nothing else reads or writes
     /// then.
-    pub(super) unsafe fn new(to: *mut uapi16_source_t, size: usize) -> Result<SourcePlace<'a>, uapi16_error> {
-        if to.is_null() || size < SourcePlace::SIZE_VER0 || isize::try_from(size).is_err() {
+    pub(super) unsafe fn new(to: *mut uapi16_source_t, size: usize) -> Result<SourceOut<'a>, uapi16_error> {
+        if to.is_null() || size < SourceOut::SIZE_VER0 || isize::try_from(size).is_err() {
             return Err(uapi16_error::misuse());
         }
-        Ok(SourcePlace {
+        Ok(SourceOut {
             to: to.cast(),
             size,
-            place: PhantomData,
+            borrowed: PhantomData,
         })
     }
 
@@ -1193,21 +1193,21 @@ impl<'a> SourcePlace<'a> {
             return false;
         }
         // SAFETY: the bytes from `offset` up to the end of the value are
-        // inside the place, which is valid for their write, as whoever made
-        // it said. An unaligned write needs no alignment.
+        // inside the struct of the caller, which is valid for their write,
+        // as whoever made this said. An unaligned write needs no alignment.
         unsafe { self.to.add(offset).cast::<T>().write_unaligned(value) };
         true
     }
 
     /// Stores `source` as copy_struct_to_user() fills a struct of its
-    /// caller: each field that fits into the place is written, and its bit
-    /// of the mask is set where `source` has it set. Everything else in
-    /// the place is cleared: what lies between the fields, the fields that
-    /// don't fit, and the bytes after the last one.
+    /// caller: each field that fits into the struct of the caller is
+    /// written, and its bit of the mask is set where `source` has it set.
+    /// Everything else in that struct is cleared: what lies between the
+    /// fields, the fields that don't fit, and the bytes after the last one.
     pub(super) fn store(mut self, source: uapi16_source_t) {
         use uapi16_source_has_t as Has;
-        // SAFETY: the place is valid for the write of its size, as whoever
-        // made it said.
+        // SAFETY: the struct of the caller is valid for the write of its
+        // size, as whoever made this said.
         unsafe { ptr::write_bytes(self.to, 0, self.size) };
         // Writes the fields of `source` that fit, and says whether all of
         // them did.
@@ -1242,15 +1242,15 @@ impl<'a> SourcePlace<'a> {
     }
 }
 
-/// The place `bytes` is, of the size of `bytes`, which can be smaller
-/// than [`SourcePlace::SIZE_VER0`].
+/// The struct of a caller that `bytes` is, of the size of `bytes`, which
+/// can be smaller than [`SourceOut::SIZE_VER0`].
 #[cfg(test)]
-impl<'a> From<&'a mut [u8]> for SourcePlace<'a> {
-    fn from(bytes: &'a mut [u8]) -> SourcePlace<'a> {
-        SourcePlace {
+impl<'a> From<&'a mut [u8]> for SourceOut<'a> {
+    fn from(bytes: &'a mut [u8]) -> SourceOut<'a> {
+        SourceOut {
             to: bytes.as_mut_ptr(),
             size: bytes.len(),
-            place: PhantomData,
+            borrowed: PhantomData,
         }
     }
 }
