@@ -46,253 +46,182 @@ autogen_warning = '''
 after_includes = '''
 
 /*
- * Summary: C library for UAPI.16 file manifests
+ * Summary: UAPI.16 file manifest library
  *
- * The C API of uapi16: building UAPI.16 file manifests of trees of files,
- * and reading and writing them record by record.
- * https://uapi-group.org/specifications/specs/file_manifest/
+ * libuapi16 creates, reads and writes UAPI.16 file manifests. A manifest
+ * lists the files of a directory tree with their metadata and the hashes
+ * of their data, and can carry signatures. The format is specified at
+ * https://uapi-group.org/specifications/specs/file_manifest/.
  *
- * What holds for every function:
+ * To read a manifest, start with uapi16_reader(3) and its example. To
+ * create the manifest of a directory tree, see uapi16_manifest_options(3)
+ * and uapi16_manifest_writer(3). To write a manifest from file objects that
+ * are already in manifest order, see uapi16_writer(3). The pages below
+ * describe the objects of the library and their functions. This page
+ * describes the rules that apply to all of them.
  *
- * - A function that can fail returns 0, or a negative errno if it fails.
- *   The calls that return what they read are the exception:
- *   uapi16_reader_next() and uapi16_reader_next_signature() return a
- *   uapi16_read_t, and uapi16_file_object_next_source() returns 1 for a
- *   source and 0 when there are no more, or each a negative errno.
- *   uapi16_error_errno() can't fail and returns an errno as a positive
- *   number.
+ * Objects
+ * -------
  *
- * - `reterr_error` is NULL or points to NULL. Unless it is NULL, a call
- *   that fails stores a new error there, which the caller frees with
- *   uapi16_error_free(). A call that succeeds does not write to it. A
- *   call whose `reterr_error` points to anything but NULL fails with
- *   -EINVAL before it does anything, and leaves what is there as it is.
- *   -EAGAIN of uapi16_reader_next() and uapi16_reader_next_signature() is
- *   the one failure that stores no error: the reader lost nothing, and a
- *   caller in an event loop gets it once a record.
+ * On success, a function that creates an object stores it where its `ret_`
+ * argument points, such as `*ret_reader`. On failure, it leaves that
+ * location unchanged. uapi16_reader_next() and
+ * uapi16_reader_next_signature() instead fill an object that the caller
+ * owns, and the caller keeps it whatever they return.
  *
- * - Every call that makes an object stores it in its `ret_` argument,
- *   such as `ret_reader`, if it succeeds, and does not write to it if it
- *   fails. uapi16_reader_next() and uapi16_reader_next_signature() are
- *   the one exception: `*ret_object` and `*ret_signature` are NULL or an
- *   object of the caller, which is cleared and filled again, and which
- *   stays the caller's whatever the call returns. A caller that does not
- *   want a report passes NULL for its `ret_report`. Every other object
- *   needs its `ret_` argument.
+ * Each object has a free function, such as uapi16_reader_free(), which
+ * accepts NULL and returns NULL. For variables declared with
+ * `__attribute__((cleanup))`, uapi16.h also defines a helper for each
+ * object, such as uapi16_reader_freep(). It takes the address of the
+ * variable, and unless the variable is NULL, frees the object and sets the
+ * variable to NULL. If a program defines UAPI16_NO_FREEP before it includes
+ * uapi16.h, the header does not define these helpers. A program that loads
+ * the library with dlopen(3) can use this to define its own functions with
+ * these names.
  *
- * - Descriptors, and the bytes of a reader of memory, are borrowed. An
- *   object that keeps a descriptor borrows the caller's until its free
- *   function returns, and never closes it: a reader of a descriptor, a
- *   writer and a writer of records. The caller keeps the descriptor open
- *   until then. A reader of memory borrows the bytes of the caller the
- *   same way, and the caller keeps them alive and unchanged until then.
- *   What a reader hands out owns what it has, and is no part of the
- *   borrow. A function that makes no object borrows a descriptor for the
- *   call. A call that fails to make its object leaves the descriptor or
- *   the bytes with the caller. Where the name of
- *   uapi16_manifest_writer_create_at() has several components, the
- *   library opens the directory of the file itself. A negative number is
- *   no descriptor, AT_FDCWD included, and fails with -EBADF.
+ * uapi16_reader_root() and uapi16_file_object_contents_object() return an
+ * object that belongs to another object. The caller may read it with the
+ * getters of its type, but must not change or free it, or pass it to
+ * uapi16_file_object_set_contents() or
+ * uapi16_file_object_add_contents_object(), which take ownership.
  *
- * - Strings that go in are NUL-terminated UTF-8 and are read during the
- *   call. The name of a new manifest file is the exception: `name` of
- *   uapi16_manifest_writer_create_at() is a path, which is taken as the
- *   bytes it is. Strings and bytes that come out belong to the object they
- *   come from. They live until it is freed, or until a call sets their
- *   field again, takes it away or fills the object again. An object that a
- *   call lends, the root of uapi16_reader_root() and a contents object of
- *   uapi16_file_object_contents_object(), belongs to the object it comes
- *   from in the same way: the caller only reads it, with the getters of its
- *   type, and does not change it, free it or hand it to a call that takes
- *   an object.
+ * uapi16_reader_open(), uapi16_writer_open(), uapi16_manifest_writer_open()
+ * and uapi16_manifest_writer_create_at() use the file descriptor that they
+ * are given until the object is freed, and never close it. The caller must
+ * keep it open until then. A reader created by uapi16_reader_open_memory()
+ * uses the caller's buffer in the same way, and the caller must keep the
+ * buffer valid and unchanged until then. The objects that a reader returns
+ * hold their own copies of the data. Any other function uses a file
+ * descriptor only during the call, and a function that fails to create its
+ * object does not keep the file descriptor or the buffer.
  *
- * - Strings that come out of a manifest are as the manifest has them, and
- *   can have control characters, which a terminal takes as commands: a
- *   name those of C1, U+0080 to U+009F, and a string such as a mechanism
- *   any but NUL. A caller escapes them before it prints them, as the
- *   programs of examples/ do with examples/escape.h.
- *   uapi16_error_message() has them escaped, and a writer writes delete
- *   and those of C1 as the escapes of JSON, besides those of C0.
+ * An object must be used by only one thread at a time, and the library
+ * takes no locks. Several threads can read a report, an error, or a file
+ * object and its contents objects at the same time, as long as no thread
+ * changes them.
  *
- * - uapi16_feature_t is 32 bits wide and unsigned: a feature is a number.
- *   In C++ and from C23 on it is an enum whose underlying type is
- *   uint32_t, and before C23 it is a uint32_t, so it holds a feature of a
- *   later library as well. Later versions add numbers after the last one,
- *   with no gaps, and a number keeps its name. An enumerator is an int
- *   before C23, so UAPI16_FEATURE_NONE and a number above INT_MAX are no
- *   feature of any version. uapi16_feature_name() returns NULL for a
- *   number this library doesn't have. The other enums are 64 bits wide.
+ * Strings and bytes
+ * -----------------
  *
- * - The numbers of an enum never change and new ones are only added, so a
- *   switch over one needs a default case. A set of flags has a type of its
- *   own: uapi16_add_flags_t, uapi16_accept_flags_t and
- *   uapi16_verify_flags_t.
- *   uapi16_name_order_t is the one signed enum: it is 64 bits wide like
- *   the others, and its numbers are -1, 0 and 1.
+ * The strings that a function takes are null-terminated UTF-8, and the
+ * function reads them only during the call. The `name` argument of
+ * uapi16_manifest_writer_create_at() is a path and need not be UTF-8. Byte
+ * buffers and arrays are passed as a pointer and a size or a count, and
+ * the function copies them during the call, except the buffer of
+ * uapi16_reader_open_memory(). If the size or the count is 0, the function
+ * does not access the buffer.
  *
- * - An object is used by one thread at a time, and the library takes no
- *   locks. Reports and errors can be read from any thread. No thread of
- *   the library runs once a call returned, so a caller can fork() between
- *   calls.
+ * The strings and bytes that a function returns belong to the object that
+ * they come from. They stay valid until the object is freed, until a
+ * function sets or removes their field, or until a reader fills the object
+ * again. An empty field is returned as a non-NULL pointer with a size of
+ * 0.
  *
- * - A callback of the caller, a uapi16_signed_part_fn_t or a
- *   uapi16_verify_fn_t, also as a field of uapi16_verifier_ops_t, runs
- *   inside a call of the library, on the thread that makes it. It may use
- *   the library on other objects, such as uapi16_sha256_context_update() on
- *   a computation. It uses neither the object of that call, a reader or a
- *   writer, its free function included, nor anything that object owns, such
- *   as the root of a reader. It changes nothing the call was given, such as
- *   the file object of uapi16_writer_write_file(), and touches nothing the
- *   call stores something in, such as `*ret_object`. The call holds all of
- *   them while the callback runs, and such a use is undefined, as using an
- *   object from two threads at once is. The signature object a
- *   uapi16_verify_fn_t is given is the exception: it reads it with the
- *   getters of uapi16_signature_object during the call. A callback that
- *   fails ends the reader or the writer that ran it.
+ * The strings of a manifest are returned unchanged, and can contain
+ * control characters, which a terminal interprets. A name can contain the
+ * C1 control characters, U+0080 to U+009F. Any other string, such as the
+ * mechanism of a signature object, can contain any control character
+ * except the null byte. A caller must escape them before it prints them.
+ * uapi16_error_message() returns them escaped, and a writer writes DEL and
+ * the C0 and C1 control characters as JSON escapes.
  *
- * - No call makes or verifies a signature. A reader counts the verdicts of
- *   the caller's verifier, see uapi16_reader_set_verifier(), and a writer
- *   refuses what the caller's verifier did not take, see
- *   uapi16_writer_set_verifier(). A verifier judges in its verify, which it
- *   needs. Who verifies is set by the caller before a reader reads, and
- *   nothing in a manifest changes it.
+ * Getters and setters
+ * -------------------
  *
- * - After fork(), the child can't use the objects of its parent: a
- *   function that can fail fails with -ECHILD there. Reports and errors
- *   are the exception: the child reads them as the parent does. So are
- *   the calls that can't fail, which answer there as in the parent, such
- *   as uapi16_file_object_has_feature().
+ * A getter fails with ENODATA if the object does not have the field, and
+ * stores nothing, unless its description says what it stores instead. A
+ * setter removes its field if it is given NULL, or the constant of its type
+ * whose name ends in `_NONE` or `_UNSTATED`, such as UAPI16_SIZE_NONE,
+ * unless its description says otherwise. No field holds such a value, so
+ * a value that a getter stores can be passed back to the setter unchanged.
+ * Some fields cannot be removed: the name and the type of a file object
+ * and the mechanism of a signature object. A NULL list of features sets an
+ * empty list.
  *
- * - The library installs no signal handlers and changes no signal masks.
- *   A system call that a signal interrupts is made again. SIGPIPE behaves
- *   as with write(2).
+ * A setter of a field of a file, contents or signature object, or of
+ * options, fails only with EINVAL for an argument that it does not accept,
+ * EOPNOTSUPP for a value that only a later version of the library defines,
+ * or ECHILD in the child of a fork(2). Calling a setter again with the same
+ * arguments has no further effect and returns the same result. The
+ * exceptions are uapi16_file_object_set_contents() and
+ * uapi16_file_object_add_contents_object(), which take ownership of the
+ * contents objects, and the functions that set a callback or a verifier,
+ * which fail with EINVAL when one is already set.
  *
- * - A call that is not valid fails with -EINVAL: one with an object or a
- *   string that is NULL, with a NULL pointer for what it stores, with a
- *   `reterr_error` that points to anything but NULL, with a flag, a bit or
- *   a number that is never valid there, or with the size of a struct below
- *   that of its first version. A string, bytes, a list or a value that is
- *   NULL is valid for a setter, which takes its field away with it, and
- *   where a call says what NULL does, as for a list of features, which is
- *   none then. The name of a file object and the mechanism of a signature
- *   object, which every such object has, are the exception. A NULL pointer
- *   is valid for a report, which the caller does not want then. If
- *   memory runs out or the library panics, the process aborts.
+ * Versions
+ * --------
  *
- * - A value that this library doesn't know and a later one may, which a
- *   later version of this header names, fails with -EOPNOTSUPP: a feature,
- *   an order, a state of validity, a flag or a bit of flags. So a program
- *   that was built against a later header tells a library that is too old
- *   for it from a call that is wrong. A value that no library takes fails
- *   with -EINVAL: UAPI16_FEATURE_NONE and a number above INT_MAX as a
- *   feature, a bit past its field, a bit that is none of the field, such
- *   as the DOS bits for the kind of an entry, and a bit for a field that
- *   has a setter of its own. A call that turns a feature off takes one
- *   that this library doesn't have, which is off anyway, and so does
- *   uapi16_file_object_retain_features(), as an object has no fields of
- *   it.
+ * Before C23, each enum type is a typedef of uint64_t, except
+ * uapi16_feature_t, a uint32_t, and uapi16_name_order_t, an int64_t. In C23
+ * and C++, they are enums with these underlying types. A later version of
+ * the library only adds values, so a switch over an enum needs a default
+ * case. A set of flags has a type of its own, such as uapi16_add_flags_t.
  *
- * - A call is checked in this order: what it is given first, which fails
- *   with -EINVAL or -EBADF, and after those with -EOPNOTSUPP or -E2BIG,
- *   then the process it is made in, which fails with -ECHILD, and then its
- *   options, its reader or its writer. Options with a feature of
- *   partitions fail with -EINVAL in the calls that make a manifest
- *   writer, and a writer fails with -ESTALE once it takes nothing more.
- *   So a call that is not valid fails for that in a child and on such a
- *   writer as well, and a child gets -ECHILD for options with a feature
- *   of partitions.
+ * A function that is given a value that this version of the library does
+ * not define, but that a later version can define, fails with EOPNOTSUPP:
+ * a feature, an order, a validity state, a flag or a bit. So a program that
+ * was built with a later uapi16.h can tell a library that is too old from
+ * a call that is wrong. A value that no version accepts fails with EINVAL.
  *
- * - Bytes go in as a pointer and a size, and are copied during the call,
- *   but for those uapi16_reader_open_memory() borrows, see above. The
- *   pointer is not read where the size is 0. Bytes that are there and
- *   empty come out as a pointer that is not NULL, with the size 0. A
- *   list, such as the extended attributes that
- *   uapi16_file_object_set_user_xattrs() takes, goes in the same way: as
- *   a pointer to its first element and how many there are.
+ * uapi16_source_t, which the library fills, and uapi16_verifier_ops_t,
+ * which it reads, do not contain their size. Instead, the caller passes
+ * the size of its struct to the function, as for clone3(2) and openat2(2).
+ * A function that fills such a struct fills the fields that fit and clears
+ * the rest. A function that reads such a struct treats the fields that a
+ * smaller struct lacks as NULL, and fails with E2BIG if a larger struct
+ * sets a field that this version of the library does not know.
  *
- * - A struct that only the library fills, uapi16_source_t, carries no size.
- *   The caller passes sizeof() of it to the call, as clone3() and openat2()
- *   take theirs, and the call fills it as copy_struct_to_user() does: what
- *   fits, with the bit of each field it filled in, and the rest cleared.
+ * Return value: A function that can fail returns 0 on success, or a
+ * negative errno value on failure, unless its description says otherwise,
+ * as for uapi16_reader_next() and uapi16_file_object_next_source(). A
+ * function that takes `reterr_error` also stores an error in
+ * `*reterr_error` on failure, unless `reterr_error` is NULL, and does not
+ * write to it on success. The caller frees the error with
+ * uapi16_error_free(). uapi16_reader_next() and
+ * uapi16_reader_next_signature() store no error when they fail with
+ * -EAGAIN.
  *
- * - A struct that only the library reads, uapi16_verifier_ops_t, carries no
- *   size either. The caller passes sizeof() of it to the call, and the call
- *   reads it as copy_struct_from_user() does: the fields that a smaller
- *   struct of an earlier header lacks are NULL, and a larger struct of a
- *   later header fails with -E2BIG where a field this library doesn't know
- *   is set. Such a struct grows only at its end, by fields that NULL or 0
- *   leaves unused.
+ * Errors: The page of each function lists its errors. The following errors
+ * are common to many functions. A call that is not valid fails with
+ * EINVAL, even in the child of a fork(2) and on an object that has ended.
  *
- * - Both end at their last field on every ABI, with no padding after it,
- *   so the bytes past the struct of the library are those past its last
- *   field, and where each of its fields is never changes. Their pointers
- *   and sizes have their own types, as the caller and the library share an
- *   ABI, and they have no bools: a flag is a bit.
+ * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): An object, a string or a
+ *   pointer to store a result in is NULL, `*reterr_error` is not NULL, a
+ *   flag, a bit or a number is not valid for the function, or the size of a
+ *   struct is smaller than that of its first version.
+ * - EBADF (UAPI16_ERROR_INVALID_ARGUMENT): A file descriptor is negative.
+ *   This includes AT_FDCWD.
+ * - EOPNOTSUPP (UAPI16_ERROR_INVALID_ARGUMENT): A value is one that this
+ *   version of the library does not define, but a later version can.
+ * - E2BIG (UAPI16_ERROR_INVALID_ARGUMENT): A struct from a later uapi16.h
+ *   sets a field that this version of the library does not know.
+ * - ECHILD (UAPI16_ERROR_INVALID_ARGUMENT): The function was called in the
+ *   child of a fork(2) with an object that the parent created.
+ * - ESTALE (UAPI16_ERROR_ENDED): The object is finished, or an earlier call
+ *   failed and ended it.
+ * - ENODATA: A getter was asked for a field that the object does not have.
  *
- * - A getter of a field that an object does not have fails with -ENODATA
- *   and stores nothing. A few store the value of an object without the
- *   field instead: uapi16_file_object_inode_flags(),
- *   uapi16_file_object_dos_attributes() and
- *   uapi16_file_object_gpt_named_flags() store 0 in both `stated` and
- *   `set`, uapi16_file_object_valid_since_usec() stores 0 and
- *   uapi16_file_object_validity() UAPI16_VALIDITY_GOOD,
- *   uapi16_contents_object_offset() stores 0, and the counts
- *   uapi16_file_object_contents(), uapi16_contents_object_http_headers(),
- *   uapi16_file_object_extensions(), uapi16_contents_object_extensions()
- *   and uapi16_signature_object_extensions() store 0. The features are
- *   asked for one at a time, by calls that can't fail and return a bool:
- *   uapi16_file_object_has_feature(),
- *   uapi16_file_object_has_stated_feature() and
- *   uapi16_manifest_report_feature_dropped() return false for a feature
- *   this library doesn't have, for UAPI16_FEATURE_NONE and for NULL.
- *   uapi16_file_object_has_feature() answers for the default features
- *   where the root lists none. uapi16_file_object_is_dos_read_only()
- *   can't fail and returns a bool as well, false for NULL.
+ * Notes: The library starts no thread that runs after a call returns, so a
+ * caller can call fork(2) between calls. In the child, a function that
+ * takes an object of the parent fails with ECHILD, except the functions
+ * that read a report or an error, and those that cannot fail.
  *
- * - Every setter takes its field away, with NULL or with the NONE or
- *   UNSTATED value of its type, such as UAPI16_SIZE_NONE, or, where the
- *   getter stores a value for an object without the field, see above,
- *   with that value. What every object has is the exception: the name
- *   and the type of a file object, the mechanism of a signature object,
- *   and the features of options and of the root. NULL or a count of 0
- *   records no features there, and on the root the default features take
- *   the list away.
+ * The library installs no signal handlers and changes no signal mask. It
+ * restarts a system call that a signal interrupts. SIGPIPE behaves as it
+ * does for write(2). If an allocation fails, or the library detects an
+ * internal error, the process aborts.
  *
- * - A NONE value is never the value of a field, so whatever a getter
- *   stores goes back to its setter as it is: a reader refuses a manifest
- *   that has it and a writer an object that has it, with
- *   UAPI16_MANIFEST_PROBLEM_FIELD_OUT_OF_RANGE. inodeToken 0 reads as no
- *   token, as the specification has it.
+ * The library does not create or verify signatures itself.
+ * uapi16_reader(3), uapi16_writer(3) and uapi16_manifest_writer(3) leave
+ * that to a verifier that the caller sets, see uapi16_verifier_ops_t(3),
+ * which also describes what a callback may do while it runs.
  *
- * - A setter of a field fails with -EINVAL for an argument it can't take,
- *   with -EOPNOTSUPP for a value that only a later library knows, see
- *   above, and with -ECHILD in a child after fork(), and in no other way.
- *   The calls that configure a reader or a writer, such as
- *   uapi16_reader_set_verifier() and uapi16_writer_set_max_signatures(),
- *   store no error either and fail as such a setter does, with -E2BIG for
- *   a struct of a later header besides, and also for the state of their
- *   object: a reader with -EINVAL once it read, a writer with -ESTALE once
- *   it takes nothing more and with -EINVAL once it wrote a signature object
- *   for how many it writes, and either with -EINVAL for a second verifier.
+ * uapi16.h marks the functions whose result a caller must check with the
+ * macro UAPI16_NODISCARD. It expands to [[nodiscard]] in C23 and C++17, to
+ * `__attribute__((warn_unused_result))` with clang before them, and to
+ * nothing otherwise.
  *
- * - A setter that is called again with the same arguments changes nothing
- *   more, and returns what it returned before. The exceptions are
- *   uapi16_file_object_set_contents(), which takes the contents objects it
- *   is given and sets the caller's pointers to them to NULL, so a second
- *   call with them fails with -EINVAL, and uapi16_reader_set_verifier(),
- *   uapi16_writer_set_verifier() and uapi16_manifest_writer_set_verifier(),
- *   as an object takes one verifier, so a second call fails with -EINVAL
- *   whatever its arguments.
- *
- * - A file object that no thread changes can be read from any thread, and
- *   so can the contents objects it lends.
- *
- * - A reader that failed to read an object or whose callback failed, a
- *   writer that failed to write a record or whose callback failed, a
- *   manifest writer whose walk or whose verifier failed, and a writer and a
- *   computation that are finished take nothing more: a later call that
- *   gives them more fails with -ESTALE. A finish that comes again returns
- *   what the first one returned, and writes nothing.
+ * See also: fsmanifest(1)
  */
 
 #if (defined(__cplusplus) && __cplusplus >= 201703L) || \
@@ -305,7 +234,7 @@ after_includes = '''
 #endif
 
 /**
- * The media type of a manifest, which its first object carries.
+ * The media type of a manifest, which the root of the manifest carries.
  */
 #define UAPI16_MANIFEST_MEDIA_TYPE "application/vnd.uapi.16.manifest"
 
@@ -320,12 +249,13 @@ after_includes = '''
 #define UAPI16_TRAILER_MEDIA_TYPE "application/vnd.uapi.16.trailer"
 
 /**
- * The name of a manifest that is stored in the tree it describes.
+ * The name of a manifest that is stored in the directory tree that it
+ * describes.
  */
 #define UAPI16_FILE_NAME "Uapi16Manifest"
 
 /**
- * What the name of a manifest ends in that is stored next to what it
+ * The suffix of the name of a manifest that is stored next to what it
  * describes.
  */
 #define UAPI16_FILE_NAME_SUFFIX ".Uapi16Manifest"'''

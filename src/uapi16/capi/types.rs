@@ -810,9 +810,10 @@ pub const UAPI16_SIGNATURES_MAX_DEFAULT: u64 = 16;
 
 const _: () = assert!(UAPI16_SIGNATURES_MAX_DEFAULT == crate::DEFAULT_MAX_SIGNATURES);
 
-/// The largest record a reader takes and a writer writes, from its record
-/// separator up to the next one, 4 MiB. No piece of the signed part that a
-/// callback gets is larger, see uapi16_reader_set_signed_part_fn().
+/// The maximum size of a record that a reader reads and a writer writes,
+/// 4 MiB, counted from its record separator up to the next one. No piece of
+/// the signed part that a callback receives is larger, see
+/// uapi16_reader_set_signed_part_fn().
 // It is for C, and Rust has MAX_RECORD_SIZE, which the assertion below holds
 // it to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
@@ -820,7 +821,8 @@ pub const UAPI16_RECORD_SIZE_MAX: usize = 4 * 1024 * 1024;
 
 const _: () = assert!(UAPI16_RECORD_SIZE_MAX == crate::MAX_RECORD_SIZE);
 
-/// The byte every record starts with, 0x1E, the ASCII record separator.
+/// The byte that every record starts with, 0x1E, the ASCII record
+/// separator.
 // It is for C, and Rust has RECORD_SEPARATOR, which the assertion below
 // holds it to. rustc 1.85 doesn't count that as a use.
 #[allow(unreachable_pub, dead_code)]
