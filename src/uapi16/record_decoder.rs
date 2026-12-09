@@ -3894,8 +3894,8 @@ mod tests {
     /// A reader takes a URL of any scheme and the encoding that stands for
     /// none, which a consumer refuses, and the writer writes them back as
     /// they were. A URL that is no absolute URI and an encoding without a
-    /// name are refused by both, see refused.jsonl and the tests of the
-    /// writer.
+    /// name are refused by both, see tests/refused.jsonl and the tests of
+    /// the writer.
     #[test]
     fn takes_any_scheme_and_identity() {
         for (contents, url, encoding) in [
@@ -4367,14 +4367,14 @@ mod tests {
         }
     }
 
-    /// refused.jsonl holds manifests a reader refuses, one to a line: its
-    /// records, the problem by the name [`ManifestProblem::as_str`] gives it,
-    /// the number of the record and the name of the object the error is about,
-    /// the field, and what the error says. The test holds the reader to all
-    /// of it.
+    /// tests/refused.jsonl holds manifests a reader refuses, one to a line:
+    /// its records, the problem by the name [`ManifestProblem::as_str`] gives
+    /// it, the number of the record and the name of the object the error is
+    /// about, the field, and what the error says. The test holds the reader to
+    /// all of it.
     #[test]
     fn refuses_what_the_vectors_refuse() {
-        let vectors = include_str!("refused.jsonl");
+        let vectors = include_str!("tests/refused.jsonl");
         let mut problems = HashSet::new();
         for line in vectors.lines() {
             let vector: serde_json::Value = serde_json::from_str(line).unwrap();

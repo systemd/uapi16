@@ -200,8 +200,11 @@ mod reader;
 mod record_decoder;
 mod scratch;
 // The seeded cases of the gate, which the tests of the reader and of the C
-// API share.
+// API share. They are in tests/support/, with the other files of the
+// tests, and not directly in tests/, where Cargo makes a test of its own
+// of every .rs file.
 #[cfg(test)]
+#[path = "tests/support/seeded.rs"]
 mod seeded;
 mod sequence;
 mod sort;

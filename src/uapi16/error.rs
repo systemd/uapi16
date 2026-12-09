@@ -1289,8 +1289,8 @@ mod tests {
         assert_eq!(io.to_string(), format!("manifest record 2: {}", cause));
     }
 
-    /// The names of the problems the vectors of refused.jsonl do not hold:
-    /// those of the bytes of a manifest that are not UTF-8, that do not
+    /// The names of the problems the vectors of tests/refused.jsonl do not
+    /// hold: those of the bytes of a manifest that are not UTF-8, that do not
     /// start with a record separator or that are too large.
     #[test]
     fn problem_names() {
