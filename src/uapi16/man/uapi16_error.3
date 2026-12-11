@@ -83,6 +83,7 @@ UAPI.16 file manifest library
 .B "        UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS = 28,"
 .B "        UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE = 29,"
 .B "        UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,"
+.B "        UAPI16_MANIFEST_PROBLEM_DIRECTORY_NOT_PERMITTED = 31,"
 .B };
 .B "typedef uint64_t uapi16_manifest_problem_t;  /* enum in C23 and C++ */"
 .P
@@ -586,8 +587,12 @@ returns ("invalidName").
 Two objects have the same name ("duplicateName").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_MISPLACED
-A file object is out of place: its directory is not listed, or the entries
-of its directory ended before it ("misplaced").
+A file object is out of place: it is below one that is not a directory, or,
+in a complete manifest, its directory is not listed or the entries of its
+directory ended before it.
+In a manifest that is not complete, see
+.BR uapi16_file_object_complete (3),
+it comes after file objects below it ("misplaced").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_OUT_OF_ORDER
 A file object comes after one that it sorts before, in the order that the
@@ -635,6 +640,12 @@ A signature object is malformed ("signature").
 The field
 .I extendedAttributes
 is malformed ("extendedAttributes").
+.TP
+.B UAPI16_MANIFEST_PROBLEM_DIRECTORY_NOT_PERMITTED
+A file object is a directory in a manifest that lists no directory but the
+root, as its root declares with
+.B UAPI16_COMPLETE_NO_DIR
+("directoryNotPermitted").
 .SH "RETURN VALUE"
 .BR uapi16_error_kind ()
 returns the kind, or 0 if
@@ -723,6 +734,7 @@ or of
 .BR uapi16_file_object (3),
 .BR uapi16_file_object_set_contents (3),
 .BR uapi16_file_object_set_extensions (3),
+.BR uapi16_file_object_set_features (3),
 .BR uapi16_manifest_writer (3),
 .BR uapi16_reader (3),
 .BR uapi16_verifier_ops_t (3),

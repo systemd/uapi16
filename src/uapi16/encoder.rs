@@ -117,7 +117,7 @@ impl Encoder {
         let mut encoder = Encoder {
             next_record_number: Some(ROOT_RECORD),
             stage: Stage::Files,
-            sequence_check: SequenceCheck::new(root.features, root.order),
+            sequence_check: SequenceCheck::new(root.features, root.order, root.complete),
             record: Vec::new(),
         };
         // In the order a reader finds what is wrong with the record, see
@@ -137,13 +137,13 @@ impl Encoder {
     /// did not put together, which ends with the last file object: it puts
     /// together signature objects and the trailer object, and refuses a
     /// file object as one after a signature object. It knows neither the
-    /// features nor the order of the manifest, which no object it puts
-    /// together depends on.
+    /// features nor the order of the manifest nor which files it lists,
+    /// which no object it puts together depends on.
     pub(crate) fn behind_signed_part() -> Encoder {
         Encoder {
             next_record_number: None,
             stage: Stage::Signatures,
-            sequence_check: SequenceCheck::new(Features::DEFAULT, None),
+            sequence_check: SequenceCheck::new(Features::DEFAULT, None, Complete::Yes),
             record: Vec::new(),
         }
     }
@@ -167,12 +167,13 @@ impl Encoder {
         // twice in an object, a file object after a signature, the values
         // of the fields in the order of their keys, a missing name, a field
         // its inode type does not permit, fields that contradict each
-        // other, a field of a feature the manifest does not record, a
-        // symbolic link without its target, gptFlags against the fields of
-        // its flags, and where it comes. So the record is put together
-        // first. Admitting the object makes it the one the next one is
-        // checked against, which comes last. FileObject::check_alone() is
-        // the same but for the stage and the admission.
+        // other, a directory in a manifest that lists none, a field of a
+        // feature the manifest does not record, a symbolic link without its
+        // target, gptFlags against the fields of its flags, and where it
+        // comes. So the record is put together first. Admitting the object
+        // makes it the one the next one is checked against, which comes
+        // last. FileObject::check_alone() is the same but for the stage and
+        // the admission.
         let subject = Subject::new(object, record_number);
         let encoded = self
             .write_record(object, subject.in_front())
@@ -482,7 +483,9 @@ impl RootObject {
         Encoder::put_together(&mut Vec::new(), self, subject.in_front())
             .and_then(|()| self.check_strings(subject))
             .and_then(|()| self.check(subject))
-            .and_then(|()| SequenceCheck::new(self.features, self.order).check_root_fields(self, subject))
+            .and_then(|()| {
+                SequenceCheck::new(self.features, self.order, self.complete).check_root_fields(self, subject)
+            })
             .map_err(|e| e.named(Name::ROOT.as_str()))
     }
 
@@ -599,18 +602,21 @@ impl Serialize for FeatureNames {
 }
 
 impl FileObject {
-    /// Checks the object as a writer of a manifest that records `features`
-    /// in the order `order` does, on its own: all but where it comes, which
-    /// depends on the objects before it. That is the size of its record,
-    /// its strings, its fields and their features, in the order a reader
-    /// finds what is wrong with a record, see [`Encoder::encode_file`]. The
-    /// error names the object, which is in no record yet.
-    pub(crate) fn check_alone(&self, features: Features, order: Order) -> Result<(), Error> {
+    /// Checks the object on its own, as a writer does in a manifest that
+    /// records `features`, declares the order `order` and lists the files
+    /// that `complete` says: all but where it comes, which depends on the
+    /// objects before it.
+    /// That is the size of its record, its strings, its fields and their
+    /// features, in the order a reader finds what is wrong with a record,
+    /// see [`Encoder::encode_file`]. The error names the object, which is in
+    /// no record yet.
+    pub(crate) fn check_alone(&self, features: Features, order: Order, complete: Complete) -> Result<(), Error> {
         let subject = Subject::new(self, None);
+        let sequence_check = SequenceCheck::new(features, Some(order), complete);
         Encoder::put_together(&mut Vec::new(), self, subject.in_front())
             .and_then(|()| self.check_strings(subject))
             .and_then(|()| self.check(subject))
-            .and_then(|()| SequenceCheck::new(features, Some(order)).check_fields(self, Vacant::NONE, subject))
+            .and_then(|()| sequence_check.check_fields(self, Vacant::NONE, subject))
             .map_err(|e| match self.name().is_root() {
                 true => e,
                 false => e.named(self.name().as_str()),
@@ -1502,6 +1508,47 @@ mod tests {
         drop(writer);
         let e = read_whole(&unfinished).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::NoTrailer));
+    }
+
+    /// A writer takes the objects of a manifest that is not complete where
+    /// a reader takes them, below directories it leaves out, and refuses
+    /// what a reader refuses, for the same problem.
+    #[test]
+    fn objects_of_incomplete_manifests() {
+        let kind = |e: Error| match e.kind() {
+            ErrorKind::Manifest(problem) => (problem, e.record_number(), e.field()),
+            other => panic!("{:?}", other),
+        };
+        let file = |written: &str| FileObject::new(name(written));
+        for complete in [Complete::NoDir, Complete::No] {
+            let mut root = RootObject::default();
+            root.set_complete(complete);
+            let mut writer = begun(Vec::new(), &root).unwrap();
+            writer.write_file(&file("a/b/x")).unwrap();
+            writer.write_file(&file("a/c")).unwrap();
+            // Below a file, and after objects below it.
+            let e = writer.write_file(&file("a/c/d")).unwrap_err();
+            assert_eq!(kind(e), (ManifestProblem::Misplaced, Some(3), None));
+            let e = writer.write_file(&file("a")).unwrap_err();
+            assert_eq!(kind(e), (ManifestProblem::Misplaced, Some(3), None));
+            // A directory, where the manifest lists none.
+            let refused = writer.write_file(&directory("e")).err().map(kind);
+            let expected = (ManifestProblem::DirectoryNotPermitted, Some(3), Some(Field::Type));
+            assert_eq!(refused, (complete == Complete::NoDir).then_some(expected));
+            writer.write_file(&file("e/f")).unwrap();
+            let bytes = writer.finish().unwrap();
+            let m = read_whole(&bytes).unwrap();
+            let names: Vec<&str> = m.objects.iter().map(|object| object.name().as_str()).collect();
+            let expected: &[&str] = match complete {
+                Complete::NoDir => &["a/b/x", "a/c", "e/f"],
+                _ => &["a/b/x", "a/c", "e", "e/f"],
+            };
+            assert_eq!((m.root.complete(), names.as_slice()), (complete, expected));
+        }
+        // A complete manifest has the directory of every object.
+        let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
+        let e = writer.write_file(&file("a/b/x")).unwrap_err();
+        assert_eq!(kind(e), (ManifestProblem::Misplaced, Some(1), None));
     }
 
     /// What is wrong with the root file object is wrong with record 0, as

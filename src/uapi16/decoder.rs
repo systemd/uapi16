@@ -330,7 +330,11 @@ pub(crate) struct Decoder {
 /// are kept, each with the window the objects in it inherit, and with the
 /// length of its name: the name of the last object starts with it, which
 /// [`SequenceCheck`] keeps. So no name is copied, and there is one entry at
-/// most for each level of the last name.
+/// most for each level of the last name. In a manifest that is not complete
+/// and declares no order, an object can be below a directory that is listed
+/// without being among the objects that follow it right away, which the
+/// check of the sequence doesn't find. It inherits neither the window nor
+/// the revocation of that directory then.
 #[derive(Debug, Default)]
 struct ValidityStack {
     root: InheritedWindow,
@@ -454,7 +458,7 @@ impl Decoder {
         };
         let mut root = RecordDecoder::root(text)?;
         let features = root.features();
-        let sequence_check = SequenceCheck::new(features, root.order);
+        let sequence_check = SequenceCheck::new(features, root.order, root.complete);
         sequence_check
             .check_root_fields(&root, Subject::root(Some(ROOT_RECORD)))
             .map_err(|e| e.in_record(ROOT_RECORD).named(Name::ROOT.as_str()))?;
@@ -536,7 +540,7 @@ mod tests {
     use crate::reader::READ_SIZE;
     use crate::testing::{manifest, sequence, ROOT, SIGNATURE, TRAILER};
     use crate::testing::{read_whole, unordered_root, Whole, HELLO, PIECES};
-    use crate::{Features, InodeType, Object, Order, Reader, RootObject, Sha256};
+    use crate::{Complete, Features, InodeType, Object, Order, Reader, RootObject, Sha256};
     use std::collections::BTreeMap;
 
     /// Reads `bytes` to the end and returns the names of the file objects
@@ -636,6 +640,159 @@ mod tests {
                 records
             );
         }
+    }
+
+    /// The root file object of a manifest that declares `complete` where it
+    /// is a value, and the code point order where `order` says so, with its
+    /// keys in their order, as a writer writes them.
+    fn declaring(complete: Option<&str>, order: bool) -> String {
+        let complete = complete.map_or_else(String::new, |value| format!(r#""complete":"{}","#, value));
+        let order = if order { r#","order":"codepoint""# } else { "" };
+        format!(
+            r#"{{{}"mediaType":"application/vnd.uapi.16.manifest"{}}}"#,
+            complete, order
+        )
+    }
+
+    /// A manifest that is not complete may leave out directories. The
+    /// reader takes the objects below them, with an order and without, and
+    /// a writer writes them back as they were. In a complete one, which
+    /// says so or says nothing, the first object of a directory it leaves
+    /// out is misplaced, and in one that lists no directories a directory
+    /// is refused.
+    #[test]
+    fn incomplete_manifests() {
+        let files = [
+            r#"{"name":"a/b/x"}"#,
+            r#"{"name":"a/b/y"}"#,
+            r#"{"name":"a/c"}"#,
+            r#"{"name":"d"}"#,
+        ];
+        let with_directories = [
+            r#"{"name":"a","type":"dir"}"#,
+            r#"{"name":"a/b/x"}"#,
+            r#"{"name":"a/c"}"#,
+            r#"{"name":"d/e","type":"dir"}"#,
+            r#"{"name":"d/e/f"}"#,
+        ];
+        let with = |root: &str, records: &[&str]| {
+            let records = [&[root][..], records, &[TRAILER]].concat();
+            sequence(&records)
+        };
+        let names_of_files = ["a/b/x", "a/b/y", "a/c", "d"];
+        let names_with_directories = ["a", "a/b/x", "a/c", "d/e", "d/e/f"];
+        for order in [false, true] {
+            for (complete, records, names, read_as) in [
+                ("no-dir", &files[..], &names_of_files[..], Complete::NoDir),
+                ("no", &files, &names_of_files, Complete::No),
+                ("no", &with_directories, &names_with_directories, Complete::No),
+                ("later", &files, &names_of_files, Complete::No),
+            ] {
+                let bytes = with(&declaring(Some(complete), order), records);
+                let m = read_whole(&bytes).unwrap();
+                assert_eq!(m.root.complete(), read_as);
+                let read: Vec<&str> = m.objects.iter().map(|object| object.name().as_str()).collect();
+                assert_eq!(read, names);
+                // A writer writes it back, with what the reader took
+                // `complete` for.
+                let written = crate::testing::write_whole(&m).unwrap();
+                assert_eq!(written, with(&declaring(Some(read_as.as_str()), order), records));
+            }
+            for complete in [None, Some("yes")] {
+                let bytes = with(&declaring(complete, order), &files);
+                assert_eq!(problem(&bytes), (ManifestProblem::Misplaced, Some(1)));
+                let bytes = with(&declaring(complete, order), &with_directories);
+                assert_eq!(problem(&bytes), (ManifestProblem::Misplaced, Some(2)));
+            }
+            let bytes = with(&declaring(Some("no-dir"), order), &with_directories);
+            assert_eq!(problem(&bytes), (ManifestProblem::DirectoryNotPermitted, Some(1)));
+        }
+    }
+
+    /// In a manifest that is not complete, an object below a directory that
+    /// the manifest leaves out inherits the windows of the directories it is
+    /// in that the manifest lists, and the root's. The reader keeps the
+    /// windows of the directories that are listed, and leaves them where an
+    /// object is no longer in them, as it does in a complete manifest: a
+    /// directory that is left out has no window of its own.
+    #[test]
+    fn windows_of_directories_left_out() {
+        for order in ["", r#","order":"codepoint""#] {
+            let root = format!(
+                r#"{{"complete":"no","mediaType":"application/vnd.uapi.16.manifest"{},"validUntilUSec":1000}}"#,
+                order
+            );
+            let bytes = sequence(&[
+                &root,
+                r#"{"name":"d","type":"dir","validUntilUSec":200}"#,
+                r#"{"name":"d/m/x"}"#,
+                r#"{"name":"d/m/y"}"#,
+                r#"{"name":"d/n/o/p"}"#,
+                r#"{"name":"d/z"}"#,
+                r#"{"name":"e/f/g"}"#,
+                r#"{"name":"r","type":"dir","validity":"revoked"}"#,
+                r#"{"name":"r/s/t"}"#,
+                r#"{"name":"u/v"}"#,
+                TRAILER,
+            ]);
+            let m = read_whole(&bytes).unwrap();
+            let problem = |name: &str, now| {
+                let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
+                object.check_validity(now).err().map(|e| (e.kind(), e.to_string()))
+            };
+            let expired = |name: &str, what: &str| {
+                let message = format!("'{}' is in {}, which has expired", name, what);
+                Some((ErrorKind::Expired, message))
+            };
+            // In d, also below the directories that are left out.
+            for name in ["d/m/x", "d/m/y", "d/n/o/p", "d/z"] {
+                assert_eq!(problem(name, 100), None, "{}", name);
+                assert_eq!(problem(name, 200), expired(name, "'d'"), "{}", name);
+            }
+            // e/f/g comes after d, and is in the root alone.
+            assert_eq!(problem("e/f/g", 500), None);
+            assert_eq!(problem("e/f/g", 1000), expired("e/f/g", "the manifest"));
+            // In r, which is revoked, below a directory that is left out.
+            assert_eq!(
+                problem("r/s/t", 0),
+                Some((ErrorKind::Revoked, "'r/s/t' is in 'r', which is revoked".to_string()))
+            );
+            // u/v comes after r.
+            assert_eq!(problem("u/v", 500), None);
+        }
+    }
+
+    /// In a manifest that is not complete and declares no order, an object
+    /// below a directory that the manifest lists, but not among the objects
+    /// that follow it right away, inherits neither the window nor the
+    /// revocation of that directory: `a/y` after `b`, and `c/x` before `c`.
+    /// With the code point order the reader refuses `a/y`.
+    #[test]
+    fn windows_of_directories_listed_apart() {
+        let records = [
+            r#"{"name":"a","type":"dir","validity":"revoked"}"#,
+            r#"{"name":"a/x"}"#,
+            r#"{"name":"b"}"#,
+            r#"{"name":"a/y"}"#,
+            r#"{"name":"c/x"}"#,
+            r#"{"name":"d"}"#,
+            r#"{"name":"c","type":"dir","validity":"revoked"}"#,
+            TRAILER,
+        ];
+        let bytes = sequence(&[&[declaring(Some("no"), false).as_str()][..], &records].concat());
+        let m = read_whole(&bytes).unwrap();
+        let revoked = |name: &str| {
+            let object = m.objects.iter().find(|o| o.name().as_str() == name).unwrap();
+            object.check_validity(0).map_err(|e| e.kind()) == Err(ErrorKind::Revoked)
+        };
+        for name in ["a", "a/x", "c"] {
+            assert!(revoked(name), "{}", name);
+        }
+        for name in ["b", "a/y", "c/x", "d"] {
+            assert!(!revoked(name), "{}", name);
+        }
+        let bytes = sequence(&[&[declaring(Some("no"), true).as_str()][..], &records].concat());
+        assert_eq!(problem(&bytes), (ManifestProblem::OutOfOrder, Some(4)));
     }
 
     #[test]

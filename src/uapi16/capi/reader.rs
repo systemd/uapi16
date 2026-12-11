@@ -992,6 +992,27 @@ pub(super) unsafe extern "C" fn uapi16_reader_root(
 /// so a caller that builds a tree from the file objects must detect them
 /// itself, or refuse a manifest whose root declares no order, see
 /// uapi16_file_object_order().
+///
+/// A manifest whose root declares that it is not complete, see
+/// uapi16_file_object_complete(), may leave out the file objects of
+/// directories, and lists the file objects below such a directory
+/// together. The reader takes a file object that is not in a directory
+/// whose entries it is reading as one in a directory that the manifest
+/// leaves out. It still fails with EBADMSG for a file object below one that
+/// is not a directory and that comes right before it, for one that comes
+/// right after file objects below it, and, if the root declares
+/// UAPI16_COMPLETE_NO_DIR, for a directory. In a manifest that declares an
+/// order, it also detects those where other file objects come between, and
+/// the file objects of a directory that are not together, such as `a/y`
+/// after `a/x` and `b`. In a manifest that declares no order, it detects
+/// neither, just as it does not detect every duplicate name. A file object
+/// below a directory that the manifest lists, but not among the file
+/// objects that follow it right away, then does not inherit the window of
+/// validity or the revocation of that directory, see
+/// uapi16_file_object_check_validity(). A caller that needs the file
+/// objects of a directory together, or that relies on the windows or the
+/// revocations of directories, must refuse such a manifest if its root
+/// declares no order.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_next(

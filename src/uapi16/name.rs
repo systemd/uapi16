@@ -479,10 +479,23 @@ impl<'a> NamePair<'a> {
         !rest.contains(&SEPARATOR_BYTE)
     }
 
-    /// Whether the second name is the first one, or that of a directory
-    /// the first file is in.
-    pub(crate) fn second_is_first_or_above(&self) -> bool {
-        self.second.is_empty() && self.first.first().is_none_or(|&b| b == SEPARATOR_BYTE)
+    /// Whether the second name is that of a file below the first file: the
+    /// first name, a separator and more. Every name is below the root,
+    /// whose name is empty, which this does not say: a name has no
+    /// separator in front.
+    pub(crate) fn second_is_below_first(&self) -> bool {
+        self.first.is_empty() && self.second.first() == Some(&SEPARATOR_BYTE)
+    }
+
+    /// Whether the second name is the first one.
+    pub(crate) fn second_is_first(&self) -> bool {
+        self.first.is_empty() && self.second.is_empty()
+    }
+
+    /// Whether the second name is that of a directory the first file is in,
+    /// other than the root.
+    pub(crate) fn second_is_above_first(&self) -> bool {
+        self.second.is_empty() && self.first.first() == Some(&SEPARATOR_BYTE)
     }
 }
 

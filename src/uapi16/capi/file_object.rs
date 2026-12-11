@@ -3331,9 +3331,11 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_complete(
 
 /// uapi16_file_object_complete() stores the completeness of the manifest in
 /// `*ret_complete`. For an object without the field, the function stores
-/// UAPI16_COMPLETE_YES. A consumer that builds a file system from a manifest
-/// should refuse one that is not complete, as the specification recommends,
-/// rather than make up the directories that the manifest leaves out.
+/// UAPI16_COMPLETE_YES. A reader checks the file objects against what the
+/// root declares, see uapi16_reader_next(). A consumer that builds a file
+/// system from a manifest should refuse one that is not complete, as the
+/// specification recommends, rather than make up the directories that the
+/// manifest leaves out.
 ///
 /// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]
@@ -3563,6 +3565,13 @@ pub(super) unsafe extern "C" fn uapi16_file_object_validity(
 /// it returns. An object created with uapi16_file_object_new() inherits
 /// none, and neither does one that uapi16_file_object_set_name() moves to
 /// another directory.
+///
+/// In a manifest that is not complete and declares no order, a file object
+/// below a directory that the manifest lists, but not among the file
+/// objects that follow it right away, does not inherit the window or the
+/// revocation of that directory, see uapi16_reader_next(). A caller that
+/// relies on the windows or the revocations of directories must refuse
+/// such a manifest if its root declares no order.
 ///
 /// Return value: 0 on success, or a negative errno value on failure.
 ///

@@ -102,14 +102,16 @@ impl FailedWrite {
 /// `\u0080` to `\u009f`, also in the text of an extension value. A terminal
 /// takes them as commands, and a manifest can end up on one.
 ///
-/// The root file object says what the manifest records in `features` and
-/// which order it lists its file objects in in `order`. The writer checks
-/// every object against them as a [`Reader`] does: an object
-/// has no fields of features the manifest does not record, it comes right
-/// after the object of its directory, and it keeps to the order. It checks
-/// what an object is itself as a reader does too: the fields its inode
-/// type permits, the value of every field and every string it writes, and
-/// the fields against each other. An object with more than one fault is
+/// The root file object says what the manifest records in `features`,
+/// which order it lists its file objects in in `order` and which files it
+/// lists in `complete`. The writer checks every object against them as a
+/// [`Reader`] does: an object has no fields of features the manifest does
+/// not record, it comes right after the object of its directory, or, in a
+/// manifest that is not complete, with the other objects below a directory
+/// that the manifest leaves out, and it keeps to the order. It checks what
+/// an object is itself as a reader does too: the fields its inode type
+/// permits, the value of every field and every string it writes, and the
+/// fields against each other. An object with more than one fault is
 /// refused for the one a reader finds first. The one fault a reader does
 /// not find is an encoding that is not in lower case: a reader lowers its
 /// case, and the writer refuses it. No record is larger than
@@ -126,7 +128,9 @@ impl FailedWrite {
 /// A new root file object, [`RootObject::default`], records the default
 /// features and declares the code point order. One without an order makes
 /// a manifest that declares none, whose file objects come in the order the
-/// writer is given them.
+/// writer is given them. One that declares the manifest incomplete, see
+/// [`RootObject::complete`], lets the writer write file objects without
+/// the objects of their directories.
 ///
 /// The writer leaves out what the manifest says without it: where the
 /// manifest records them, a flag that is cleared, `readOnly` of false,

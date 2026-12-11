@@ -939,8 +939,11 @@ enum uapi16_manifest_problem_t
          */
         UAPI16_MANIFEST_PROBLEM_DUPLICATE_NAME = 18,
         /**
-         * A file object is out of place: its directory is not listed, or the
-         * entries of its directory ended before it ("misplaced").
+         * A file object is out of place: it is below one that is not a
+         * directory, or, in a complete manifest, its directory is not listed or
+         * the entries of its directory ended before it. In a manifest that is
+         * not complete, see uapi16_file_object_complete(), it comes after file
+         * objects below it ("misplaced").
          */
         UAPI16_MANIFEST_PROBLEM_MISPLACED = 19,
         /**
@@ -996,6 +999,12 @@ enum uapi16_manifest_problem_t
          * The field `extendedAttributes` is malformed ("extendedAttributes").
          */
         UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,
+        /**
+         * A file object is a directory in a manifest that lists no directory
+         * but the root, as its root declares with UAPI16_COMPLETE_NO_DIR
+         * ("directoryNotPermitted").
+         */
+        UAPI16_MANIFEST_PROBLEM_DIRECTORY_NOT_PERMITTED = 31,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -3487,6 +3496,27 @@ int uapi16_reader_root(const uapi16_reader *reader,
  * so a caller that builds a tree from the file objects must detect them
  * itself, or refuse a manifest whose root declares no order, see
  * uapi16_file_object_order().
+ *
+ * A manifest whose root declares that it is not complete, see
+ * uapi16_file_object_complete(), may leave out the file objects of
+ * directories, and lists the file objects below such a directory
+ * together. The reader takes a file object that is not in a directory
+ * whose entries it is reading as one in a directory that the manifest
+ * leaves out. It still fails with EBADMSG for a file object below one that
+ * is not a directory and that comes right before it, for one that comes
+ * right after file objects below it, and, if the root declares
+ * UAPI16_COMPLETE_NO_DIR, for a directory. In a manifest that declares an
+ * order, it also detects those where other file objects come between, and
+ * the file objects of a directory that are not together, such as `a/y`
+ * after `a/x` and `b`. In a manifest that declares no order, it detects
+ * neither, just as it does not detect every duplicate name. A file object
+ * below a directory that the manifest lists, but not among the file
+ * objects that follow it right away, then does not inherit the window of
+ * validity or the revocation of that directory, see
+ * uapi16_file_object_check_validity(). A caller that needs the file
+ * objects of a directory together, or that relies on the windows or the
+ * revocations of directories, must refuse such a manifest if its root
+ * declares no order.
  */
 UAPI16_NODISCARD
 int uapi16_reader_next(uapi16_reader *reader,
@@ -3617,14 +3647,15 @@ int uapi16_writer_set_signed_part_fn(uapi16_writer *writer,
 /**
  * uapi16_writer_begin() starts the manifest with the root `root`, and
  * writes its record. `root` is a file object with the empty name. It
- * states what the manifest records and the order in which it lists its
- * file objects, see uapi16_file_object_has_feature() and
- * uapi16_file_object_order(). If `root` is NULL, the writer writes the
- * root that uapi16_file_object_new() creates for the empty name, which
- * records the default features and declares the code point order. With the
- * root of a reader, the new manifest records the same features and
- * declares the same order as the one that was read. A root that the writer
- * refuses is not written, and the writer is not changed.
+ * states what the manifest records, the order in which it lists its file
+ * objects and which files it lists, see uapi16_file_object_has_feature(),
+ * uapi16_file_object_order() and uapi16_file_object_complete(). If `root`
+ * is NULL, the writer writes the root that uapi16_file_object_new() creates
+ * for the empty name, which records the default features and declares the
+ * code point order. With the root of a reader, the new manifest records the
+ * same features and declares the same order and the same completeness as
+ * the one that was read. A root that the writer refuses is not written,
+ * and the writer is not changed.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  *
@@ -3679,13 +3710,16 @@ int uapi16_writer_begin_signatures(uapi16_writer *writer,
  * checks it as a reader does: it has no field of a feature that the
  * manifest does not record, it follows its directory with nothing from
  * outside that directory in between, and it is in the order that the
- * manifest declares. A refused object is not written, and the writer is
- * not changed.
+ * manifest declares. A manifest that is not complete may leave out the
+ * directory, see uapi16_reader_next(). A refused object is not written,
+ * and the writer is not changed.
  *
  * In a manifest that declares no order, the writer does not check the
  * order of the names. It still refuses a name that repeats the name
  * directly before it, or the name of the directory whose entries it
- * follows, but no other duplicate.
+ * follows, but no other duplicate. In a manifest that is not complete, it
+ * does not detect the file objects of a directory that are not together
+ * either.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  *
@@ -5372,9 +5406,11 @@ int uapi16_file_object_set_complete(uapi16_file_object *object,
 /**
  * uapi16_file_object_complete() stores the completeness of the manifest in
  * `*ret_complete`. For an object without the field, the function stores
- * UAPI16_COMPLETE_YES. A consumer that builds a file system from a manifest
- * should refuse one that is not complete, as the specification recommends,
- * rather than make up the directories that the manifest leaves out.
+ * UAPI16_COMPLETE_YES. A reader checks the file objects against what the
+ * root declares, see uapi16_reader_next(). A consumer that builds a file
+ * system from a manifest should refuse one that is not complete, as the
+ * specification recommends, rather than make up the directories that the
+ * manifest leaves out.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  */
@@ -5520,6 +5556,13 @@ int uapi16_file_object_validity(const uapi16_file_object *object,
  * it returns. An object created with uapi16_file_object_new() inherits
  * none, and neither does one that uapi16_file_object_set_name() moves to
  * another directory.
+ *
+ * In a manifest that is not complete and declares no order, a file object
+ * below a directory that the manifest lists, but not among the file
+ * objects that follow it right away, does not inherit the window or the
+ * revocation of that directory, see uapi16_reader_next(). A caller that
+ * relies on the windows or the revocations of directories must refuse
+ * such a manifest if its root declares no order.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  *

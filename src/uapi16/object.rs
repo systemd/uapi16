@@ -3092,6 +3092,13 @@ impl FileObject {
     /// reader notes those windows in each object it hands out, and a copy
     /// keeps them. An object made by hand inherits nothing, and neither does
     /// one that [`FileObject::set_name`] moves to another directory.
+    ///
+    /// In a manifest that is not complete and declares no order, an object
+    /// below a directory that the manifest lists, but not among the objects
+    /// that follow it right away, inherits neither the window nor the
+    /// revocation of that directory, see [`Reader`](crate::Reader). A
+    /// consumer that relies on the windows or the revocation of directories
+    /// requires the code point order in such a manifest.
     pub fn check_validity(&self, now_usec: u64) -> Result<(), Error> {
         let name = self.name.as_str();
         let (own, inherited) = (&self.validity_window, self.inherited_window);
@@ -3263,7 +3270,8 @@ impl RootObject {
     }
 
     /// `complete`: which files of its tree the manifest lists,
-    /// [`Complete::Yes`] for a root file object without the field. A
+    /// [`Complete::Yes`] for a root file object without the field. A reader
+    /// checks the file objects against it, see [`Reader`](crate::Reader). A
     /// consumer that builds a file system from a manifest should refuse one
     /// that is not complete, as the specification recommends, rather than
     /// make up the directories that the manifest leaves out.

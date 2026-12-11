@@ -611,7 +611,7 @@ impl Listing {
         let name = object.name();
         Listing::check(object)?;
         self.fill(name, &Subject::new(object, None), 0, |record| object.pack(record))?;
-        object.check_alone(self.features, self.order)?;
+        object.check_alone(self.features, self.order, Complete::Yes)?;
         if let Some(token) = object
             .inode_token()
             .filter(|_| object.inode_type() != InodeType::Directory)

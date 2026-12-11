@@ -10904,6 +10904,102 @@ static void test_complete(void) {
 }
 
 /*
+ * A manifest whose root declares that it is not complete can leave out the
+ * file objects of directories. A reader hands out the file objects below
+ * them, and so does one of a manifest that a writer of records wrote with
+ * such a root. Both refuse a file object below one that is not a
+ * directory, one that comes after file objects below it, and a directory
+ * where the root declares UAPI16_COMPLETE_NO_DIR. A complete manifest has
+ * the directory of every file object.
+ */
+static void test_incomplete(void) {
+        static const char *const names[] = { "a/b/x", "a/b/y", "a/c", "d/e/f" };
+        static const struct {
+                const char *text, *problem, *path, *field;
+        } refused[] = {
+                { RS "{\"complete\":\"no\",\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n"
+                  RS "{\"name\":\"a\"}\n" RS "{\"name\":\"a/b/x\"}\n" TRAILER,
+                  "misplaced", "a/b/x", NULL },
+                { RS "{\"complete\":\"no\",\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n"
+                  RS "{\"name\":\"a/x\"}\n" RS "{\"name\":\"a\",\"type\":\"dir\"}\n" TRAILER,
+                  "misplaced", "a", NULL },
+                { RS "{\"complete\":\"no-dir\",\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n"
+                  RS "{\"name\":\"a\",\"type\":\"dir\"}\n" TRAILER,
+                  "directoryNotPermitted", "a", "type" },
+                { RS "{\"complete\":\"yes\",\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n"
+                  RS "{\"name\":\"a/x\"}\n" TRAILER,
+                  "misplaced", "a/x", NULL },
+        };
+        static const uapi16_complete_t incomplete[] = { UAPI16_COMPLETE_NO_DIR, UAPI16_COMPLETE_NO };
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        int r;
+
+        for (size_t i = 0; i < ELEMENTSOF(incomplete); i++) {
+                _cleanup_(closep) int written = scratch_file();
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object("");
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *got = NULL;
+                _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+                _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+
+                /* A writer of records writes the file objects below the
+                 * directories it is not given, and refuses what a reader
+                 * refuses. */
+                check_eq(uapi16_file_object_set_complete(root, incomplete[i]), 0);
+                w = begin_records(root, written);
+                for (size_t j = 0; j < ELEMENTSOF(names); j++) {
+                        _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = make_object(names[j]);
+
+                        check_eq(uapi16_writer_write_file(w, file, &e), 0);
+                }
+                {
+                        _cleanup_(uapi16_file_object_freep) uapi16_file_object *below = make_object("d/e/f/g");
+                        _cleanup_(uapi16_file_object_freep) uapi16_file_object *late = make_object("d");
+                        _cleanup_(uapi16_file_object_freep) uapi16_file_object *dir = make_object("z");
+                        size_t before = size_of(written);
+
+                        r = uapi16_writer_write_file(w, below, &e);
+                        check_refused(r, &e, "misplaced", "d/e/f/g", NULL);
+                        r = uapi16_writer_write_file(w, late, &e);
+                        check_refused(r, &e, "misplaced", "d", NULL);
+                        check_eq(uapi16_file_object_set_type(dir, S_IFDIR), 0);
+                        r = uapi16_writer_write_file(w, dir, &e);
+                        if (incomplete[i] == UAPI16_COMPLETE_NO_DIR) {
+                                check_refused(r, &e, "directoryNotPermitted", "z", "type");
+                                check_eq(size_of(written), before);
+                        } else
+                                check_eq(r, 0);
+                }
+                check_eq(uapi16_writer_finish(w, &e), 0);
+
+                /* A reader hands them out as they were written. */
+                reader = open_reader(written);
+                check_eq(complete_of(root_of(reader)), incomplete[i]);
+                for (size_t j = 0; j < ELEMENTSOF(names); j++) {
+                        check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
+                        check_str(name_of(got), names[j]);
+                }
+                if (incomplete[i] == UAPI16_COMPLETE_NO) {
+                        check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
+                        check_str(name_of(got), "z");
+                        check_eq(type_of(got), S_IFDIR);
+                }
+                check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_END);
+                check(!e);
+        }
+
+        for (size_t i = 0; i < ELEMENTSOF(refused); i++) {
+                _cleanup_(closep) int fd = manifest_file(refused[i].text);
+                _cleanup_(uapi16_reader_freep) uapi16_reader *reader = open_reader(fd);
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *got = NULL;
+
+                do
+                        r = uapi16_reader_next(reader, &got, &e);
+                while (r == UAPI16_READ_FILE);
+                check_refused(r, &e, refused[i].problem, refused[i].path, refused[i].field);
+        }
+}
+
+/*
  * The fields of the features that say something of a file by not being
  * there: whether it is read-only, its extended attributes, its inode flags
  * and its DOS attributes. A writer of records writes them, and what a
@@ -17757,14 +17853,17 @@ static void test_numbers(void) {
         check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS, 28);
         check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE, 29);
         check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES, 30);
+        check_eq(UAPI16_MANIFEST_PROBLEM_DIRECTORY_NOT_PERMITTED, 31);
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_NOT_JSON), "notJson");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR), "recordSeparator");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE), "recordTooLarge");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_ROOT_HAS_NAME), "firstHasName");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES),
                   "extendedAttributes");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_DIRECTORY_NOT_PERMITTED),
+                  "directoryNotPermitted");
         check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 0));
-        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 31));
+        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 32));
         check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) UINT64_MAX));
 
         /* uapi16_read_only_t. */
@@ -17961,6 +18060,7 @@ int main(int argc, char *argv[]) {
                 { "record fields", test_record_fields },
                 { "no order", test_no_order },
                 { "complete", test_complete },
+                { "incomplete", test_incomplete },
                 { "copies", test_copies },
                 { "reading", test_reading },
                 { "memory", test_memory },

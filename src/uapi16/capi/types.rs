@@ -375,8 +375,11 @@ pub(super) enum uapi16_manifest_problem_t {
     UAPI16_MANIFEST_PROBLEM_INVALID_NAME = 17,
     /// Two objects have the same name ("duplicateName").
     UAPI16_MANIFEST_PROBLEM_DUPLICATE_NAME = 18,
-    /// A file object is out of place: its directory is not listed, or the
-    /// entries of its directory ended before it ("misplaced").
+    /// A file object is out of place: it is below one that is not a
+    /// directory, or, in a complete manifest, its directory is not listed or
+    /// the entries of its directory ended before it. In a manifest that is
+    /// not complete, see uapi16_file_object_complete(), it comes after file
+    /// objects below it ("misplaced").
     UAPI16_MANIFEST_PROBLEM_MISPLACED = 19,
     /// A file object comes after one that it sorts before, in the order that
     /// the manifest declares ("outOfOrder").
@@ -409,6 +412,10 @@ pub(super) enum uapi16_manifest_problem_t {
     UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE = 29,
     /// The field `extendedAttributes` is malformed ("extendedAttributes").
     UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,
+    /// A file object is a directory in a manifest that lists no directory
+    /// but the root, as its root declares with UAPI16_COMPLETE_NO_DIR
+    /// ("directoryNotPermitted").
+    UAPI16_MANIFEST_PROBLEM_DIRECTORY_NOT_PERMITTED = 31,
 }
 
 /// The read-only state of a file object, see
@@ -1581,6 +1588,7 @@ impl From<ManifestProblem> for uapi16_manifest_problem_t {
             ManifestProblem::InvalidContents => UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS,
             ManifestProblem::InvalidSignature => UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE,
             ManifestProblem::InvalidExtendedAttributes => UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES,
+            ManifestProblem::DirectoryNotPermitted => UAPI16_MANIFEST_PROBLEM_DIRECTORY_NOT_PERMITTED,
         }
     }
 }

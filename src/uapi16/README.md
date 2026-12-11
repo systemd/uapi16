@@ -3,10 +3,12 @@
 uapi16 reads, checks and writes [UAPI.16 file manifests][spec].
 
 A file manifest describes a tree of files. It is a JSON text sequence as
-RFC 7464 defines it. The first object describes the root of the tree. An
-object for every file follows, with its name, its type, its size, its
-hash, its owner, its mode and its modification time. Signature objects
-can follow the file objects, and a trailer object ends the manifest.
+RFC 7464 defines it. The first object describes the root of the tree,
+and says whether the manifest lists every file of it. An object for each
+file that the manifest lists follows, with its name, its type, its size,
+its hash, its owner, its mode and its modification time. Signature
+objects can follow the file objects, and a trailer object ends the
+manifest.
 
 uapi16 can:
 
@@ -28,8 +30,9 @@ A manifest is read one record at a time. Memory use does not grow with
 the size of the manifest. Building a large manifest takes room on disk
 instead of memory.
 
-Two checks are up to the caller: whether a manifest declares the order
-of its file objects (RootObject::order) and whether an object may be
+Three checks are up to the caller: whether a manifest declares the
+order of its file objects (RootObject::order), whether it lists every
+file of its tree (RootObject::complete) and whether an object may be
 used at a given time (check_validity).
 
 Signature objects are read and written, but not verified or made: the

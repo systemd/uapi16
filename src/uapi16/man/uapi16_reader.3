@@ -460,6 +460,37 @@ The specification says that a consumer should refuse duplicate names, so a
 caller that builds a tree from the file objects must detect them itself, or
 refuse a manifest whose root declares no order, see
 .BR uapi16_file_object_order (3).
+.P
+A manifest whose root declares that it is not complete, see
+.BR uapi16_file_object_complete (3),
+may leave out the file objects of directories, and lists the file objects
+below such a directory together.
+The reader takes a file object that is not in a directory whose entries it
+is reading as one in a directory that the manifest leaves out.
+It still fails with
+.B EBADMSG
+for a file object below one that is not a directory and that comes right
+before it, for one that comes right after file objects below it, and, if
+the root declares
+.BR UAPI16_COMPLETE_NO_DIR ,
+for a directory.
+In a manifest that declares an order, it also detects those where other
+file objects come between, and the file objects of a directory that are not
+together, such as
+.I a/y
+after
+.I a/x
+and
+.IR b .
+In a manifest that declares no order, it detects neither, just as it does
+not detect every duplicate name.
+A file object below a directory that the manifest lists, but not among the
+file objects that follow it right away, then does not inherit the window of
+validity or the revocation of that directory, see
+.BR uapi16_file_object_check_validity (3).
+A caller that needs the file objects of a directory together, or that
+relies on the windows or the revocations of directories, must refuse such a
+manifest if its root declares no order.
 .SS uapi16_reader_next_signature()
 .BR uapi16_reader_next_signature ()
 reads the next signature object of the manifest, and returns
@@ -897,6 +928,7 @@ main(int argc, char *argv[])
 .BR libuapi16 (3),
 .BR uapi16_error (3),
 .BR uapi16_file_object (3),
+.BR uapi16_file_object_check_validity (3),
 .BR uapi16_file_object_set_features (3),
 .BR uapi16_manifest_writer (3),
 .BR uapi16_signature_object (3),

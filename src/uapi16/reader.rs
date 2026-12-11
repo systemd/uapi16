@@ -46,10 +46,11 @@ pub enum Object {
 /// slice of bytes as well, and never keeps the whole manifest. It checks
 /// every object against the rules of the specification, and the order of
 /// the objects: the file objects in tree order, each right after the
-/// object of its directory, then signature objects, then the trailer, and
-/// nothing behind it. A file object has no field of a feature the manifest
-/// does not record, and the reader fills in what the features say about
-/// the fields it does not have, see
+/// object of its directory, or with the other objects below a directory
+/// that the manifest leaves out, see below, then signature objects, then
+/// the trailer, and nothing behind it. A file object has no field of a
+/// feature the manifest does not record, and the reader fills in what the
+/// features say about the fields it does not have, see
 /// [`Features`](crate::Features) and [`FilledIn`](crate::FilledIn): a flag
 /// the manifest records is cleared, a file is not read-only and has no
 /// extended attributes, a regular file has the flags of its partition
@@ -68,6 +69,27 @@ pub enum Object {
 /// that builds a tree from the file objects finds such a name itself, or
 /// requires an order. Where a directory comes again so, its later record
 /// gives the window of validity that the entries that follow it inherit.
+///
+/// A manifest that is not complete, see [`RootObject::complete`], may leave
+/// out the objects of directories, and lists the objects below such a
+/// directory together. The reader takes an object that is not in a
+/// directory whose entries it is reading as one in a directory that the
+/// manifest leaves out, and the object inherits the windows of the
+/// directories it is in that the manifest lists. It refuses an object below
+/// a file that is not a directory and that comes right before it, one that
+/// comes right after objects below it, and a directory where `complete` is
+/// `no-dir`. In a manifest that declares an order, the names have to
+/// increase, so the reader also finds those where other objects come
+/// between, and the objects of a directory that do not come together. In
+/// one that declares none, it finds neither, as it does not find a name
+/// that comes again later: it hands out `a/y` in `a/x, b, a/y`. An object
+/// below a directory that the manifest lists, but not among the objects
+/// that follow it right away, inherits neither the window nor the
+/// revocation of that directory then, as `a/y` where the manifest listed
+/// `a` before `a/x`. A consumer that needs the objects of a directory
+/// together, or that relies on the windows or the revocation of
+/// directories, requires the code point order in a manifest that is not
+/// complete.
 ///
 /// The reader doesn't compare the file objects that share an inode token,
 /// see [`FileObject::inode_token`](crate::FileObject::inode_token): each
