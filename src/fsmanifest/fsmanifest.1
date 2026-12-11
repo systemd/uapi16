@@ -162,6 +162,11 @@ and refuse the manifest unless one of them verifies.
 .I FILE
 has certificates in PEM for pkcs7 signatures.
 The option can be given more than once.
+A manifest that verifies need not be current: an older one signed with
+the same key verifies as well.
+.B check
+refuses it only where its root file object is revoked or its validity
+window ended.
 .TP
 .BR \-h ", " \-\-help
 Show the help of
