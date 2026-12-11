@@ -232,3 +232,9 @@ global:
         uapi16_writer_set_verifier;
         uapi16_manifest_writer_set_verifier;
 } LIBUAPI16_0.1.0;
+
+LIBUAPI16_0.2.1 {
+global:
+        uapi16_file_object_set_complete;
+        uapi16_file_object_complete;
+} LIBUAPI16_0.2.0;

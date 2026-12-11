@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_file_object_set_features, uapi16_file_object_add_feature, uapi16_file_object_remove_feature, uapi16_file_object_has_feature, uapi16_file_object_set_order, uapi16_file_object_order, uapi16_file_object_has_stated_feature, uapi16_file_object_retain_features, uapi16_order_t \- get and set the features and the order of a manifest's root
+uapi16_file_object_set_features, uapi16_file_object_add_feature, uapi16_file_object_remove_feature, uapi16_file_object_has_feature, uapi16_file_object_set_order, uapi16_file_object_order, uapi16_file_object_set_complete, uapi16_file_object_complete, uapi16_file_object_has_stated_feature, uapi16_file_object_retain_features, uapi16_order_t, uapi16_complete_t \- get and set the features, the order and the completeness of a manifest
 .SH LIBRARY
 UAPI.16 file manifest library
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -18,6 +18,13 @@ UAPI.16 file manifest library
 .B "        UAPI16_ORDER_CODEPOINT = 1,"
 .B };
 .B "typedef uint64_t uapi16_order_t;  /* enum in C23 and C++ */"
+.P
+.B "enum uapi16_complete_t {"
+.B "        UAPI16_COMPLETE_YES = 0,"
+.B "        UAPI16_COMPLETE_NO_DIR = 1,"
+.B "        UAPI16_COMPLETE_NO = 2,"
+.B };
+.B "typedef uint64_t uapi16_complete_t;  /* enum in C23 and C++ */"
 .P
 .BI "int uapi16_file_object_set_features(uapi16_file_object *" object ,
 .BI "                                    const uapi16_feature_t *" features ,
@@ -38,6 +45,12 @@ UAPI.16 file manifest library
 .BI "int uapi16_file_object_order(const uapi16_file_object *" object ,
 .BI "                             uapi16_order_t *" ret_order );
 .P
+.BI "int uapi16_file_object_set_complete(uapi16_file_object *" object ,
+.BI "                                    uapi16_complete_t " complete );
+.P
+.BI "int uapi16_file_object_complete(const uapi16_file_object *" object ,
+.BI "                                uapi16_complete_t *" ret_complete );
+.P
 .B "bool uapi16_file_object_has_stated_feature("
 .BI "        const uapi16_file_object *" object ", uapi16_feature_t " feature );
 .P
@@ -45,8 +58,8 @@ UAPI.16 file manifest library
 .BI "        const uapi16_feature_t *" features ", size_t " n_features );
 .fi
 .SH DESCRIPTION
-These functions get and set the features that a manifest records and the
-order of its file objects.
+These functions get and set the features that a manifest records, the order
+of its file objects and which files of its tree it lists.
 The root of the manifest, the
 .BR uapi16_file_object (3)
 with the empty name, holds them.
@@ -124,6 +137,31 @@ A new root declares the code point order, see
 .BR uapi16_file_object_order ()
 stores the order of the file objects of the manifest in
 .IR *ret_order .
+.SS uapi16_file_object_set_complete()
+.BR uapi16_file_object_set_complete ()
+sets the completeness of the manifest to
+.IR complete ,
+see
+.IR uapi16_complete_t .
+.B UAPI16_COMPLETE_YES
+removes the field.
+Only the root has the field.
+The setter accepts it on any object, but a writer refuses any object other
+than the root that has it.
+.BR uapi16_writer_begin (3)
+writes it unchanged.
+A manifest writer lists every file of the tree and declares that it does,
+whatever the root declares, see
+.BR uapi16_manifest_writer_add_object (3).
+.SS uapi16_file_object_complete()
+.BR uapi16_file_object_complete ()
+stores the completeness of the manifest in
+.IR *ret_complete .
+For an object without the field, the function stores
+.BR UAPI16_COMPLETE_YES .
+A consumer that builds a file system from a manifest should refuse one that
+is not complete, as the specification recommends, rather than make up the
+directories that the manifest leaves out.
 .SS uapi16_file_object_has_stated_feature()
 .BR uapi16_file_object_has_stated_feature ()
 returns whether the object has a field of the feature
@@ -170,6 +208,29 @@ writes a manifest that declares no order.
 Code point order: names compared component by component, by their code
 points.
 The specification calls it codepoint.
+.SS uapi16_complete_t
+Which files of its tree a manifest lists, as the field
+.I complete
+of its root declares.
+.TP
+.B UAPI16_COMPLETE_YES
+The manifest lists every file of its tree ("yes").
+This is the default:
+.BR uapi16_file_object_set_complete ()
+removes the field with it, and
+.BR uapi16_file_object_complete ()
+stores it for an object without the field.
+.TP
+.B UAPI16_COMPLETE_NO_DIR
+The manifest lists every file of its tree but the directories, and no
+directory but the root ("no-dir").
+.TP
+.B UAPI16_COMPLETE_NO
+The manifest may leave out any file of its tree but the root, directories
+among them ("no").
+A reader takes any other string as
+.BR UAPI16_COMPLETE_NO ,
+as the specification asks.
 .SH "RETURN VALUE"
 .BR uapi16_file_object_has_feature ()
 returns true if the manifest records the feature, and false otherwise,
@@ -242,6 +303,11 @@ is a feature that this version of the library does not define.
 .RB ( uapi16_file_object_set_order ())
 .I order
 is an order that this version of the library does not define.
+.TP
+.B EOPNOTSUPP
+.RB ( uapi16_file_object_set_complete ())
+.I complete
+is a value that this version of the library does not define.
 .SH "SEE ALSO"
 .BR fork (2),
 .BR libuapi16 (3),

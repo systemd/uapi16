@@ -175,12 +175,12 @@ impl Texts {
 ///
 /// The root is the file object with the empty name. It is a directory.
 /// Besides its own attributes, the root holds the features that the
-/// manifest records and the order of its file objects, see
-/// uapi16_file_object_set_features(3), the label, UUID and volume serial
-/// number of the file system, see uapi16_file_object_set_fs_label(3), and
-/// the disk UUID of a GPT partition table. It has no size, no hash, no
-/// target, no device numbers, no inode token, no DOS attributes and no
-/// partition fields.
+/// manifest records, the order of its file objects and which files of its
+/// tree it lists, see uapi16_file_object_set_features(3), the label, UUID
+/// and volume serial number of the file system, see
+/// uapi16_file_object_set_fs_label(3), and the disk UUID of a GPT partition
+/// table. It has no size, no hash, no target, no device numbers, no inode
+/// token, no DOS attributes and no partition fields.
 ///
 /// A setter stores what it is given, and checks only its arguments. A
 /// writer checks the whole object when it writes it. A reader also fills in
@@ -230,6 +230,9 @@ pub(super) struct uapi16_file_object {
     /// has either.
     pub(super) features: Option<Features>,
     order: Option<Order>,
+    /// `complete`, which only the root says. An object without the field
+    /// says `yes`, and a writer refuses any other object that says more.
+    complete: Complete,
     texts: Texts,
     /// The contents objects as uapi16_file_object_contents_object() lends
     /// them, one place for each, made for all of them when a caller first
@@ -253,6 +256,7 @@ impl From<FileObject> for uapi16_file_object {
             gpt_disk_uuid: None,
             features: None,
             order: None,
+            complete: Complete::Yes,
             texts: Texts::default(),
             lent: OnceBox::new(),
             process: Process::current(),
@@ -280,6 +284,7 @@ impl From<&RootObject> for uapi16_file_object {
             gpt_disk_uuid: root.gpt_disk_uuid(),
             features: (features != Features::DEFAULT).then_some(features),
             order: root.order(),
+            complete: root.complete(),
             ..uapi16_file_object::from(object)
         }
     }
@@ -374,6 +379,7 @@ impl uapi16_file_object {
         root.set_gpt_disk_uuid(self.gpt_disk_uuid);
         root.set_features(self.features.unwrap_or(Features::DEFAULT));
         root.set_order(self.order);
+        root.set_complete(self.complete);
         root.set_validity_window(self.file.validity_window());
         root.set_extensions(
             self.file
@@ -423,10 +429,11 @@ impl uapi16_file_object {
 
     /// The object as a file object a writer takes, as the record with the
     /// number `record_number`, or as one in no record yet for None. Only the
-    /// root has features, an order and the identity of a file system, so any
-    /// other object that has one of them or a part of one is refused, as a
-    /// reader refuses it. The root is passed on as it is: the writer says what
-    /// it makes of a file object without a name.
+    /// root has features, an order, which files the manifest lists and the
+    /// identity of a file system, so any other object that has one of them
+    /// or a part of one is refused, as a reader refuses it. The root is
+    /// passed on as it is: the writer says what it makes of a file object
+    /// without a name.
     pub(super) fn as_file(&self, record_number: Option<u64>) -> Result<&FileObject, uapi16_error> {
         match self.root_only_field() {
             Some(field) if !self.is_root() => {
@@ -440,6 +447,7 @@ impl uapi16_file_object {
     /// are kept next to its file object. None for an object without any.
     pub(super) fn root_only_field(&self) -> Option<Field> {
         let root_only_fields = [
+            (Field::Complete, self.complete != Complete::Yes),
             (Field::FatSerial, self.file_system.fat_serial().is_some()),
             (Field::Features, self.features.is_some()),
             (Field::FsLabel, self.file_system.label().is_some()),
@@ -1167,6 +1175,20 @@ impl uapi16_file_object {
         self.process.check()?;
         let order = self.order.ok_or_else(uapi16_error::absent)?;
         Ok(uapi16_order_t::from(Some(order)))
+    }
+
+    /// What uapi16_file_object_set_complete() does.
+    pub(super) fn set_complete(&mut self, complete: CompleteNumber) -> Result<(), uapi16_error> {
+        let complete = uapi16_complete_t::rust_of(complete)?;
+        self.process.check()?;
+        self.complete = complete;
+        Ok(())
+    }
+
+    /// What uapi16_file_object_complete() stores.
+    pub(super) fn complete(&self) -> Result<uapi16_complete_t, uapi16_error> {
+        self.process.check()?;
+        Ok(uapi16_complete_t::from(self.complete))
     }
 
     /// Changes when the object may be used with `change`, in the process
@@ -3118,11 +3140,13 @@ pub(super) unsafe extern "C" fn uapi16_file_object_gpt_disk_uuid(
     }
 }
 
-/// Summary: get and set the features and the order of a manifest's root
+/// Summary: get and set the features, the order and the completeness of a
+/// manifest
 ///
-/// Page: These functions get and set the features that a manifest records
-/// and the order of its file objects. The root of the manifest, the
-/// uapi16_file_object(3) with the empty name, holds them.
+/// Page: These functions get and set the features that a manifest records,
+/// the order of its file objects and which files of its tree it lists. The
+/// root of the manifest, the uapi16_file_object(3) with the empty name,
+/// holds them.
 ///
 /// uapi16_file_object_set_features() sets the features that the manifest
 /// records to the `n_features` features at `features`, and no others. If
@@ -3276,6 +3300,54 @@ pub(super) unsafe extern "C" fn uapi16_file_object_order(
     unsafe {
         uapi16_file_object::read(object, ret_order, |object| {
             object.order().map(|order| order as OrderNumber)
+        })
+    }
+}
+
+/// uapi16_file_object_set_complete() sets the completeness of the manifest
+/// to `complete`, see uapi16_complete_t. UAPI16_COMPLETE_YES removes the
+/// field. Only the root has the field. The setter accepts it on any object,
+/// but a writer refuses any object other than the root that has it.
+/// uapi16_writer_begin() writes it unchanged. A manifest writer lists every
+/// file of the tree and declares that it does, whatever the root declares,
+/// see uapi16_manifest_writer_add_object().
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EOPNOTSUPP: `complete` is a value that this version of the library
+///   does not define.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_file_object_set_complete(
+    object: *mut uapi16_file_object,
+    complete: CompleteNumber,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing else uses during the call.
+    unsafe { uapi16_file_object::change(object, |object| object.set_complete(complete)) }
+}
+
+/// uapi16_file_object_complete() stores the completeness of the manifest in
+/// `*ret_complete`. For an object without the field, the function stores
+/// UAPI16_COMPLETE_YES. A consumer that builds a file system from a manifest
+/// should refuse one that is not complete, as the specification recommends,
+/// rather than make up the directories that the manifest leaves out.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_file_object_complete(
+    object: *const uapi16_file_object,
+    ret_complete: *mut CompleteNumber,
+) -> c_int {
+    // SAFETY: by the rules of the caller `object` is NULL or an object that
+    // nothing changes during the call, and `ret_complete` is NULL or valid
+    // for the write of what is stored there.
+    unsafe {
+        uapi16_file_object::read(object, ret_complete, |object| {
+            object.complete().map(|complete| complete as CompleteNumber)
         })
     }
 }

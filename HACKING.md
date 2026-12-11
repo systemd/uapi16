@@ -217,8 +217,9 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   stores nothing. A few getters store the value of an object without the
   field instead: uapi16_file_object_inode_flags(), dos_attributes() and
   gpt_named_flags() store 0 in both `stated` and `set`,
-  valid_since_usec() stores 0 and validity() UAPI16_VALIDITY_GOOD,
-  uapi16_contents_object_offset() stores 0, and the counts
+  valid_since_usec() stores 0, validity() UAPI16_VALIDITY_GOOD and
+  complete() UAPI16_COMPLETE_YES, uapi16_contents_object_offset()
+  stores 0, and the counts
   uapi16_file_object_contents(), uapi16_contents_object_http_headers(),
   uapi16_file_object_extensions(), uapi16_contents_object_extensions()
   and uapi16_signature_object_extensions() store 0. A string of an error
@@ -281,11 +282,12 @@ A change to wipe.rs runs its tests, wipe::tests, under Miri too.
   signature object for how many it writes, and either with -EINVAL for a
   second verifier or a second callback of the signed part.
 - A value that a later header can name and this library doesn't know is
-  the exception: a feature, an order, a state of validity, a flag or a
-  bit of flags of a later library fails with -EOPNOTSUPP instead, so that
-  a program built against a later header can tell a library that is too
-  old from a call that is wrong. That goes for the setters, for the flags
-  of uapi16_manifest_writer_add_tree() and for those of
+  the exception: a feature, an order, a value of `complete`, a state of
+  validity, a flag or a bit of flags of a later library fails with
+  -EOPNOTSUPP instead, so that a program built against a later header
+  can tell a library that is too old from a call that is wrong. That
+  goes for the setters, for the flags of
+  uapi16_manifest_writer_add_tree() and for those of
   uapi16_file_object_next_source() alike. -EINVAL stays for a value that
   is never valid: UAPI16_FEATURE_NONE and a number above INT_MAX as a
   feature, a bit past its field, such as an inode flag from bit 32 on, a

@@ -23,7 +23,7 @@ use crate::record_decoder::{Subject, Vacant, ROOT_RECORD};
 use crate::sequence::SequenceCheck;
 use crate::wipe::WipedString;
 use crate::{
-    Features, FilePath, Name, Order, Sha256, MANIFEST_MEDIA_TYPE, MAX_CONTENTS, MAX_RECORD_SIZE, RECORD_END,
+    Complete, Features, FilePath, Name, Order, Sha256, MANIFEST_MEDIA_TYPE, MAX_CONTENTS, MAX_RECORD_SIZE, RECORD_END,
     RECORD_SEPARATOR, SIGNATURE_MEDIA_TYPE, STRING_RULES, TRAILER_MEDIA_TYPE, USER_NAMESPACE,
 };
 
@@ -490,12 +490,12 @@ impl RootObject {
     /// that records `features` lists of the root of a tree: the inode
     /// attributes of the directory, the identity of its file system and the
     /// window of the manifest. The manifest records the features of the
-    /// writer and declares the code point order, whatever order the root
-    /// declares. So a root with other features than those of the writer or
-    /// the default ones, which a root that lists none has, is refused, and
-    /// so is one with a GPT disk UUID, which a tree has none of. The error
-    /// is about the root and names no record, as that of
-    /// [`RootObject::check_alone`].
+    /// writer, declares the code point order and lists every file of its
+    /// tree, whatever the root declares of them. So a root with other
+    /// features than those of the writer or the default ones, which a root
+    /// that lists none has, is refused, and so is one with a GPT disk UUID,
+    /// which a tree has none of. The error is about the root and names no
+    /// record, as that of [`RootObject::check_alone`].
     pub(crate) fn check_tree_root(&self, features: Features) -> Result<(), Error> {
         let (field, why) = if ![features, Features::DEFAULT].contains(&self.features) {
             (Field::Features, "lists other features than the manifest writer records")
@@ -563,6 +563,8 @@ impl Fields for RootObject {
     fn write_fields<M: SerializeMap>(&self, fields: &mut FieldWriter<M>) -> Result<(), M::Error> {
         let inode = &self.inode;
         let identity = &self.file_system;
+        let incomplete = (self.complete != Complete::Yes).then_some(self.complete);
+        fields.string(Field::Complete, incomplete.map(Complete::as_str))?;
         inode.write_xattrs(fields)?;
         fields.display(Field::FatSerial, identity.fat_serial)?;
         let listed = (self.features != Features::DEFAULT).then_some(self.features);
@@ -1239,6 +1241,29 @@ mod tests {
         }
     }
 
+    /// `complete` goes out where it is not `yes`, as the first field of the
+    /// root, since it sorts before every other, and reads back as what it
+    /// was.
+    #[test]
+    fn complete_goes_out_unless_it_is_yes() {
+        for (complete, field) in [
+            (Complete::Yes, ""),
+            (Complete::NoDir, r#""complete":"no-dir","#),
+            (Complete::No, r#""complete":"no","#),
+        ] {
+            let mut root = RootObject::default();
+            root.set_complete(complete);
+            let records = written(&root, |_| {});
+            let expected = format!(
+                r#"{{{}"mediaType":"application/vnd.uapi.16.manifest","order":"codepoint"}}"#,
+                field
+            );
+            assert_eq!(records[0], expected);
+            let text: Vec<&str> = records.iter().map(String::as_str).collect();
+            assert_eq!(read_whole(&sequence(&text)).unwrap().root.complete(), complete);
+        }
+    }
+
     #[test]
     fn keys_are_sorted_and_nothing_is_lost() {
         let object = everything();
@@ -1248,6 +1273,7 @@ mod tests {
         device.set_minor(Some(3));
         let (mut root, _) = recording_all();
         root.order = Some(Order::Codepoint);
+        root.complete = Complete::No;
         root.gpt_disk_uuid = Some(Uuid::new([0xab; Uuid::SIZE]));
         root.file_system = FileSystemIdentity {
             uuid: Some(Uuid::new([0xcd; Uuid::SIZE])),
@@ -1346,7 +1372,8 @@ mod tests {
             records[0],
             format!(
                 concat!(
-                    r#"{{"fatSerial":"1234-ABCD",{},"fsLabel":"ESP","fsUUID":"cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd","#,
+                    r#"{{"complete":"no","fatSerial":"1234-ABCD",{},"fsLabel":"ESP","#,
+                    r#""fsUUID":"cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd","#,
                     r#""gptDiskUuid":"abababab-abab-abab-abab-abababababab","mTimeNSec":0,"#,
                     r#""mediaType":"application/vnd.uapi.16.manifest","order":"codepoint"}}"#
                 ),

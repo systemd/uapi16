@@ -253,6 +253,9 @@ struct fs_uuid {
 #define signature_data_of(s, ret_size) GOT_BYTES(uapi16_signature_object_data, s, ret_size)
 #define root_of(r) GOT(const uapi16_file_object *, uapi16_reader_root, r, NULL)
 #define order_of(o) GOT(uapi16_order_t, uapi16_file_object_order, o, UAPI16_ORDER_NONE)
+/* The getter of complete never fails with ENODATA, so 77, which is no
+ * value of uapi16_complete_t, stands in for none. */
+#define complete_of(o) GOT(uapi16_complete_t, uapi16_file_object_complete, o, 77)
 #define files_of(r) GOT(uint64_t, uapi16_manifest_report_files, r, 0)
 #define directories_of(r) GOT(uint64_t, uapi16_manifest_report_directories, r, 0)
 #define others_of(r) GOT(uint64_t, uapi16_manifest_report_others, r, 0)
@@ -4224,6 +4227,7 @@ static void check_child(const struct forked *p) {
         } later = { .ops = judge_ops, .later = &later };
         uapi16_read_only_t read_only = 77;
         uapi16_order_t order = 77;
+        uapi16_complete_t complete = 77;
         uapi16_validity_t validity = 77;
         const void *value = NULL;
         uapi16_source_t source;
@@ -4261,6 +4265,8 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_retain_features(p->file, (uapi16_feature_t[]) { NO_FEATURE, 0 }, 2), -EINVAL);
         check_eq(uapi16_file_object_set_order(p->root, 2), -EOPNOTSUPP);
         check_eq(uapi16_file_object_order(p->root, NULL), -EINVAL);
+        check_eq(uapi16_file_object_set_complete(p->root, 3), -EOPNOTSUPP);
+        check_eq(uapi16_file_object_complete(p->root, NULL), -EINVAL);
         check_eq(uapi16_manifest_options_set_sync(NULL, true), -EINVAL);
         check_misuse(uapi16_reader_open(-1, &no_reader, &e), &e, EBADF);
         check_misuse(uapi16_reader_next(p->reader, NULL, &e), &e, EINVAL);
@@ -4328,6 +4334,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_contents_object_set_literal(p->contents, NULL, 1), -ECHILD);
         check_eq(uapi16_file_object_set_features(p->root, NULL, 1), -ECHILD);
         check_eq(uapi16_file_object_set_order(p->root, UAPI16_ORDER_NONE), -ECHILD);
+        check_eq(uapi16_file_object_set_complete(p->root, UAPI16_COMPLETE_YES), -ECHILD);
 
         /* Then for the process: options fail for it, however they are
          * used, and so does the root of a writer of records. A feature
@@ -4516,6 +4523,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_file_object_remove_feature(p->root, UAPI16_FEATURE_MODE), -ECHILD);
         check_eq(uapi16_file_object_remove_feature(p->root, NO_FEATURE), -ECHILD);
         check_eq(uapi16_file_object_set_order(p->root, UAPI16_ORDER_CODEPOINT), -ECHILD);
+        check_eq(uapi16_file_object_set_complete(p->root, UAPI16_COMPLETE_NO), -ECHILD);
         check_eq(uapi16_file_object_set_valid_since_usec(p->file, 1), -ECHILD);
         check_eq(uapi16_file_object_valid_since_usec(p->file, &number), -ECHILD);
         check_eq(uapi16_file_object_set_valid_until_usec(p->file, UAPI16_TIME_NONE), -ECHILD);
@@ -4637,8 +4645,10 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_manifest_writer_set_max_signatures(p->finished, 1), -ECHILD);
         check_eq(uapi16_file_object_order(p->root, &order), -ECHILD);
         check_eq(uapi16_file_object_order(p->reader_root, &order), -ECHILD);
+        check_eq(uapi16_file_object_complete(p->root, &complete), -ECHILD);
+        check_eq(uapi16_file_object_complete(p->reader_root, &complete), -ECHILD);
         check(!text && small == 77 && read_only == 77);
-        check(!value && size == 77 && !root && order == 77);
+        check(!value && size == 77 && !root && order == 77 && complete == 77);
 
         /* What needs no object works as in the parent. */
         check_eq(uapi16_name_compare("a/x", "a-b"), UAPI16_NAME_BEFORE);
@@ -8724,22 +8734,25 @@ static void test_retained_features(void) {
         check_eq(retain_features(root, FEATURES(UAPI16_FEATURE_FS_LABEL)), 0);
         check_eq(uapi16_file_object_fs_uuid(root, &read_uuid), -ENODATA);
         check_stated(root, features_none());
-        /* What the manifest records and its order belong to no feature, and
-         * stay. */
+        /* What the manifest records, its order and which files it lists
+         * belong to no feature, and stay. */
+        check_eq(uapi16_file_object_set_complete(recording, UAPI16_COMPLETE_NO_DIR), 0);
         check_eq(retain_features(recording, features_none()), 0);
         check_recorded(recording, kept);
         check_eq(order_of(recording), UAPI16_ORDER_CODEPOINT);
+        check_eq(complete_of(recording), UAPI16_COMPLETE_NO_DIR);
         check(!e);
 }
 
 /*
  * The root is the file object with the empty name: a directory, which
- * keeps its name and its type. A new one records the default features and
- * declares the code point order. A setter stores on it whatever it is
- * given, and a writer refuses a root with what only another file object
- * has, and any other file object with what only the root has, its features
- * and its order among them. What the root has of its own, a writer of
- * records writes and a reader hands out again.
+ * keeps its name and its type. A new one records the default features,
+ * declares the code point order and that the manifest is complete. A setter
+ * stores on it whatever it is given, and a writer refuses a root with what
+ * only another file object has, and any other file object with what only
+ * the root has, its features, its order and its complete among them. What
+ * the root has of its own, a writer of records writes and a reader hands
+ * out again.
  */
 static void test_roots(void) {
         static const uint32_t no_root_types[] = { S_IFREG, S_IFLNK, S_IFIFO, S_IFCHR, S_IFBLK, S_IFSOCK };
@@ -8749,9 +8762,10 @@ static void test_roots(void) {
                 "gptFlagNoAuto", "gptFlagGrowFileSystem",
         };
         static const char *const only_the_root_has[] = {
-                "fsLabel", "fsUUID", "fatSerial", "gptDiskUuid", "features", "order",
+                "fsLabel", "fsUUID", "fatSerial", "gptDiskUuid", "features", "order", "complete",
         };
         static const uint64_t no_orders[] = { 2, 3, UINT64_C(1) << 63, UINT64_MAX };
+        static const uint64_t no_completes[] = { 3, 4, UINT64_C(1) << 63, UINT64_MAX };
         static const uapi16_gpt_flags_t gpt_flags = 1;
         static const uapi16_flags_t grow = { .stated = UAPI16_GPT_FLAG_GROW_FILE_SYSTEM };
         static const uapi16_uuid_t uuid = { .bytes = { 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1 } };
@@ -8772,6 +8786,7 @@ static void test_roots(void) {
         uint32_t small = 77;
         uapi16_flags_t flags = FLAGS(77, 77);
         uapi16_order_t order = 77;
+        uapi16_complete_t complete = 77;
         size_t count = 77, size = 77;
         const uapi16_file_object *got;
         const char *name = NULL;
@@ -8790,10 +8805,13 @@ static void test_roots(void) {
         check_eq(source_kind_of(root), NO_SOURCE);
 
         /* It records the default features, as a root that lists none does,
-         * and declares the code point order, as every new root does. */
+         * and declares the code point order, as every new root does, and
+         * that the manifest is complete, as a root without the field
+         * does. */
         features = FEATURES(NO_FEATURE);
         check_recorded(root, FEATURES(DEFAULT_FEATURES));
         check_eq(order_of(root), UAPI16_ORDER_CODEPOINT);
+        check_eq(complete_of(root), UAPI16_COMPLETE_YES);
 
         /* It takes other features and gives them back, and NULL is none. A
          * feature of a later library is refused, as is a number that is no
@@ -8854,11 +8872,32 @@ static void test_roots(void) {
         check_eq(uapi16_file_object_order(NULL, &order), -EINVAL);
         check_eq(uapi16_file_object_order(root, NULL), -EINVAL);
 
-        /* Any other object has neither. One that is given features has
+        /* The other values of complete are those of the specification, and
+         * any other number is refused as one of a later library, and changes
+         * nothing. UAPI16_COMPLETE_YES takes the field away. */
+        check_eq(uapi16_file_object_set_complete(root, UAPI16_COMPLETE_NO_DIR), 0);
+        check_eq(uapi16_file_object_set_complete(root, UAPI16_COMPLETE_NO_DIR), 0);
+        check_eq(complete_of(root), UAPI16_COMPLETE_NO_DIR);
+        for (size_t i = 0; i < ELEMENTSOF(no_completes); i++)
+                check_eq(uapi16_file_object_set_complete(root, no_completes[i]), -EOPNOTSUPP);
+        check_eq(complete_of(root), UAPI16_COMPLETE_NO_DIR);
+        check_eq(uapi16_file_object_set_complete(root, UAPI16_COMPLETE_NO), 0);
+        check_eq(complete_of(root), UAPI16_COMPLETE_NO);
+        check_eq(uapi16_file_object_set_complete(root, UAPI16_COMPLETE_YES), 0);
+        check_eq(complete_of(root), UAPI16_COMPLETE_YES);
+        check_eq(uapi16_file_object_set_complete(NULL, UAPI16_COMPLETE_NO), -EINVAL);
+        check_eq(uapi16_file_object_set_complete(NULL, no_completes[0]), -EINVAL);
+        check_eq(uapi16_file_object_complete(NULL, &complete), -EINVAL);
+        check_eq(uapi16_file_object_complete(root, NULL), -EINVAL);
+        check_eq(complete, 77);
+
+        /* Any other object has no features and no order, and says yes, as
+         * an object without complete does. One that is given features has
          * those, on top of none, and no features take them away again. */
         check_recorded(other, features_none());
         check_eq(uapi16_file_object_order(other, &order), -ENODATA);
         check_eq(order, 77);
+        check_eq(complete_of(other), UAPI16_COMPLETE_YES);
         check_eq(uapi16_file_object_add_feature(plain, UAPI16_FEATURE_MTIME), 0);
         check_recorded(plain, FEATURES(UAPI16_FEATURE_MTIME));
         check_eq(uapi16_file_object_remove_feature(plain, UAPI16_FEATURE_MTIME), 0);
@@ -8980,8 +9019,8 @@ static void test_roots(void) {
         /* The other way round: a setter stores what only the root has on
          * any other file object, and a writer of records and a writer
          * refuse such an object, with a part of the identity of a file
-         * system, the UUID of a disk, features or an order, for the field,
-         * and go on. */
+         * system, the UUID of a disk, features, an order or a complete
+         * other than yes, for the field, and go on. */
         w = begin_records(NULL, refused_to);
         listing = open_writer(o);
         for (size_t i = 0; i < ELEMENTSOF(only_the_root_has); i++) {
@@ -9005,9 +9044,13 @@ static void test_roots(void) {
                         check_eq(set_root_features(refused, FEATURES(DEFAULT_FEATURES)), 0);
                         check_recorded(refused, FEATURES(DEFAULT_FEATURES));
                         break;
-                default:
+                case 5:
                         check_eq(uapi16_file_object_set_order(refused, UAPI16_ORDER_CODEPOINT), 0);
                         check_eq(order_of(refused), UAPI16_ORDER_CODEPOINT);
+                        break;
+                default:
+                        check_eq(uapi16_file_object_set_complete(refused, UAPI16_COMPLETE_NO), 0);
+                        check_eq(complete_of(refused), UAPI16_COMPLETE_NO);
                         break;
                 }
                 r = uapi16_writer_write_file(w, refused, &e);
@@ -10767,6 +10810,97 @@ static void test_records(void) {
         r = uapi16_reader_next(reader, &got, &e);
         check_refused(r, &e, "noTrailer", NULL, NULL);
         check(!e);
+}
+
+/*
+ * The field complete of the root says which files of its tree a manifest
+ * lists. A writer of records writes it where it is not yes, as the first
+ * field of the root, and a reader hands out what it says. A string that the
+ * specification does not define reads as no, and null as no field at all.
+ * Anything but a string is refused, and so is the field on any other file
+ * object, whatever it holds.
+ */
+static void test_complete(void) {
+        static const struct {
+                uapi16_complete_t complete;
+                const char *record;
+        } forms[] = {
+                { UAPI16_COMPLETE_YES, ROOT },
+                { UAPI16_COMPLETE_NO_DIR,
+                  RS "{\"complete\":\"no-dir\",\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE
+                     "\",\"order\":\"codepoint\"}\n" },
+                { UAPI16_COMPLETE_NO,
+                  RS "{\"complete\":\"no\",\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE
+                     "\",\"order\":\"codepoint\"}\n" },
+        };
+        static const struct {
+                const char *value;
+                uapi16_complete_t complete;
+        } read[] = {
+                { "\"yes\"", UAPI16_COMPLETE_YES },
+                { "\"no-dir\"", UAPI16_COMPLETE_NO_DIR },
+                { "\"no\"", UAPI16_COMPLETE_NO },
+                { "\"later\"", UAPI16_COMPLETE_NO },
+                { "\"Yes\"", UAPI16_COMPLETE_NO },
+                { "\"\"", UAPI16_COMPLETE_NO },
+                { "null", UAPI16_COMPLETE_YES },
+        };
+        static const char *const not_strings[] = { "true", "0", "[]", "{}" };
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        char record[256];
+        int r;
+
+        for (size_t i = 0; i < ELEMENTSOF(forms); i++) {
+                _cleanup_(closep) int written = scratch_file();
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object("");
+                _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+                _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+                _cleanup_(freep) char *text = NULL;
+                size_t size;
+
+                check_eq(uapi16_file_object_set_complete(root, forms[i].complete), 0);
+                w = begin_records(root, written);
+                check_eq(uapi16_writer_finish(w, &e), 0);
+                text = read_all(written, &size);
+                check_eq(strncmp(text, forms[i].record, strlen(forms[i].record)), 0);
+                reader = open_reader(written);
+                check_eq(complete_of(root_of(reader)), forms[i].complete);
+        }
+
+        for (size_t i = 0; i < ELEMENTSOF(read); i++) {
+                _cleanup_(closep) int fd = -1;
+                _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+
+                check(snprintf(record, sizeof(record),
+                               RS "{\"complete\":%s,\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n" TRAILER,
+                               read[i].value) < (int) sizeof(record));
+                fd = manifest_file(record);
+                reader = open_reader(fd);
+                check_eq(complete_of(root_of(reader)), read[i].complete);
+        }
+
+        for (size_t i = 0; i < ELEMENTSOF(not_strings); i++) {
+                _cleanup_(closep) int fd = -1;
+                _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+
+                check(snprintf(record, sizeof(record),
+                               RS "{\"complete\":%s,\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n" TRAILER,
+                               not_strings[i]) < (int) sizeof(record));
+                fd = manifest_file(record);
+                check_eq(uapi16_reader_open(fd, &reader, &e), 0);
+                r = read_first(reader, &e);
+                check_refused(r, &e, "fieldType", "", "complete");
+        }
+
+        /* Only the root has the field, whatever it holds. */
+        {
+                _cleanup_(closep) int fd = manifest_file(ROOT RS "{\"name\":\"x\",\"complete\":\"yes\"}\n" TRAILER);
+                _cleanup_(uapi16_reader_freep) uapi16_reader *reader = open_reader(fd);
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *got = NULL;
+
+                r = uapi16_reader_next(reader, &got, &e);
+                check_refused(r, &e, "fieldNotPermitted", "x", "complete");
+        }
 }
 
 /*
@@ -17550,6 +17684,11 @@ static void test_numbers(void) {
         check_eq(UAPI16_ORDER_NONE, 0);
         check_eq(UAPI16_ORDER_CODEPOINT, 1);
 
+        /* uapi16_complete_t. */
+        check_eq(UAPI16_COMPLETE_YES, 0);
+        check_eq(UAPI16_COMPLETE_NO_DIR, 1);
+        check_eq(UAPI16_COMPLETE_NO, 2);
+
         /* uapi16_add_flag_t. */
         check_eq(UAPI16_ADD_NONE, 0);
         check_eq(UAPI16_ADD_CROSS_MOUNTS, 1 << 0);
@@ -17821,6 +17960,7 @@ int main(int argc, char *argv[]) {
                 { "records", test_records },
                 { "record fields", test_record_fields },
                 { "no order", test_no_order },
+                { "complete", test_complete },
                 { "copies", test_copies },
                 { "reading", test_reading },
                 { "memory", test_memory },

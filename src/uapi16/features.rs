@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! What a manifest says about itself in its root file object: the features
-//! it records and the order it lists its file objects in.
+//! it records, the order it lists its file objects in and which files of
+//! its tree it lists.
 
 use std::fmt;
 use std::ops::{BitAnd, BitOr, BitOrAssign};
@@ -403,6 +404,54 @@ impl fmt::Display for Order {
     }
 }
 
+/// Which files of its tree a manifest lists, as the field `complete` of its
+/// root file object declares.
+///
+/// A complete manifest lists every file of its tree, and so the directory
+/// of every file object it lists. An incomplete one may leave out the file
+/// objects of some files, directories among them. It says nothing of the
+/// files it leaves out, not even whether they exist, except that the
+/// directories its file objects are in do.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Complete {
+    /// `yes`, which a root file object without the field declares as well:
+    /// the manifest lists every file of its tree.
+    #[default]
+    Yes,
+    /// `no-dir`: the manifest lists every file of its tree but the
+    /// directories, and no directory but the root.
+    NoDir,
+    /// `no`, which any other string declares as well, as the specification
+    /// asks: the manifest may leave out any file of its tree but the root,
+    /// directories among them.
+    No,
+}
+
+impl Complete {
+    /// The value of `complete` that declares this.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Complete::Yes => "yes",
+            Complete::NoDir => "no-dir",
+            Complete::No => "no",
+        }
+    }
+
+    /// What a value of `complete` declares. A string that is none of the
+    /// three values declares [`Complete::No`], as the specification asks.
+    pub(crate) fn declared(value: &str) -> Complete {
+        let mut all = [Complete::Yes, Complete::NoDir].into_iter();
+        all.find(|complete| complete.as_str() == value).unwrap_or(Complete::No)
+    }
+}
+
+impl fmt::Display for Complete {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -580,5 +629,19 @@ mod tests {
             assert_eq!(Order::declared(value), None, "{:?}", value);
         }
         assert_eq!(Order::Codepoint.to_string(), "codepoint");
+    }
+
+    /// Each value of `complete` reads back as itself, and any other string
+    /// as `no`.
+    #[test]
+    fn completeness() {
+        for complete in [Complete::Yes, Complete::NoDir, Complete::No] {
+            assert_eq!(Complete::declared(complete.as_str()), complete);
+            assert_eq!(complete.to_string(), complete.as_str());
+        }
+        for value in ["", "Yes", "yes ", "true", "no_dir", "nodir", "partial"] {
+            assert_eq!(Complete::declared(value), Complete::No, "{:?}", value);
+        }
+        assert_eq!(Complete::default(), Complete::Yes);
     }
 }

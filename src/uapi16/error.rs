@@ -394,6 +394,8 @@ pub enum Field {
     FsLabel,
     /// `order` of the root file object.
     Order,
+    /// `complete` of the root file object.
+    Complete,
     /// `features` of the root file object.
     Features,
     /// `contents` of a file object.
@@ -476,6 +478,7 @@ impl Field {
             Field::FsUuid => "fsUUID",
             Field::FsLabel => "fsLabel",
             Field::Order => "order",
+            Field::Complete => "complete",
             Field::Features => "features",
             Field::Contents => "contents",
             Field::Sha256 => "sha256",

@@ -862,6 +862,9 @@ fn numbers() {
     assert_eq!(uapi16_feature_t::UAPI16_FEATURE_NONE as u64, 0);
     assert_eq!(uapi16_order_t::UAPI16_ORDER_NONE as u64, 0);
     assert_eq!(uapi16_order_t::UAPI16_ORDER_CODEPOINT as u64, 1);
+    assert_eq!(uapi16_complete_t::UAPI16_COMPLETE_YES as u64, 0);
+    assert_eq!(uapi16_complete_t::UAPI16_COMPLETE_NO_DIR as u64, 1);
+    assert_eq!(uapi16_complete_t::UAPI16_COMPLETE_NO as u64, 2);
     assert_eq!(uapi16_read_only_t::UAPI16_READ_ONLY_UNSTATED as u64, 0);
     assert_eq!(uapi16_read_only_t::UAPI16_READ_ONLY_NO as u64, 1);
     assert_eq!(uapi16_read_only_t::UAPI16_READ_ONLY_YES as u64, 2);
@@ -1328,6 +1331,15 @@ fn checks_what_a_caller_passes() {
     }
     for (c, rust) in uapi16_order_t::ALL {
         assert_eq!(uapi16_order_t::from(rust), c);
+    }
+    assert_eq!(uapi16_complete_t::rust_of(0).unwrap(), Complete::Yes);
+    assert_eq!(uapi16_complete_t::rust_of(1).unwrap(), Complete::NoDir);
+    assert_eq!(uapi16_complete_t::rust_of(2).unwrap(), Complete::No);
+    for number in [3, u64::MAX] {
+        unknown(uapi16_complete_t::rust_of(number).unwrap_err());
+    }
+    for (c, rust) in uapi16_complete_t::ALL {
+        assert_eq!(uapi16_complete_t::from(rust), c);
     }
 
     for none in [-1, libc::AT_FDCWD, c_int::MIN] {
@@ -2260,13 +2272,27 @@ fn roots() {
         .unwrap()
         .set_uuid(Some(Uuid::new([1; Uuid::SIZE])));
     refused(file.as_file(None).unwrap_err(), c"fsUUID");
+    // `complete` of yes is no field, and any other value is one.
+    let mut file = object(c"a/file");
+    let yes = uapi16_complete_t::UAPI16_COMPLETE_YES as CompleteNumber;
+    file.set_complete(yes).unwrap();
+    file.as_file(None).unwrap();
+    for complete in [
+        uapi16_complete_t::UAPI16_COMPLETE_NO_DIR,
+        uapi16_complete_t::UAPI16_COMPLETE_NO,
+    ] {
+        file.set_complete(complete as CompleteNumber).unwrap();
+        refused(file.as_file(None).unwrap_err(), c"complete");
+    }
 
-    // A root that a reader read keeps all it says, its features, its order
-    // and its extension fields too, also where it declares no order.
+    // A root that a reader read keeps all it says, its features, its
+    // order, its `complete` and its extension fields too, also where it
+    // declares no order.
     let mut read = RootObject::default();
     read.inode_mut().set_uid(Some(1));
     read.set_gpt_disk_uuid(Some(Uuid::new([2; Uuid::SIZE])));
     read.set_features(Features::UID);
+    read.set_complete(Complete::NoDir);
     read.add_extension(
         ExtensionName::new("xA").unwrap(),
         ExtensionValue::parse(r#"{"b":[1.0]}"#).unwrap(),
@@ -2905,6 +2931,11 @@ fn another_process() {
             .unwrap_err(),
     );
     child(root.order().unwrap_err());
+    child(
+        root.set_complete(uapi16_complete_t::UAPI16_COMPLETE_NO as CompleteNumber)
+            .unwrap_err(),
+    );
+    child(root.complete().unwrap_err());
     // A target goes to a symbolic link alone, which a call checks for
     // after the process: the type is a field, which set_type() changes.
     child(link.set_symlink_target(Some(b"to".to_vec())).unwrap_err());
@@ -3125,6 +3156,7 @@ fn another_process() {
     // A value of a later library is one of what a call is given, and
     // so is one that is never valid, which comes before it.
     assert_eq!(root.set_order(9).unwrap_err().errno, libc::EOPNOTSUPP);
+    assert_eq!(root.set_complete(3).unwrap_err().errno, libc::EOPNOTSUPP);
     assert_eq!(file.set_validity(2).unwrap_err().errno, libc::EOPNOTSUPP);
     assert_eq!(file.set_inode_flags(flags(0x8, 0)).unwrap_err().errno, libc::EOPNOTSUPP);
     assert_eq!(file.set_inode_flags(flags(1 << 32, 0)).unwrap_err().errno, libc::EINVAL);
@@ -7419,6 +7451,23 @@ fn the_root_of_a_reader() {
         assert_eq!(got(uapi16_file_object_order, root), Ok(codepoint));
         assert_eq!(uapi16_file_object_set_order(ptr::null_mut(), none), -libc::EINVAL);
         assert_eq!(uapi16_file_object_set_order(ptr::null_mut(), 2), -libc::EINVAL);
+        // A new root declares the manifest complete, as a root without the
+        // field does. A setter changes that, and gives it back.
+        let yes = uapi16_complete_t::UAPI16_COMPLETE_YES as CompleteNumber;
+        let no_dir = uapi16_complete_t::UAPI16_COMPLETE_NO_DIR as CompleteNumber;
+        assert_eq!(got(uapi16_file_object_complete, root), Ok(yes));
+        assert_eq!(uapi16_file_object_set_complete(root, no_dir), 0);
+        assert_eq!(uapi16_file_object_set_complete(root, yes), 0);
+        assert_eq!(got(uapi16_file_object_complete, root), Ok(yes));
+        assert_eq!(uapi16_file_object_set_complete(root, no_dir), 0);
+        assert_eq!(got(uapi16_file_object_complete, root), Ok(no_dir));
+        // A value of a later library changes nothing.
+        for later in [3, u64::MAX] {
+            assert_eq!(uapi16_file_object_set_complete(root, later), -libc::EOPNOTSUPP);
+        }
+        assert_eq!(got(uapi16_file_object_complete, root), Ok(no_dir));
+        assert_eq!(uapi16_file_object_set_complete(ptr::null_mut(), yes), -libc::EINVAL);
+        assert_eq!(uapi16_file_object_set_complete(ptr::null_mut(), 3), -libc::EINVAL);
         // The default features and one more, and without that one the
         // default ones again, which the root lists none for. NULL is no
         // features at all.
@@ -7479,6 +7528,7 @@ fn the_root_of_a_reader() {
             assert_eq!(recorded(root), numbers_of(Features::DEFAULT | Features::FS_LABEL));
             let codepoint = uapi16_order_t::UAPI16_ORDER_CODEPOINT as OrderNumber;
             assert_eq!(got(uapi16_file_object_order, root), Ok(codepoint));
+            assert_eq!(got(uapi16_file_object_complete, root), Ok(no_dir));
         };
         check_root();
         for name in [c"a", c"b"] {
@@ -7500,11 +7550,13 @@ fn the_root_of_a_reader() {
         assert!(!uapi16_file_object_has_feature(ptr::null(), LABEL));
         assert!(!uapi16_file_object_has_stated_feature(ptr::null(), LABEL));
         assert_eq!(uapi16_file_object_order(root, ptr::null_mut()), -libc::EINVAL);
+        assert_eq!(uapi16_file_object_complete(root, ptr::null_mut()), -libc::EINVAL);
         check_root();
         uapi16_reader_free(reader);
         uapi16_file_object_free(kept);
         assert_eq!(got(uapi16_reader_root, ptr::null()), Err(libc::EINVAL));
         assert_eq!(uapi16_file_object_order(ptr::null(), &mut 7), -libc::EINVAL);
+        assert_eq!(uapi16_file_object_complete(ptr::null(), &mut 7), -libc::EINVAL);
     }
 }
 

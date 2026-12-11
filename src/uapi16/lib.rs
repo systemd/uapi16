@@ -221,7 +221,7 @@ mod writer;
 pub use digest::{Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, InvalidValue, ManifestProblem};
 pub use extension::{ExtensionName, ExtensionNameError, ExtensionValue, ExtensionValueError};
-pub use features::{Features, Order};
+pub use features::{Complete, Features, Order};
 pub use manifest::{
     AddTreeError, FinishUnsignedError, ManifestOptions, ManifestReport, ManifestWriter, SignedManifestWriter,
 };
