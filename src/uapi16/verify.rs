@@ -927,8 +927,8 @@ mod tests {
     /// What a reader of `bytes` with the verifier `verifier` and the flags
     /// `flags` comes to: the number of objects it handed out where it read
     /// the manifest to its end, or the error that ended it, and the
-    /// verifier. Either way it hands out nothing more after that, and is
-    /// complete only where it read to the end.
+    /// verifier. Either way it hands out nothing more after that, and is at
+    /// the end only where no error ended it.
     fn verdict<T: Write + SignatureVerifier>(
         bytes: &[u8],
         verifier: T,
@@ -945,8 +945,8 @@ mod tests {
             }
         };
         assert!(reader.next().is_none());
-        assert_eq!(reader.is_complete(), read.is_ok());
-        // A reader with a verifier is complete where its verdict held.
+        assert_eq!(reader.is_at_end(), read.is_ok());
+        // A reader with a verifier is at the end where its verdict held.
         assert_eq!(reader.verified().is_ok(), read.is_ok());
         (read, reader.into_parts().1)
     }
@@ -1203,7 +1203,7 @@ mod tests {
     /// can't take, of no mechanism or of one no signature object has, ends
     /// at its first read. So do the end of a manifest whose verdicts don't
     /// allow it and a signature object past the most, before the verifier
-    /// sees it. Each ends the reading, and no reader is complete after it.
+    /// sees it. Each ends the reading, and no reader is at the end after it.
     #[test]
     fn errors_end_the_reading() {
         let pkcs7 = &["pkcs7"][..];
@@ -1422,7 +1422,7 @@ mod tests {
         // the whole manifest.
         let mut reader = Reader::open(&bytes[..]);
         reader.by_ref().for_each(drop);
-        assert!(reader.is_complete());
+        assert!(reader.is_at_end());
         assert_eq!(reader.verified().unwrap_err().kind(), ErrorKind::NotVerified);
         // A fed reader whose input can still come didn't read to the end.
         let mut reader = Reader::new_with_verifier(Script::new(pkcs7));
@@ -1437,13 +1437,13 @@ mod tests {
     }
 
     /// What a reader came to: the error that ended it, if one did, whether
-    /// it is complete, the kind of the error of [`Reader::verified`], where
+    /// it is at the end, the kind of the error of [`Reader::verified`], where
     /// that fails, how many errors of the kind WouldBlock it returned,
     /// which end nothing.
     #[derive(Debug)]
     struct Seen {
         error: Option<Error>,
-        complete: bool,
+        at_end: bool,
         unverified: Option<ErrorKind>,
         blocks: u64,
     }
@@ -1505,7 +1505,7 @@ mod tests {
         assert!(reader.next().is_none());
         let seen = Seen {
             error,
-            complete: reader.is_complete(),
+            at_end: reader.is_at_end(),
             unverified: reader.verified().err().map(|e| e.kind()),
             blocks,
         };
@@ -1603,7 +1603,7 @@ mod tests {
             if cut < bytes.len() {
                 // An error ends it, and not the one of a trailer.
                 assert!(
-                    !seen.complete && seen.unverified == Some(ErrorKind::Ended),
+                    !seen.at_end && seen.unverified == Some(ErrorKind::Ended),
                     "{}: {:?}",
                     at,
                     seen
@@ -1642,7 +1642,7 @@ mod tests {
             }
             assert_eq!(script.judged, model.judged, "{}", at);
             assert_eq!(script.signed, &bytes[..signed_part], "{}", at);
-            assert_eq!(seen.complete, kind.is_none(), "{}: {:?}", at, seen);
+            assert_eq!(seen.at_end, kind.is_none(), "{}: {:?}", at, seen);
             let unverified = match (kind, case.judging) {
                 (Some(_), _) => Some(ErrorKind::Ended),
                 (None, Judging::Unjudged) => Some(ErrorKind::NotVerified),

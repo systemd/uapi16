@@ -5513,7 +5513,7 @@ fn judged_in_rust(
         }
     };
     assert!(reader.next().is_none());
-    assert_eq!(reader.is_complete(), read.is_ok());
+    assert_eq!(reader.is_at_end(), read.is_ok());
     let read = read.map_err(|e| {
         let e = uapi16_error::from(e);
         match e.kind {
