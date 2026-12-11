@@ -131,9 +131,14 @@ fields, where it comes in the manifest, the order of the file objects if
 the manifest declares one, and the features the manifest records. So a
 name that comes twice is only sure to be found where the manifest
 declares an order, and file objects that share an inode token are not
-compared with each other. The manifest also has to be one that may be
-used now: its root file object is not revoked, and the time is inside
-its validity window.
+compared with each other. A manifest whose root says that it is not
+complete may leave out directories. In such a manifest, a file object
+that comes back to a directory after other file objects is only sure to
+be found where the manifest declares an order, and so is one that is
+below a file object that is not a directory or comes after file objects
+below it, unless it comes right after them. The manifest also has to be
+one that may be used now: its root file object is not revoked, and the
+time is inside its validity window.
 
 check does not look at the validity of the other file objects. It
 verifies signatures only with --verify. A manifest with more than 16

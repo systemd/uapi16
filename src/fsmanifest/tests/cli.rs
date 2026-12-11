@@ -872,6 +872,75 @@ fn check_refuses_a_manifest_out_of_its_declared_order() {
 }
 
 #[test]
+fn check_takes_incomplete_manifests() {
+    let root = |complete: &str, order: &str| {
+        format!(
+            r#"{{"complete":{},"mediaType":"application/vnd.uapi.16.manifest"{}}}"#,
+            complete, order
+        )
+    };
+    let ordered = r#","order":"codepoint""#;
+    let check = |records: &[&str]| Run::fed(&["check", "-"], &sequence(records));
+    let (a_x, a_y, b) = (r#"{"name":"a/x"}"#, r#"{"name":"a/y"}"#, r#"{"name":"b"}"#);
+    let (a, dir_a) = (r#"{"name":"a"}"#, r#"{"name":"a","type":"dir"}"#);
+    // Files below directories that the manifest leaves out, with an order
+    // and without one, and a directory where the manifest lists them.
+    for order in ["", ordered] {
+        for complete in [r#""no""#, r#""no-dir""#, r#""later""#] {
+            check(&[&root(complete, order), r#"{"name":"a/b/x"}"#, a_y, b, TRAILER]).silent();
+        }
+        check(&[&root(r#""no""#, order), dir_a, r#"{"name":"a/b/x"}"#, a_y, TRAILER]).silent();
+    }
+    // Without an order, the objects of a directory that do not come
+    // together are not found.
+    check(&[&root(r#""no""#, ""), a_x, b, a_y, TRAILER]).silent();
+    let (no, no_dir, yes) = (
+        root(r#""no""#, ordered),
+        root(r#""no-dir""#, ordered),
+        root(r#""yes""#, ordered),
+    );
+    let not_a_string = root("1", "");
+    let (no, no_dir, yes, not_a_string) = (no.as_str(), no_dir.as_str(), yes.as_str(), not_a_string.as_str());
+    for (records, expected) in [
+        (
+            [ROOT, a_x, TRAILER].to_vec(),
+            "manifest record 1 (a/x): does not come right after the object of its directory 'a'",
+        ),
+        (
+            [yes, a_x, TRAILER].to_vec(),
+            "manifest record 1 (a/x): does not come right after the object of its directory 'a'",
+        ),
+        (
+            [no_dir, dir_a, TRAILER].to_vec(),
+            "manifest record 1 (a): a directory is not permitted in a manifest whose 'complete' is 'no-dir'",
+        ),
+        (
+            [no, a, a_x, TRAILER].to_vec(),
+            "manifest record 2 (a/x): is below 'a', which is not a directory",
+        ),
+        (
+            [no, a_x, dir_a, TRAILER].to_vec(),
+            "manifest record 2 (a): comes after 'a/x', which is below it",
+        ),
+        (
+            [no, a_x, b, a_y, TRAILER].to_vec(),
+            "manifest record 3 (a/y): comes after 'b', which it sorts before in the code point ordering",
+        ),
+        (
+            [not_a_string, TRAILER].to_vec(),
+            "manifest record 0: 'complete' is not a string",
+        ),
+        (
+            [ROOT, r#"{"name":"x","complete":"no"}"#, TRAILER].to_vec(),
+            "manifest record 1 (x): 'complete' is only permitted on the root file object",
+        ),
+    ] {
+        let message = check(&records).failure();
+        assert_eq!(message, format!("standard input: {}", expected));
+    }
+}
+
+#[test]
 fn check_names_the_record_that_is_wrong() {
     let tmp = TempDir::new("records");
     let path = tmp.path("manifest");
