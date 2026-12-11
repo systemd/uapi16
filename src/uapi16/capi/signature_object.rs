@@ -16,11 +16,11 @@ use super::*;
 ///
 /// No signature covers a signature object. Anyone can add, change or remove
 /// its mechanism, its key and its extension fields without breaking a
-/// signature. The key only helps to pick the certificate to verify a
-/// signature with, and the extension fields must not carry anything that a
-/// signature is meant to vouch for. Metadata that a signature should cover,
-/// such as the purpose of a manifest, belongs in the root, which is signed,
-/// see uapi16_file_object_add_extension().
+/// signature, so a caller must not let them change what a verified
+/// manifest means. The mechanism and the key only help to pick the
+/// verifier and the key for a signature. Metadata that a signature should
+/// cover, such as the purpose of a manifest, belongs in the root, which is
+/// signed, see uapi16_file_object_add_extension().
 ///
 /// A setter stores what it is given, and checks only its arguments. A
 /// writer checks the whole object when it writes it.

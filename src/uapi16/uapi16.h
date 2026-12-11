@@ -1929,11 +1929,11 @@ typedef struct uapi16_sha256_context uapi16_sha256_context;
  *
  * No signature covers a signature object. Anyone can add, change or remove
  * its mechanism, its key and its extension fields without breaking a
- * signature. The key only helps to pick the certificate to verify a
- * signature with, and the extension fields must not carry anything that a
- * signature is meant to vouch for. Metadata that a signature should cover,
- * such as the purpose of a manifest, belongs in the root, which is signed,
- * see uapi16_file_object_add_extension().
+ * signature, so a caller must not let them change what a verified
+ * manifest means. The mechanism and the key only help to pick the
+ * verifier and the key for a signature. Metadata that a signature should
+ * cover, such as the purpose of a manifest, belongs in the root, which is
+ * signed, see uapi16_file_object_add_extension().
  *
  * A setter stores what it is given, and checks only its arguments. A
  * writer checks the whole object when it writes it.
@@ -2051,10 +2051,13 @@ typedef int (*uapi16_signed_part_fn_t)(const void *data, size_t size, void *user
  * `signature` is valid only during the call. The callback may read it with
  * the getters of uapi16_signature_object(3), but must not change or free
  * it. Its strings are as in the manifest and can contain control
- * characters, so a callback that prints one must escape it. A callback
- * for "openpgp" must only accept a signature of a binary document,
- * signature type 0x00, as the specification requires, and store
- * UAPI16_VERDICT_BAD for one of any other type.
+ * characters, so a callback that prints one must escape it. No signature
+ * covers its mechanism, its key and its extension fields: they can help to
+ * find the key to check the signature with, but the callback must not let
+ * them change what a verified manifest means. A callback for "openpgp"
+ * must only accept a signature of a binary document, signature type 0x00,
+ * as the specification requires, and store UAPI16_VERDICT_BAD for one of
+ * any other type.
  *
  * Return value: The callback returns 0, or another nonnegative number, on
  * success, or a negative errno value on failure. A failure ends the reader

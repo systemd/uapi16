@@ -3445,14 +3445,13 @@ impl RootObject {
 /// A manifest can carry several. This crate reads them and does not
 /// verify them.
 ///
-/// No signature covers a signature object itself. Its mechanism, its key
-/// and its extension fields are outside of the signed part, and anyone can
-/// add, change or remove them without breaking a signature. The key is
-/// only for picking the certificate a signature is verified with, and the
-/// extension fields are for nothing a signature is to vouch for. Metadata
-/// that a signature is to vouch for, such as what a manifest is for, goes
-/// into the root object, which is signed, see
-/// [`RootObject::set_extensions`].
+/// No signature covers a signature object: anyone can add, change or
+/// remove its mechanism, its key and its extension fields without breaking
+/// a signature. So a caller must not let them change what a verified
+/// manifest means. The mechanism and the key only help to pick the verifier
+/// and the key for a signature. Metadata that a signature is to vouch for,
+/// such as what a manifest is for, goes into the root object, which is
+/// signed, see [`RootObject::set_extensions`].
 ///
 /// A key that signs manifests should not also sign data or digests that
 /// others choose, as a service that signs submitted build artifacts does.

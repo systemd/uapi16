@@ -148,7 +148,10 @@ pub trait SignatureVerifier {
     /// [`WouldBlock`](io::ErrorKind::WouldBlock) as well, which it has as
     /// the source of one of the kind Other then. The strings of `signature`
     /// are as the manifest has them, and can have control characters, which
-    /// a verifier that prints them escapes.
+    /// a verifier that prints them escapes. No signature covers its
+    /// mechanism, its key and its extension fields, see [`SignatureObject`]:
+    /// they can help to find the key to check the signature with, but the
+    /// verifier must not let them change what a verified manifest means.
     fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict>;
 }
 
