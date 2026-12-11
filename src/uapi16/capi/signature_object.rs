@@ -376,9 +376,9 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_extensions(
 ///
 /// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` or `value` is NULL,
 ///   `name` is not the name of an extension field, or `value` is not a JSON
-///   value that a reader accepts, see uapi16_file_object_add_extension().
-///   uapi16_error_name_problem() and uapi16_error_manifest_problem() return
-///   the reason.
+///   value that a reader accepts. uapi16_error_name_problem() and
+///   uapi16_error_manifest_problem() return what they return for
+///   uapi16_file_object_add_extension().
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_add_extension(

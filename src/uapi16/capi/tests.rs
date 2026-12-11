@@ -414,6 +414,13 @@ impl<O> ExtensionCalls<O> {
             assert_eq!((self.value)(object, c"xa".as_ptr(), &mut value), -libc::ENODATA);
             assert!(count == 77 && handed_out.name.is_null() && value.is_null());
 
+            // After its x and its capital letter a name can hold any
+            // printable ASCII character, a space and a tilde too.
+            for name in [c"xA ", c"xA~"] {
+                assert_eq!((self.add)(object, name.as_ptr(), c"1".as_ptr(), ptr::null_mut()), 0);
+            }
+            assert_eq!(self.fields(object).len(), fields.len() + 2);
+
             // NULL takes the fields away, whatever the count is, and so
             // does a count of 0, for which nothing is read.
             assert_eq!((self.set)(object, ptr::null(), 5, ptr::null_mut()), 0);
@@ -501,6 +508,7 @@ impl<O> ExtensionCalls<O> {
             CString::new(text).unwrap()
         };
         let not_utf8 = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NOT_UTF8 as u64;
+        let control = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_CONTROL_CHARACTER as u64;
         let (json, twice, string, record) = (
             UAPI16_MANIFEST_PROBLEM_NOT_JSON as u64,
             UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY as u64,
@@ -509,15 +517,42 @@ impl<O> ExtensionCalls<O> {
         );
         // Each name and value, the field a list names in its error, the name
         // problem and the manifest problem of the error, and what it says.
-        let refused: [(&CStr, &CStr, &str, u64, u64, &str); 11] = [
+        let refused: [(&CStr, &CStr, &str, u64, u64, &str); 14] = [
             (c"xa", c"1", "1", 0, 0, "'xa' is not an extension name"),
             // A key that only differs from a field by case, which a reader
             // refuses, is no name either: a name has an x and a capital
             // letter in front, and no field starts with an x.
             (c"Size", c"1", "1", 0, 0, "'Size' is not an extension name"),
-            // A name is ASCII, as every key of an object that the
-            // specification defines keys for.
+            // A name is printable ASCII, as every key of an object that the
+            // specification defines keys for is. A string of the form, x, a
+            // capital letter and then ASCII, that contains a control
+            // character breaks the rule of a name that the name of a file
+            // object would break.
             (c"xA\xc3\xa9", c"1", "1", 0, 0, "'xA\u{e9}' is not an extension name"),
+            (
+                c"xA\x01",
+                c"1",
+                "1",
+                control,
+                0,
+                "'xA\\u{1}' is not an extension name: name contains a control character",
+            ),
+            (
+                c"xA\x1f",
+                c"1",
+                "1",
+                control,
+                0,
+                "'xA\\u{1f}' is not an extension name: name contains a control character",
+            ),
+            (
+                c"xA\x7f",
+                c"1",
+                "1",
+                control,
+                0,
+                "'xA\\u{7f}' is not an extension name: name contains a control character",
+            ),
             (
                 c"xA\xef\xbf\xbf",
                 c"1",
@@ -1186,7 +1221,8 @@ fn manifest_problems() {
 /// field, and says the same. The signature objects are read with
 /// uapi16_reader_next_signature(). This test needs no file system, so it
 /// runs under Miri as well, with the manifests that have a key that only
-/// differs from a field by case or that is not ASCII, or an empty record.
+/// differs from a field by case or that is not printable ASCII, or an
+/// empty record.
 #[test]
 fn refused_manifests_in_c() {
     use uapi16_read_t::*;
@@ -1194,7 +1230,7 @@ fn refused_manifests_in_c() {
     let mut refused = 0;
     for line in vectors.lines() {
         if cfg!(miri)
-            && ![r#""fieldCase""#, r#""keyNotAscii""#, r#""emptyRecord""#]
+            && ![r#""fieldCase""#, r#""keyNotPrintable""#, r#""emptyRecord""#]
                 .iter()
                 .any(|problem| line.contains(problem))
         {

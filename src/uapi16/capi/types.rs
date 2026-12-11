@@ -394,11 +394,12 @@ pub(super) enum uapi16_manifest_problem_t {
     /// defines for it, but equals one when ASCII letters are compared without
     /// regard to case, such as `Size` for `size` ("fieldCase").
     UAPI16_MANIFEST_PROBLEM_FIELD_CASE = 31,
-    /// An object that the specification defines keys for has a key that is
-    /// not ASCII: the object of a record, whatever its media type, a contents
-    /// object, the object of `extendedAttributes` and the value of an
-    /// extended attribute ("keyNotAscii").
-    UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII = 32,
+    /// A key of an object that the specification defines keys for is not
+    /// printable ASCII, 32 to 126. These objects are the object of a record,
+    /// whatever its media type, a contents object, the object of
+    /// `extendedAttributes` and the value of an extended attribute
+    /// ("keyNotPrintable").
+    UAPI16_MANIFEST_PROBLEM_KEY_NOT_PRINTABLE = 32,
     /// A record is empty: its record separator is followed by nothing but
     /// whitespace up to the next record separator, or directly by it
     /// ("emptyRecord").
@@ -741,10 +742,10 @@ pub(super) fn extension_in(name: Text<'_>, value: Text<'_>) -> Result<(Extension
     Ok((name, value))
 }
 
-/// The string `name` as the name of an extension field, which has the form
-/// of one. The error says why it is none, and has the rule of a name it
-/// breaks, as ExtensionName::new() gives them, or NameProblem::NotUtf8 for
-/// a name that is not UTF-8.
+/// The string `name` as the name of an extension field, if it is one. The
+/// error says why it is none, and has the rule of a name it breaks, as
+/// ExtensionName::new() gives it, or NameProblem::NotUtf8 for a name that
+/// is not UTF-8.
 pub(super) fn extension_name_in(name: CString) -> Result<ExtensionName, uapi16_error> {
     let name = name.into_string().map_err(|_| {
         let message = format!("not an extension name: {}", NameProblem::NotUtf8);
@@ -1578,7 +1579,7 @@ impl From<ManifestProblem> for uapi16_manifest_problem_t {
             ManifestProblem::InvalidSignature => UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE,
             ManifestProblem::InvalidExtendedAttributes => UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES,
             ManifestProblem::FieldCase => UAPI16_MANIFEST_PROBLEM_FIELD_CASE,
-            ManifestProblem::KeyNotAscii => UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII,
+            ManifestProblem::KeyNotPrintable => UAPI16_MANIFEST_PROBLEM_KEY_NOT_PRINTABLE,
             ManifestProblem::EmptyRecord => UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD,
         }
     }

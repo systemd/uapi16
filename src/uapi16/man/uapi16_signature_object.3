@@ -271,12 +271,12 @@ is NULL,
 .I name
 is not the name of an extension field, or
 .I value
-is not a JSON value that a reader accepts, see
-.BR uapi16_file_object_add_extension (3).
+is not a JSON value that a reader accepts.
 .BR uapi16_error_name_problem (3)
 and
 .BR uapi16_error_manifest_problem (3)
-return the reason.
+return what they return for
+.BR uapi16_file_object_add_extension (3).
 .TP
 .B EINVAL
 .RB ( uapi16_signature_object_extension ())

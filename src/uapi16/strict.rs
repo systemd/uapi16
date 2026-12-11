@@ -144,6 +144,12 @@ pub(crate) const fn is_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
+/// Whether `key` holds nothing but printable ASCII, 32 to 126, as every key
+/// of an object that the specification defines keys for does.
+pub(crate) fn is_printable_ascii(key: &str) -> bool {
+    key.bytes().all(|byte| byte.is_ascii_graphic() || byte == b' ')
+}
+
 /// Where and why a record is not JSON as a manifest has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParseError {
@@ -392,11 +398,11 @@ impl FieldTable {
 
     /// The key `name`, which names none of the fields, as a reader takes it
     /// in an object of the table, see [`Key`]. An object of a table with
-    /// fields is one that the specification defines keys for, so a key
-    /// beyond ASCII is [`Key::NotAscii`] there.
+    /// fields is one that the specification defines keys for, and all its
+    /// keys are printable ASCII, see [`is_printable_ascii`].
     fn other_key<'de>(&self, name: Cow<'de, str>) -> Key<'de> {
-        if !self.is_empty() && !name.is_ascii() {
-            return Key::NotAscii(name);
+        if !self.is_empty() && !is_printable_ascii(&name) {
+            return Key::NotPrintable(name);
         }
         match self.find_ignoring_ascii_case(&name) {
             Some(field) => Key::CaseVariant(field, name),
@@ -437,9 +443,9 @@ impl FieldSet {
 pub(crate) enum Key<'de> {
     /// One of the fields of the object.
     Field(Field),
-    /// A key that is not ASCII, in an object that has fields, which the
-    /// specification forbids.
-    NotAscii(Cow<'de, str>),
+    /// A key that is not printable ASCII, in an object that has fields,
+    /// which the specification forbids.
+    NotPrintable(Cow<'de, str>),
     /// A key that is none of the fields, but equals one when ASCII letters
     /// are compared without regard to case, which the specification forbids.
     CaseVariant(Field, Cow<'de, str>),
@@ -452,7 +458,7 @@ impl<'de> Key<'de> {
     fn into_name(self) -> Cow<'de, str> {
         match self {
             Key::Field(field) => Cow::Borrowed(field.as_str()),
-            Key::NotAscii(name) | Key::CaseVariant(_, name) | Key::Other(name) => name,
+            Key::NotPrintable(name) | Key::CaseVariant(_, name) | Key::Other(name) => name,
         }
     }
 }
@@ -663,23 +669,38 @@ mod tests {
         }
     }
 
-    /// A key beyond ASCII is one that the specification forbids in an
-    /// object of a table with fields, before it is compared with them, and
-    /// any other key in an object whose keys are names.
+    /// In an object of a table with fields, a key that is not printable
+    /// ASCII is refused before it is compared with the fields. In an object
+    /// whose keys are names, it is a key like any other.
     #[test]
-    fn keys_beyond_ascii() {
+    fn keys_that_are_not_printable() {
         const TABLE: FieldTable = FieldTable::new(&[Field::Size]);
-        for key in ["\u{17f}ize", "\u{e9}", "Size\u{80}"] {
-            assert!(matches!(TABLE.other_key(key.into()), Key::NotAscii(_)), "{:?}", key);
+        for key in [
+            "\u{17f}ize",
+            "\u{e9}",
+            "Size\u{80}",
+            "\u{1}ize",
+            "Size\u{1f}",
+            "\t",
+            "a\nb",
+            "\u{7f}",
+        ] {
+            assert!(matches!(TABLE.other_key(key.into()), Key::NotPrintable(_)), "{:?}", key);
             assert!(
                 matches!(FieldTable::NONE.other_key(key.into()), Key::Other(_)),
                 "{:?}",
                 key
             );
         }
-        for key in ["\u{7f}", "\u{1}ize", "xSize"] {
+        for key in [" ", "~", "Si ze", "xSize~"] {
             assert!(matches!(TABLE.other_key(key.into()), Key::Other(_)), "{:?}", key);
         }
+        // Of the characters up to U+00FF, those from 32 to 126 are printable
+        // ASCII, and no others.
+        let printable: Vec<u8> = (0..=u8::MAX)
+            .filter(|&b| is_printable_ascii(&char::from(b).to_string()))
+            .collect();
+        assert_eq!(printable, (b' '..=b'~').collect::<Vec<u8>>());
     }
 
     #[test]

@@ -84,7 +84,7 @@ UAPI.16 file manifest library
 .B "        UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE = 29,"
 .B "        UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,"
 .B "        UAPI16_MANIFEST_PROBLEM_FIELD_CASE = 31,"
-.B "        UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII = 32,"
+.B "        UAPI16_MANIFEST_PROBLEM_KEY_NOT_PRINTABLE = 32,"
 .B "        UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD = 33,"
 .B };
 .B "typedef uint64_t uapi16_manifest_problem_t;  /* enum in C23 and C++ */"
@@ -219,7 +219,11 @@ about the field "file", for the file that a contents object names.
 for a name or a path that a function was given and refused.
 For the name of an extension field, it is
 .B UAPI16_NAME_PROBLEM_NOT_UTF8
-for a name that is not UTF\-8, and 0 for any other.
+for a name that is not UTF\-8,
+.B UAPI16_NAME_PROBLEM_CONTROL_CHARACTER
+for a name of the form that contains a control character, and 0 for any
+other, see
+.BR uapi16_file_object_add_extension (3).
 .SS uapi16_error_manifest_problem()
 .BR uapi16_error_manifest_problem ()
 returns the rule of the specification that a manifest or a file object
@@ -647,12 +651,13 @@ for
 .I size
 ("fieldCase").
 .TP
-.B UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII
-An object that the specification defines keys for has a key that is not
-ASCII: the object of a record, whatever its media type, a contents object,
-the object of
+.B UAPI16_MANIFEST_PROBLEM_KEY_NOT_PRINTABLE
+A key of an object that the specification defines keys for is not printable
+ASCII, 32 to 126.
+These objects are the object of a record, whatever its media type, a
+contents object, the object of
 .I extendedAttributes
-and the value of an extended attribute ("keyNotAscii").
+and the value of an extended attribute ("keyNotPrintable").
 .TP
 .B UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD
 A record is empty: its record separator is followed by nothing but

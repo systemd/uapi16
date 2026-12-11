@@ -96,11 +96,11 @@ pub enum ManifestProblem {
     /// defines for it, but equals one when ASCII letters are compared
     /// without regard to case, such as `Size` for `size`.
     FieldCase,
-    /// An object that the specification defines keys for has a key that is
-    /// not ASCII: the object of a record, whatever its media type, a
-    /// contents object, the object of `extendedAttributes` and the value of
-    /// an extended attribute.
-    KeyNotAscii,
+    /// A key of an object that the specification defines keys for is not
+    /// printable ASCII, 32 to 126. These objects are the object of a
+    /// record, whatever its media type, a contents object, the object of
+    /// `extendedAttributes` and the value of an extended attribute.
+    KeyNotPrintable,
     /// A record is empty: its record separator is followed by nothing but
     /// whitespace up to the next one, or directly by the next one.
     EmptyRecord,
@@ -141,7 +141,7 @@ impl ManifestProblem {
         ManifestProblem::InvalidSignature,
         ManifestProblem::InvalidExtendedAttributes,
         ManifestProblem::FieldCase,
-        ManifestProblem::KeyNotAscii,
+        ManifestProblem::KeyNotPrintable,
         ManifestProblem::EmptyRecord,
     ];
 
@@ -182,7 +182,7 @@ impl ManifestProblem {
             ManifestProblem::InvalidSignature => "signature",
             ManifestProblem::InvalidExtendedAttributes => "extendedAttributes",
             ManifestProblem::FieldCase => "fieldCase",
-            ManifestProblem::KeyNotAscii => "keyNotAscii",
+            ManifestProblem::KeyNotPrintable => "keyNotPrintable",
             ManifestProblem::EmptyRecord => "emptyRecord",
         }
     }
@@ -932,8 +932,10 @@ impl Error {
     /// [`ErrorKind::UnwritableName`] the name [`Error::raw_name`] gives,
     /// for [`ManifestProblem::InvalidName`] the name of the record, for
     /// [`ManifestProblem::InvalidContents`] in [`Field::File`] the file a
-    /// contents object refers to, and for the error of a [`NameError`] the
-    /// string that is no name.
+    /// contents object refers to, for the error of a [`NameError`] the
+    /// string that is no name, and for the error of an
+    /// [`ExtensionNameError`] the rule a string of the form of an extension
+    /// name breaks.
     pub fn name_problem(&self) -> Option<NameProblem> {
         self.0.name_problem
     }
@@ -1380,7 +1382,7 @@ mod tests {
                 const { position_in_all(ManifestProblem::InvalidExtendedAttributes) }
             }
             ManifestProblem::FieldCase => const { position_in_all(ManifestProblem::FieldCase) },
-            ManifestProblem::KeyNotAscii => const { position_in_all(ManifestProblem::KeyNotAscii) },
+            ManifestProblem::KeyNotPrintable => const { position_in_all(ManifestProblem::KeyNotPrintable) },
             ManifestProblem::EmptyRecord => const { position_in_all(ManifestProblem::EmptyRecord) },
         };
         for (i, &problem) in ManifestProblem::ALL.iter().enumerate() {

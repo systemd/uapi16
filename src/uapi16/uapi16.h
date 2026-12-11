@@ -966,12 +966,13 @@ enum uapi16_manifest_problem_t
          */
         UAPI16_MANIFEST_PROBLEM_FIELD_CASE = 31,
         /**
-         * An object that the specification defines keys for has a key that is
-         * not ASCII: the object of a record, whatever its media type, a contents
-         * object, the object of `extendedAttributes` and the value of an
-         * extended attribute ("keyNotAscii").
+         * A key of an object that the specification defines keys for is not
+         * printable ASCII, 32 to 126. These objects are the object of a record,
+         * whatever its media type, a contents object, the object of
+         * `extendedAttributes` and the value of an extended attribute
+         * ("keyNotPrintable").
          */
-        UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII = 32,
+        UAPI16_MANIFEST_PROBLEM_KEY_NOT_PRINTABLE = 32,
         /**
          * A record is empty: its record separator is followed by nothing but
          * whitespace up to the next record separator, or directly by it
@@ -3984,9 +3985,9 @@ int uapi16_signature_object_set_extensions(uapi16_signature_object *signature,
  *
  * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` or `value` is NULL,
  *   `name` is not the name of an extension field, or `value` is not a JSON
- *   value that a reader accepts, see uapi16_file_object_add_extension().
- *   uapi16_error_name_problem() and uapi16_error_manifest_problem() return
- *   the reason.
+ *   value that a reader accepts. uapi16_error_name_problem() and
+ *   uapi16_error_manifest_problem() return what they return for
+ *   uapi16_file_object_add_extension().
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_add_extension(uapi16_signature_object *signature,
@@ -4526,8 +4527,8 @@ int uapi16_file_object_set_extensions(uapi16_file_object *object,
  * already has the field. The object keeps the value without the whitespace
  * between its tokens. The name of an extension field has the form
  * x<Vendor>Foobar: an x, an ASCII capital letter, and then any ASCII
- * characters. The value is one JSON value that a reader accepts, other
- * than null. To remove a field, call
+ * characters. It contains no control character. The value is one JSON
+ * value that a reader accepts, other than null. To remove a field, call
  * uapi16_file_object_set_extensions() without it.
  *
  * Return value: 0 on success, or a negative errno value on failure.
@@ -4537,8 +4538,9 @@ int uapi16_file_object_set_extensions(uapi16_file_object *object,
  * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` or `value` is NULL.
  * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` is not the name of an
  *   extension field. uapi16_error_name_problem() returns
- *   UAPI16_NAME_PROBLEM_NOT_UTF8 for a name that is not UTF-8, and 0 for
- *   any other.
+ *   UAPI16_NAME_PROBLEM_NOT_UTF8 for a name that is not UTF-8,
+ *   UAPI16_NAME_PROBLEM_CONTROL_CHARACTER for a name of the form that
+ *   contains a control character, and 0 for any other.
  * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `value` is the JSON literal
  *   null, or is not a single JSON value that a reader accepts.
  *   uapi16_error_manifest_problem() returns the rule that it breaks, and
@@ -6129,8 +6131,10 @@ const void *uapi16_error_raw_name(const uapi16_error *error, size_t *ret_size);
  *   about the field "file", for the file that a contents object names.
  * - UAPI16_ERROR_INVALID_ARGUMENT, for a name or a path that a function
  *   was given and refused. For the name of an extension field, it is
- *   UAPI16_NAME_PROBLEM_NOT_UTF8 for a name that is not UTF-8, and 0 for
- *   any other.
+ *   UAPI16_NAME_PROBLEM_NOT_UTF8 for a name that is not UTF-8,
+ *   UAPI16_NAME_PROBLEM_CONTROL_CHARACTER for a name of the form that
+ *   contains a control character, and 0 for any other, see
+ *   uapi16_file_object_add_extension().
  *
  * Return value: the rule, or 0 for any other error, or if `error` is
  * NULL.
