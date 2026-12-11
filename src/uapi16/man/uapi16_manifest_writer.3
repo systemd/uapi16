@@ -206,7 +206,7 @@ before
 or
 .BR uapi16_manifest_writer_finish_unsigned (),
 and never removes what it has written.
-The manifest is complete once
+The whole manifest is written once
 .BR uapi16_manifest_writer_finish ()
 returns 0.
 .P
@@ -386,8 +386,8 @@ is NULL.
 The report is the one that
 .BR uapi16_manifest_writer_finish ()
 stores.
-A caller can refuse an incomplete manifest by its counts before it signs
-it, for example one from which a walk with
+A caller can refuse a manifest by its counts before it signs it, for
+example one from which a walk with
 .B UAPI16_ADD_GRACEFUL
 left files out, see
 .BR uapi16_manifest_report_entries_omitted (3).

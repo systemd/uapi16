@@ -1,6 +1,6 @@
 [[],"empty",null,null,null,"manifest contains no objects"]
-[["@root"],"noTrailer",null,null,null,"manifest lacks the trailer object, it is incomplete"]
-[["@root","{\"name\":\"x\"}"],"noTrailer",null,null,null,"manifest lacks the trailer object, it is incomplete"]
+[["@root"],"noTrailer",null,null,null,"manifest lacks the trailer object, it is truncated"]
+[["@root","{\"name\":\"x\"}"],"noTrailer",null,null,null,"manifest lacks the trailer object, it is truncated"]
 [["@root","@trailer","{\"name\":\"x\"}"],"dataAfterTrailer",2,null,null,"manifest record 2: data follows the trailer object"]
 [["@root","@trailer","{"],"dataAfterTrailer",2,null,null,"manifest record 2: data follows the trailer object"]
 [["@root","@trailer","@trailer"],"dataAfterTrailer",2,null,null,"manifest record 2: data follows the trailer object"]

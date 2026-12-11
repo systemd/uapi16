@@ -81,7 +81,7 @@ impl SignatureVerified {
 /// Judges the signature objects of the mechanisms it names, against the
 /// signed part of a manifest. A [`Reader`](crate::Reader) writes the
 /// signed part to it as its tee, and gives it each signature object of its
-/// mechanisms once the signed part is complete, see
+/// mechanisms once all of the signed part is written to it, see
 /// [`Reader::open_with_verifier`](crate::Reader::open_with_verifier): one
 /// object is both the tee and the judge, so the digest the verifier checks
 /// against is the one it took, next to its keys, as sequoia's

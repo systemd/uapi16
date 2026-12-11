@@ -8,11 +8,11 @@ below it to a new file:
 
     fsmanifest generate /efi esp.manifest
 
-The new file appears once the manifest is complete. A file that exists
-already is an error. Without a file, or with `-` for it, the manifest
-goes to standard output. A new file inside the directory is not listed
-in the manifest. A file there that standard output is redirected to is
-listed, so give the file instead of redirecting.
+The new file appears once the whole manifest is written. A file that
+exists already is an error. Without a file, or with `-` for it, the
+manifest goes to standard output. A new file inside the directory is not
+listed in the manifest. A file there that standard output is redirected
+to is listed, so give the file instead of redirecting.
 
 A manifest of a large tree takes room on disk while it is built, in a
 file without a name next to the new file. Where its file system can't

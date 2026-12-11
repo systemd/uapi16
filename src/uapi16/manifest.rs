@@ -200,10 +200,10 @@ impl ManifestOptions {
     /// A manifest that is written to `out`. Nothing is written to `out`
     /// before [`ManifestWriter::finish`], or before
     /// [`ManifestWriter::finish_signed_part`], which writes the signed part,
-    /// and what that wrote stays there, whatever comes after. The manifest
-    /// is complete once `finish()` returns. A manifest that `finish()` fails
-    /// to write is incomplete, and readers refuse it, unless all it lacks is
-    /// the newline at its end.
+    /// and what that wrote stays there, whatever comes after. The whole
+    /// manifest is written once `finish()` returns. A manifest that
+    /// `finish()` fails to write is truncated, and readers refuse it, unless
+    /// all it lacks is the newline at its end.
     ///
     /// A manifest of a large tree takes room on disk while it is built, in
     /// one file in the directory `TMPDIR` names, or in /var/tmp where it
@@ -295,8 +295,8 @@ impl ManifestOptions {
         self.check()?;
         let (out, new_file) = create(dir, name, self.sync)?;
         let mut walker = self.walker(Scratch::beside(new_file.directory()));
-        // A file with a name of its own until it is complete is in the
-        // directory it is created in, which can be in the tree.
+        // A file with a name of its own until all of it is written is in
+        // the directory it is created in, which can be in the tree.
         let named = new_file.named_file().map_err(Failure::into_unnamed_error)?;
         if let Some((inode, file)) = named {
             walker.pass_over(inode, file);
@@ -379,7 +379,7 @@ pub struct ManifestWriter<W, V = NoVerifier> {
     walker: Walker,
     out: W,
     /// The file of [`ManifestOptions::create_at`], which gets its name once
-    /// the manifest is complete.
+    /// the whole manifest is written.
     new_file: Option<NewFile>,
     /// Whether [`ManifestWriter::add_tree`] walked a tree into the writer,
     /// which takes no other walk then.
@@ -1008,9 +1008,9 @@ impl<W: Write, V> ManifestWriter<W, V> {
     /// takes it, so a caller that keeps it passes a `&mut` of it, as the
     /// example does. Returns a writer that takes the signature objects of
     /// the manifest, and the report of what the manifest lists, which is the
-    /// one [`SignedManifestWriter::finish`] returns: a caller can refuse an
-    /// incomplete manifest by its counts before it signs it, such as one
-    /// that [`ManifestReport::entries_omitted`] says a graceful walk left
+    /// one [`SignedManifestWriter::finish`] returns: a caller can refuse a
+    /// manifest by its counts before it signs it, such as one that
+    /// [`ManifestReport::entries_omitted`] says a graceful walk left
     /// something out of.
     ///
     /// A signer takes the signed part in `tee`, makes its signatures over
@@ -1162,10 +1162,11 @@ impl<W: Write, V> ManifestWriter<W, V> {
     /// Drops the writer in a process that did not make it, such as the child
     /// of a fork() of a caller of the C API. Nothing changes for the process
     /// that made the writer, which has the writer still. Where the file of
-    /// [`ManifestOptions::create_at`] has a name until it is complete, the
-    /// name is left alone: that process removes it or gives the file its
-    /// own. The file the writer keeps on disk is closed and not emptied, as
-    /// with every writer that is dropped, so that process reads it still.
+    /// [`ManifestOptions::create_at`] has a name until all of it is
+    /// written, the name is left alone: that process removes it or gives
+    /// the file its own. The file the writer keeps on disk is closed and not
+    /// emptied, as with every writer that is dropped, so that process reads
+    /// it still.
     #[cfg(feature = "capi")]
     pub(crate) fn abandon(mut self) {
         if let Some(new_file) = self.new_file.take() {
@@ -1215,7 +1216,7 @@ fn failed(new_file: &Option<NewFile>, error: io::Error) -> io::Error {
 pub struct SignedManifestWriter<W, V = NoVerifier> {
     out: W,
     /// The file of [`ManifestOptions::create_at`], which gets its name once
-    /// the manifest is complete.
+    /// the whole manifest is written.
     new_file: Option<NewFile>,
     /// What puts together the records behind the signed part. It counts
     /// them on from the last file object.
@@ -1742,12 +1743,12 @@ mod tests {
         root
     }
 
-    /// A new manifest file appears once it is complete, as what the same
-    /// manifest written to a stream holds, and the file that comes back is
-    /// it. Until then nothing has its name, and the descriptor of the
+    /// A new manifest file appears once all of it is written, as what the
+    /// same manifest written to a stream holds, and the file that comes back
+    /// is it. Until then nothing has its name, and the descriptor of the
     /// directory need not stay open.
     #[test]
-    fn creates_the_file_once_complete() {
+    fn creates_the_file_once_written() {
         let tree = tree("manifest-create");
         let out = TempDir::new("manifest-create-out");
         let options = ManifestOptions::new();
@@ -2793,10 +2794,11 @@ mod tests {
     const NO_TMPFILE_DIR: &str = "UAPI16_TEST_NO_TMPFILE_DIR";
 
     /// A manifest that is created in the tree it lists, on a file system
-    /// without O_TMPFILE, has a name of its own until it is complete, which
-    /// the walk passes over. The test binary runs this test again in a user
-    /// and mount namespace from unshare(1), on a mount of fuse-overlayfs,
-    /// which has no O_TMPFILE. It is skipped where there is none.
+    /// without O_TMPFILE, has a name of its own until all of it is written,
+    /// which the walk passes over. The test binary runs this test again in a
+    /// user and mount namespace from unshare(1), on a mount of
+    /// fuse-overlayfs, which has no O_TMPFILE. It is skipped where there is
+    /// none.
     #[test]
     fn created_in_the_tree() {
         if let Some(dir) = std::env::var_os(NO_TMPFILE_DIR) {
@@ -2854,7 +2856,8 @@ mod tests {
     /// the inode numbers they have in their layers. So with each layer on
     /// a file system of its own, a manifest that is created in the tree,
     /// which is made in the upper layer and has a name of its own there
-    /// until it is complete, gets the number of a file of the lower one.
+    /// until all of it is written, gets the number of a file of the lower
+    /// one.
     /// The test binary runs this test again in a user and mount namespace
     /// from unshare(1), where the two layers are a tmpfs each. It is
     /// skipped where there is no fuse-overlayfs, and where no file has the
@@ -2983,7 +2986,7 @@ mod tests {
             .create_at(File::open(dir).unwrap(), Path::new("m"))
             .unwrap();
         // The inode the manifest is kept with, under the name it has until
-        // it is complete.
+        // all of it is written.
         let new_file = writer.new_file.as_ref().unwrap();
         let (inode, _) = new_file.named_file().unwrap().expect("fuse-overlayfs has no O_TMPFILE");
         let inode_of = |name: &str| {
@@ -3770,15 +3773,15 @@ mod tests {
             .collect()
     }
 
-    /// On FAT, which has no O_TMPFILE, a new manifest file has a name of
-    /// its own until it is complete and gets its own with RENAME_NOREPLACE,
-    /// and the scratch file goes to the directory for temporary files.
-    /// Where that is on FAT as well, as the tests on FAT have it, it gets a
-    /// name there that it loses right away. File objects that take more
-    /// room than the sort keeps in memory make it write runs to it. The
-    /// manifest is the one written to a stream, and nothing else is left
-    /// behind. FAT has a volume serial number and no UUID, which the walk of
-    /// a tree there leaves out and counts.
+    /// On FAT, which has no O_TMPFILE, a new manifest file has a name of its
+    /// own until all of it is written and gets its own with RENAME_NOREPLACE,
+    /// and the scratch file goes to the directory for temporary files. Where
+    /// that is on FAT as well, as the tests on FAT have it, it gets a name
+    /// there that it loses right away. File objects that take more room than
+    /// the sort keeps in memory make it write runs to it. The manifest is the
+    /// one written to a stream, and nothing else is left behind. FAT has a
+    /// volume serial number and no UUID, which the walk of a tree there
+    /// leaves out and counts.
     #[test]
     fn on_fat() {
         let Some(dir) = std::env::var_os(FAT_DIR) else {
@@ -3872,9 +3875,9 @@ mod tests {
     /// test takes O_TMPFILE away from the directory of the manifest, and
     /// then from every directory, which gives the scratch file a name in the
     /// directory for temporary files, which it loses at once. The new file
-    /// itself has no name until it is complete either way, and the two
-    /// manifests are one. It is skipped where the directory for temporary
-    /// files can't be opened.
+    /// itself has no name until all of it is written either way, and the
+    /// two manifests are one. It is skipped where the directory for
+    /// temporary files can't be opened.
     #[test]
     fn no_scratch_file_with_a_name_beside_a_manifest() {
         use crate::sys::faults::{inode_of, Call, Faults};
@@ -3952,15 +3955,15 @@ mod tests {
 
     /// A manifest lists none of the files it made itself. On a file system
     /// that keeps a file that was unlinked while it is open, the scratch
-    /// files of a manifest whose directory for temporary files is in the
-    /// tree it lists are in a directory of that tree, under the names the
-    /// file system gave them, where it has no O_TMPFILE, as NFS has none.
-    /// The walk passes over them, and over the manifest, which has a name
-    /// of its own there until it is complete. Nothing but the manifest is
-    /// left behind. The test binary runs this test again with that
-    /// directory as its directory for temporary files, where the manifest
-    /// is created as well. It is skipped unless the variable names a
-    /// directory of such a file system.
+    /// files of a manifest whose directory for temporary files is in the tree
+    /// it lists are in a directory of that tree, under the names the file
+    /// system gave them, where it has no O_TMPFILE, as NFS has none. The walk
+    /// passes over them, and over the manifest, which has a name of its own
+    /// there until all of it is written. Nothing but the manifest is left
+    /// behind. The test binary runs this test again with that directory as
+    /// its directory for temporary files, where the manifest is created as
+    /// well. It is skipped unless the variable names a directory of such a
+    /// file system.
     #[test]
     fn scratch_files_in_the_tree() {
         let Some(dir) = std::env::var_os(SILLY_RENAME_DIR) else {

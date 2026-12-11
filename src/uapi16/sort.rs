@@ -4,13 +4,12 @@
 //! order they came.
 //!
 //! It is an external merge sort. The records gather in memory, up to a
-//! fixed size. Where a manifest is complete before that, they are sorted
-//! there and nothing touches a disk. Otherwise they are sorted and written
-//! to blocks of the scratch file as a run, see the module scratch, and the
-//! next ones gather. In the end the runs and what is still in memory are
-//! merged: the next record is always the smallest of those the runs have
-//! next, which a heap of the runs finds. Each run is read through a buffer
-//! of its own.
+//! fixed size. Where all of them fit, they are sorted there and nothing
+//! touches a disk. Otherwise they are sorted and written to blocks of the
+//! scratch file as a run, see the module scratch, and the next ones gather.
+//! In the end the runs and what is still in memory are merged: the next
+//! record is always the smallest of those the runs have next, which a heap
+//! of the runs finds. Each run is read through a buffer of its own.
 //!
 //! A merge takes so many runs at once that their buffers fit into the
 //! memory the records took. A sort that wrote more runs merges them in

@@ -62,7 +62,8 @@
 //!   wherever a walk comes to one, see [`OwnFiles`]: the scratch file of
 //!   the listing, which a file system can show in its directory although
 //!   it has no name, and the manifest where it has a name of its own until
-//!   it is complete. A file is one of them by its inode and by its status.
+//!   all of it is written. A file is one of them by its inode and by its
+//!   status.
 //!   A file system can give two files one inode number, and a file of the
 //!   tree that only has the number of one of them is listed like any
 //!   other. The scratch file is not closed while the walker is there, also

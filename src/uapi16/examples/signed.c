@@ -196,7 +196,7 @@ static int write_signed(const char *path, uapi16_error **reterr_error) {
 }
 
 /* The names of the file objects the reader read, which count only once
- * the manifest is complete and a signature checked out. */
+ * the manifest was read to its end and a signature checked out. */
 struct names {
         char **names;
         size_t n_names;

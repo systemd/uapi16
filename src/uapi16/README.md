@@ -79,7 +79,7 @@ let (_, report) = writer.add_tree(&esp, AddFlags::NONE)?.finish()?;
 println!("{} files, {} bytes", report.files(), report.bytes());
 ```
 
-The new file appears once the manifest is complete.
+The new file appears once the whole manifest is written.
 examples/mkmanifest.rs is a program that does this for the directory
 and the file it is given:
 

@@ -630,8 +630,8 @@ int main(int argc, char *argv[]) {
                 return 1;
         }
         /* UAPI16_READ_END: the trailer was read and checked, and the
-         * manifest is complete. A later library can return a number that
-         * this program does not know, which is an error here. */
+         * manifest is not truncated. A later library can return a number
+         * that this program does not know, which is an error here. */
         if (r != UAPI16_READ_END) {
                 fprintf(stderr,
                         "uapi16_reader_next() returned %d, which this program "

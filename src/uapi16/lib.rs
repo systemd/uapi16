@@ -73,7 +73,7 @@
 //! # Ok::<(), uapi16::Error>(())
 //! ```
 //!
-//! The new file appears once the manifest is complete.
+//! The new file appears once the whole manifest is written.
 //!
 //! The feature `capi` adds the C API of the crate, which uapi16.h
 //! declares. build.sh and install.sh, which come with the crate, build it

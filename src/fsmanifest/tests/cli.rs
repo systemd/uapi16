@@ -715,8 +715,8 @@ fn dies_of_sigpipe_where_the_reader_went_away() {
     let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
     dies(&["generate", "--private-key", &ec_key, "--certificate", &ec_crt, &tree]);
     dies(&["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &unsigned]);
-    // The library writes out what sign buffered once the manifest is
-    // complete, as above, and also where a signature doesn't fit into the
+    // The library writes out what sign buffered at the end of the
+    // manifest, as above, and also where a signature doesn't fit into the
     // buffer, of 8 KiB, while it writes the signature.
     let (slh_key, slh_crt) = (key("slh-dsa-sha2-128f.key"), key("slh-dsa-sha2-128f.crt"));
     let signed = tmp.path("signed");
@@ -916,11 +916,7 @@ fn check_names_the_record_that_is_wrong() {
             "manifest record 2: a file object follows a signature object\n",
         ),
         // A manifest that ends early has no record that is wrong.
-        (
-            &[ROOT, a],
-            None,
-            "manifest lacks the trailer object, it is incomplete\n",
-        ),
+        (&[ROOT, a], None, "manifest lacks the trailer object, it is truncated\n"),
         (&[], None, "manifest contains no objects\n"),
     ] {
         fs::write(&path, sequence(records)).unwrap();
@@ -1030,8 +1026,8 @@ fn check_fails_cleanly_for_a_manifest_changed_anywhere() {
             }
         }
     }
-    // A manifest that ends early is incomplete, unless all it lacks is the
-    // newline at its end.
+    // A manifest cut anywhere fails, unless all it lacks is the newline at
+    // its end.
     for len in 0..valid.len() {
         let run = Run::fed(&["check", "-"], &valid[..len]);
         if len == valid.len() - 1 {
