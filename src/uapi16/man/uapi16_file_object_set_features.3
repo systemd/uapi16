@@ -159,6 +159,8 @@ stores the completeness of the manifest in
 .IR *ret_complete .
 For an object without the field, the function stores
 .BR UAPI16_COMPLETE_YES .
+A reader checks the file objects against what the root declares, see
+.BR uapi16_reader_next (3).
 A consumer that builds a file system from a manifest should refuse one that
 is not complete, as the specification recommends, rather than make up the
 directories that the manifest leaves out.

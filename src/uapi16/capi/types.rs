@@ -375,8 +375,11 @@ pub(super) enum uapi16_manifest_problem_t {
     UAPI16_MANIFEST_PROBLEM_INVALID_NAME = 17,
     /// Two objects have the same name ("duplicateName").
     UAPI16_MANIFEST_PROBLEM_DUPLICATE_NAME = 18,
-    /// A file object is out of place: its directory is not listed, or the
-    /// entries of its directory ended before it ("misplaced").
+    /// A file object is out of place: it is below one that is not a
+    /// directory, or, in a complete manifest, its directory is not listed or
+    /// the entries of its directory ended before it. In a manifest that is
+    /// not complete, see uapi16_file_object_complete(), it comes after file
+    /// objects below it ("misplaced").
     UAPI16_MANIFEST_PROBLEM_MISPLACED = 19,
     /// A file object comes after one that it sorts before, in the order that
     /// the manifest declares ("outOfOrder").
@@ -423,6 +426,10 @@ pub(super) enum uapi16_manifest_problem_t {
     /// whitespace up to the next record separator, or directly by it
     /// ("emptyRecord").
     UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD = 33,
+    /// A file object is a directory in a manifest that lists no directory
+    /// but the root, as its root declares with UAPI16_COMPLETE_NO_DIR
+    /// ("directoryNotPermitted").
+    UAPI16_MANIFEST_PROBLEM_DIRECTORY_NOT_PERMITTED = 34,
 }
 
 /// The read-only state of a file object, see
@@ -1604,6 +1611,7 @@ impl From<ManifestProblem> for uapi16_manifest_problem_t {
             ManifestProblem::FieldCase => UAPI16_MANIFEST_PROBLEM_FIELD_CASE,
             ManifestProblem::KeyNotPrintable => UAPI16_MANIFEST_PROBLEM_KEY_NOT_PRINTABLE,
             ManifestProblem::EmptyRecord => UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD,
+            ManifestProblem::DirectoryNotPermitted => UAPI16_MANIFEST_PROBLEM_DIRECTORY_NOT_PERMITTED,
         }
     }
 }

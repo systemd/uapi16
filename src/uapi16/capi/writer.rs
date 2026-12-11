@@ -333,14 +333,15 @@ pub(super) unsafe extern "C" fn uapi16_writer_set_signed_part_fn(
 
 /// uapi16_writer_begin() starts the manifest with the root `root`, and
 /// writes its record. `root` is a file object with the empty name. It
-/// states what the manifest records and the order in which it lists its
-/// file objects, see uapi16_file_object_has_feature() and
-/// uapi16_file_object_order(). If `root` is NULL, the writer writes the
-/// root that uapi16_file_object_new() creates for the empty name, which
-/// records the default features and declares the code point order. With the
-/// root of a reader, the new manifest records the same features and
-/// declares the same order as the one that was read. A root that the writer
-/// refuses is not written, and the writer is not changed.
+/// states what the manifest records, the order in which it lists its file
+/// objects and which files it lists, see uapi16_file_object_has_feature(),
+/// uapi16_file_object_order() and uapi16_file_object_complete(). If `root`
+/// is NULL, the writer writes the root that uapi16_file_object_new() creates
+/// for the empty name, which records the default features and declares the
+/// code point order. With the root of a reader, the new manifest records the
+/// same features and declares the same order and the same completeness as
+/// the one that was read. A root that the writer refuses is not written,
+/// and the writer is not changed.
 ///
 /// Return value: 0 on success, or a negative errno value on failure.
 ///
@@ -422,13 +423,16 @@ pub(super) unsafe extern "C" fn uapi16_writer_begin_signatures(
 /// checks it as a reader does: it has no field of a feature that the
 /// manifest does not record, it follows its directory with nothing from
 /// outside that directory in between, and it is in the order that the
-/// manifest declares. A refused object is not written, and the writer is
-/// not changed.
+/// manifest declares. A manifest that is not complete may leave out the
+/// directory, see uapi16_reader_next(). A refused object is not written,
+/// and the writer is not changed.
 ///
 /// In a manifest that declares no order, the writer does not check the
 /// order of the names. It still refuses a name that repeats the name
 /// directly before it, or the name of the directory whose entries it
-/// follows, but no other duplicate.
+/// follows, but no other duplicate. In a manifest that is not complete, it
+/// does not detect the file objects of a directory that are not together
+/// either.
 ///
 /// Return value: 0 on success, or a negative errno value on failure.
 ///
