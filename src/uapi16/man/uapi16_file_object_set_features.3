@@ -149,10 +149,9 @@ Only the root has the field.
 The setter accepts it on any object, but a writer refuses any object other
 than the root that has it.
 .BR uapi16_writer_begin (3)
-writes it unchanged.
-A manifest writer lists every file of the tree and declares that it does,
-whatever the root declares, see
-.BR uapi16_manifest_writer_add_object (3).
+writes it unchanged, and a manifest writer declares what its options say
+instead, see
+.BR uapi16_manifest_options_set_complete (3).
 .SS uapi16_file_object_complete()
 .BR uapi16_file_object_complete ()
 stores the completeness of the manifest in
@@ -315,6 +314,7 @@ is a value that this version of the library does not define.
 .BR libuapi16 (3),
 .BR uapi16_feature_name (3),
 .BR uapi16_file_object (3),
+.BR uapi16_manifest_options (3),
 .BR uapi16_manifest_writer (3),
 .BR uapi16_reader (3),
 .BR uapi16_writer (3)

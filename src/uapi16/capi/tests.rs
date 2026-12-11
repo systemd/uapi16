@@ -2902,6 +2902,11 @@ fn another_process() {
     // that turns it off fails for the process as well.
     child(options.remove_feature(64).unwrap_err());
     child(options.set_sync(true).unwrap_err());
+    child(
+        options
+            .set_complete(uapi16_complete_t::UAPI16_COMPLETE_NO as CompleteNumber)
+            .unwrap_err(),
+    );
     // SAFETY: as above.
     unsafe {
         child(options.create_at(descriptor(&dir), "n".into()).err().unwrap());
@@ -3157,6 +3162,7 @@ fn another_process() {
     // so is one that is never valid, which comes before it.
     assert_eq!(root.set_order(9).unwrap_err().errno, libc::EOPNOTSUPP);
     assert_eq!(root.set_complete(3).unwrap_err().errno, libc::EOPNOTSUPP);
+    assert_eq!(options.set_complete(3).unwrap_err().errno, libc::EOPNOTSUPP);
     assert_eq!(file.set_validity(2).unwrap_err().errno, libc::EOPNOTSUPP);
     assert_eq!(file.set_inode_flags(flags(0x8, 0)).unwrap_err().errno, libc::EOPNOTSUPP);
     assert_eq!(file.set_inode_flags(flags(1 << 32, 0)).unwrap_err().errno, libc::EINVAL);
@@ -8273,6 +8279,16 @@ fn features_through_pointers() {
         assert_eq!((*options).features(), Features::MTIME);
         assert_eq!(uapi16_manifest_options_remove_feature(options, mtime), 0);
         assert_eq!((*options).features(), Features::NONE);
+        // Which files the manifest lists, and not a value of a later
+        // library.
+        for (complete, _) in uapi16_complete_t::ALL {
+            assert_eq!(
+                uapi16_manifest_options_set_complete(options, complete as CompleteNumber),
+                0
+            );
+        }
+        assert_eq!(uapi16_manifest_options_set_complete(options, 3), -libc::EOPNOTSUPP);
+        assert_eq!(uapi16_manifest_options_set_complete(ptr::null_mut(), 0), -libc::EINVAL);
         assert!(uapi16_manifest_options_free(options).is_null());
 
         let mut root: *mut uapi16_file_object = ptr::null_mut();

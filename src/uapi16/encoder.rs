@@ -493,12 +493,13 @@ impl RootObject {
     /// that records `features` lists of the root of a tree: the inode
     /// attributes of the directory, the identity of its file system and the
     /// window of the manifest. The manifest records the features of the
-    /// writer, declares the code point order and lists every file of its
-    /// tree, whatever the root declares of them. So a root with other
-    /// features than those of the writer or the default ones, which a root
-    /// that lists none has, is refused, and so is one with a GPT disk UUID,
-    /// which a tree has none of. The error is about the root and names no
-    /// record, as that of [`RootObject::check_alone`].
+    /// writer, declares the code point order and lists the files of its tree
+    /// that the options of the writer say, whatever the root declares of
+    /// them. So a root with other features than those of the writer or the
+    /// default ones, which a root that lists none has, is refused, and so is
+    /// one with a GPT disk UUID, which a tree has none of. The error is
+    /// about the root and names no record, as that of
+    /// [`RootObject::check_alone`].
     pub(crate) fn check_tree_root(&self, features: Features) -> Result<(), Error> {
         let (field, why) = if ![features, Features::DEFAULT].contains(&self.features) {
             (Field::Features, "lists other features than the manifest writer records")

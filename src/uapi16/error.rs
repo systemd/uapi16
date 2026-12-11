@@ -237,11 +237,11 @@ pub enum ErrorKind {
     /// again. That can only happen when the walk crosses mount points.
     /// [`Error::name`] gives the directory below.
     Loop,
-    /// A directory that files were added below was not added itself, and
-    /// the features asked for give a missing field a meaning, as
-    /// [`Features::READ_ONLY`] and [`Features::USER_XATTR`] do. A plain
-    /// directory has none of those fields and would claim that they are
-    /// cleared. [`Error::name`] gives the directory.
+    /// A directory that files were added below was not added itself, the
+    /// manifest is complete, and the features asked for give a missing field
+    /// a meaning, as [`Features::READ_ONLY`] and [`Features::USER_XATTR`]
+    /// do. A plain directory has none of those fields and would claim that
+    /// they are cleared. [`Error::name`] gives the directory.
     MissingParent,
     /// A record is larger than [`MAX_RECORD_SIZE`], its record separator
     /// counted: one that a reader reads, or the one that a writer would

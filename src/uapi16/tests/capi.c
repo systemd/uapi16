@@ -1662,6 +1662,14 @@ static void test_options(void) {
         check_eq(uapi16_manifest_options_set_sync(o, false), 0);
         check_eq(uapi16_manifest_options_set_sync(NULL, true), -EINVAL);
 
+        /* Which files the manifest lists, which a value of a later library
+         * does not change. */
+        check_eq(uapi16_manifest_options_set_complete(o, UAPI16_COMPLETE_NO_DIR), 0);
+        check_eq(uapi16_manifest_options_set_complete(o, UAPI16_COMPLETE_NO), 0);
+        check_eq(uapi16_manifest_options_set_complete(o, UAPI16_COMPLETE_YES), 0);
+        check_eq(uapi16_manifest_options_set_complete(o, 3), -EOPNOTSUPP);
+        check_eq(uapi16_manifest_options_set_complete(NULL, UAPI16_COMPLETE_YES), -EINVAL);
+
         /* The features of partitions are no features of a tree: options
          * take them in a list and one at a time, nothing is made for them,
          * and the error says which one it is. */
@@ -4254,6 +4262,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_manifest_options_set_features(p->o, (uapi16_feature_t[]) { 128 }, 1), -EOPNOTSUPP);
         check_eq(uapi16_file_object_set_features(p->root, (uapi16_feature_t[]) { 128 }, 1), -EOPNOTSUPP);
         check_eq(uapi16_manifest_options_add_feature(p->o, NO_FEATURE), -EOPNOTSUPP);
+        check_eq(uapi16_manifest_options_set_complete(p->o, 3), -EOPNOTSUPP);
         check_eq(uapi16_file_object_add_feature(p->root, NO_FEATURE), -EOPNOTSUPP);
         check_eq(uapi16_manifest_options_set_features(p->o, (uapi16_feature_t[]) { NO_FEATURE, 0 }, 2), -EINVAL);
         check_eq(uapi16_file_object_set_features(p->root, (uapi16_feature_t[]) { NO_FEATURE, 0 }, 2), -EINVAL);
@@ -4346,6 +4355,7 @@ static void check_child(const struct forked *p) {
         check_eq(uapi16_manifest_options_remove_feature(p->o, UAPI16_FEATURE_MODE), -ECHILD);
         check_eq(uapi16_manifest_options_remove_feature(p->o, NO_FEATURE), -ECHILD);
         check_eq(uapi16_manifest_options_set_sync(p->o, true), -ECHILD);
+        check_eq(uapi16_manifest_options_set_complete(p->o, UAPI16_COMPLETE_NO), -ECHILD);
         check_misuse(uapi16_manifest_writer_create_at(p->o, p->out, "child", &none, &e), &e, ECHILD);
         check_misuse(uapi16_manifest_writer_open(p->o, fd, &none, &e), &e, ECHILD);
         check_misuse(new_and_begin(fd, p->root, NULL, NULL, &no_records, &e), &e, ECHILD);
@@ -10997,6 +11007,174 @@ static void test_incomplete(void) {
                 while (r == UAPI16_READ_FILE);
                 check_refused(r, &e, refused[i].problem, refused[i].path, refused[i].field);
         }
+}
+
+/*
+ * A manifest writer lists the files that its options say, and declares
+ * that, whatever a root that is added declares. With UAPI16_COMPLETE_NO it
+ * leaves out a directory that nothing added instead of making it up. With
+ * UAPI16_COMPLETE_NO_DIR the walk adds no directory, and a directory of the
+ * caller is refused when it is added. A reader reads back what the options
+ * said.
+ */
+static void test_incomplete_trees(void) {
+        static const char *const yes_names[] = { "a", "a/file", "a/linked-too", "b", "b/c", "fifo", "link", "linked" };
+        static const char *const no_names[] = { "a", "a/file", "a/linked-too", "b/c", "fifo", "link", "linked" };
+        static const char *const no_dir_names[] = { "a/file", "a/linked-too", "b/c", "fifo", "link", "linked" };
+        static const uapi16_complete_t declared[] = { UAPI16_COMPLETE_YES, UAPI16_COMPLETE_NO, UAPI16_COMPLETE_NO_DIR };
+        static const struct {
+                uapi16_complete_t complete;
+                const char *const *names;
+                size_t n_names;
+                uint64_t directories;
+        } cases[] = {
+                { UAPI16_COMPLETE_YES, yes_names, ELEMENTSOF(yes_names), 3 },
+                { UAPI16_COMPLETE_NO, no_names, ELEMENTSOF(no_names), 2 },
+                { UAPI16_COMPLETE_NO_DIR, no_dir_names, ELEMENTSOF(no_dir_names), 1 },
+        };
+        _cleanup_(closep) int tree = make_tree("incomplete-trees");
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *given = make_object("b/c");
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *dir = make_object("x");
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *without = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        int r;
+
+        check_eq(uapi16_file_object_set_size(given, 0), 0);
+        check_eq(uapi16_file_object_set_type(dir, S_IFDIR), 0);
+
+        for (size_t i = 0; i < ELEMENTSOF(cases); i++)
+                for (size_t j = 0; j < ELEMENTSOF(declared); j++) {
+                        _cleanup_(closep) int written = scratch_file();
+                        _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object("");
+                        _cleanup_(uapi16_file_object_freep) uapi16_file_object *got = NULL;
+                        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
+                        _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
+                        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+
+                        check_eq(uapi16_manifest_options_set_complete(o, cases[i].complete), 0);
+                        check_eq(uapi16_file_object_set_complete(root, declared[j]), 0);
+                        check_eq(uapi16_manifest_writer_open(o, written, &w, &e), 0);
+                        check_eq(uapi16_manifest_writer_add_object(w, root, &e), 0);
+                        check_eq(uapi16_manifest_writer_add_object(w, given, &e), 0);
+                        check_eq(uapi16_manifest_writer_add_tree(w, tree, UAPI16_ADD_NONE, &e), 0);
+                        check_eq(uapi16_manifest_writer_finish(w, &report, &e), 0);
+                        check_eq(files_of(report), 4);
+                        check_eq(directories_of(report), cases[i].directories);
+                        check_eq(others_of(report), 2);
+
+                        reader = open_reader(written);
+                        check_eq(complete_of(root_of(reader)), cases[i].complete);
+                        for (size_t k = 0; k < cases[i].n_names; k++) {
+                                check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_FILE);
+                                check_str(name_of(got), cases[i].names[k]);
+                        }
+                        check_eq(uapi16_reader_next(reader, &got, &e), UAPI16_READ_END);
+                        check(!e);
+                }
+
+        /* A directory of the caller, where the options list none. */
+        check_eq(uapi16_manifest_options_set_complete(o, UAPI16_COMPLETE_NO_DIR), 0);
+        without = open_writer(o);
+        r = uapi16_manifest_writer_add_object(without, dir, &e);
+        check_refused(r, &e, "directoryNotPermitted", "x", "type");
+        check_eq(uapi16_manifest_writer_finish(without, NULL, &e), 0);
+}
+
+/*
+ * The manifest of `tree` for the options `o`, walked with `flags`, with a
+ * root that declares `declared` added before the walk. Returns what the
+ * first call that fails returns, with its error in `e`.
+ */
+static int write_declared(const uapi16_manifest_options *o, int fd, int tree, uapi16_complete_t declared,
+                          uapi16_add_flags_t flags, uapi16_manifest_report **ret_report, uapi16_error **e) {
+        _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object("");
+        int r;
+
+        check_eq(uapi16_file_object_set_complete(root, declared), 0);
+        r = uapi16_manifest_writer_open(o, fd, &w, e);
+        if (r >= 0)
+                r = uapi16_manifest_writer_add_object(w, root, e);
+        if (r >= 0)
+                r = uapi16_manifest_writer_add_tree(w, tree, flags, e);
+        if (r >= 0)
+                r = uapi16_manifest_writer_finish(w, ret_report, e);
+        return r;
+}
+
+/*
+ * Options that declare UAPI16_COMPLETE_NO_DIR have the walk read nothing of
+ * a directory but its status and its entries, as the manifest writes
+ * nothing of one. A directory with an extended attribute whose name a
+ * manifest can't hold goes through then, with the file in it, where any
+ * other options fail the walk at it, and UAPI16_ADD_GRACEFUL leaves it out
+ * with everything in it, also with a root that declares
+ * UAPI16_COMPLETE_NO_DIR. It is skipped where the temporary directory takes
+ * no such name.
+ */
+static void test_unread_directories(void) {
+        static const struct {
+                uapi16_complete_t complete;
+                uapi16_complete_t declared;
+        } others[] = {
+                { UAPI16_COMPLETE_YES, UAPI16_COMPLETE_YES },
+                { UAPI16_COMPLETE_NO, UAPI16_COMPLETE_NO },
+                { UAPI16_COMPLETE_YES, UAPI16_COMPLETE_NO_DIR },
+        };
+        _cleanup_(closep) int tree = make_dir(tmp_fd, "unread-directories"), odd = -1;
+        _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        int r;
+
+        odd = make_dir(tree, "odd");
+        make_file(odd, "file", "data");
+        make_file(tree, "plain", "");
+        if (fsetxattr(odd, "user.\xff", "", 0, 0) < 0) {
+                fprintf(stderr, "skipping an attribute name a manifest can't hold on a directory: %m\n");
+                return;
+        }
+        check_eq(set_features(o, FEATURES(DEFAULT_FEATURES, UAPI16_FEATURE_USER_XATTR)), 0);
+
+        for (size_t i = 0; i < ELEMENTSOF(others); i++) {
+                _cleanup_(closep) int fd = scratch_file();
+                _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
+                _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *plain = NULL;
+
+                check_eq(uapi16_manifest_options_set_complete(o, others[i].complete), 0);
+                r = write_declared(o, fd, tree, others[i].declared, UAPI16_ADD_NONE, NULL, &e);
+                check_error(r, e, UAPI16_ERROR_FEATURE_UNAVAILABLE, EOPNOTSUPP, "odd", CHECK_FEATURE);
+                check_eq(uapi16_error_feature(e), UAPI16_FEATURE_USER_XATTR);
+                e = uapi16_error_free(e);
+                empty(fd);
+                check_eq(write_declared(o, fd, tree, others[i].declared, UAPI16_ADD_GRACEFUL, &report, &e), 0);
+                check_eq(entries_omitted_of(report), 1);
+                check_eq(files_of(report), 1);
+                reader = open_reader(fd);
+                plain = next_object(reader, "plain");
+                check_ends(reader);
+        }
+
+        check_eq(uapi16_manifest_options_set_complete(o, UAPI16_COMPLETE_NO_DIR), 0);
+        for (int graceful = 0; graceful < 2; graceful++) {
+                _cleanup_(closep) int fd = scratch_file();
+                _cleanup_(uapi16_manifest_report_freep) uapi16_manifest_report *report = NULL;
+                _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL, *plain = NULL;
+                uapi16_add_flags_t flags = graceful ? UAPI16_ADD_GRACEFUL : UAPI16_ADD_NONE;
+
+                check_eq(write_declared(o, fd, tree, UAPI16_COMPLETE_YES, flags, &report, &e), 0);
+                check_eq(entries_omitted_of(report), 0);
+                check_eq(fields_omitted_of(report), 0);
+                check_eq(files_of(report), 2);
+                check_eq(directories_of(report), 1);
+                reader = open_reader(fd);
+                file = next_object(reader, "odd/file");
+                plain = next_object(reader, "plain");
+                check_ends(reader);
+        }
+        check(!e);
 }
 
 /*
@@ -18061,6 +18239,8 @@ int main(int argc, char *argv[]) {
                 { "no order", test_no_order },
                 { "complete", test_complete },
                 { "incomplete", test_incomplete },
+                { "incomplete trees", test_incomplete_trees },
+                { "unread directories", test_unread_directories },
                 { "copies", test_copies },
                 { "reading", test_reading },
                 { "memory", test_memory },

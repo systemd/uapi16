@@ -3308,9 +3308,8 @@ pub(super) unsafe extern "C" fn uapi16_file_object_order(
 /// to `complete`, see uapi16_complete_t. UAPI16_COMPLETE_YES removes the
 /// field. Only the root has the field. The setter accepts it on any object,
 /// but a writer refuses any object other than the root that has it.
-/// uapi16_writer_begin() writes it unchanged. A manifest writer lists every
-/// file of the tree and declares that it does, whatever the root declares,
-/// see uapi16_manifest_writer_add_object().
+/// uapi16_writer_begin() writes it unchanged, and a manifest writer declares
+/// what its options say instead, see uapi16_manifest_options_set_complete().
 ///
 /// Return value: 0 on success, or a negative errno value on failure.
 ///

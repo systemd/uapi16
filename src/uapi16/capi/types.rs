@@ -133,7 +133,7 @@ pub(super) enum uapi16_add_flag_t {
     UAPI16_ADD_CROSS_MOUNTS = 1 << 0,
     /// Leave out the files that the walk cannot record, and count them in
     /// uapi16_manifest_report_entries_omitted(), instead of failing. A
-    /// directory is left out with everything below it, since a manifest never
+    /// directory is left out with everything below it, since the walk never
     /// lists a directory without its entries. The walk leaves out:
     ///
     /// - a file whose name a manifest cannot hold
@@ -159,6 +159,18 @@ pub(super) enum uapi16_add_flag_t {
     /// Any other error still fails the walk, such as EIO, or a file that was
     /// removed while the walk read its directory. So does an error at the root
     /// of the walk, which is never left out.
+    ///
+    /// In a manifest that lists no directory but the root, see
+    /// uapi16_manifest_options_set_complete(), the walk reads nothing of a
+    /// directory below its root but its status and its entries, so it leaves
+    /// out neither an automount point nor a directory whose extended
+    /// attributes, inode flags or DOS attributes it may not read.
+    ///
+    /// A manifest that the walk left files out of still declares what
+    /// uapi16_manifest_options_set_complete() set, by default that it lists
+    /// every file. A caller that needs a complete manifest must refuse one
+    /// from which the walk left out files, see
+    /// uapi16_manifest_report_entries_omitted().
     UAPI16_ADD_GRACEFUL = 1 << 1,
     /// Record only the features that the file systems of the walk provide.
     /// Without this flag, the walk fails with EOPNOTSUPP if the options
@@ -241,8 +253,9 @@ pub(super) enum uapi16_error_kind_t {
     /// A directory contains itself through a mount, such as a bind mount of
     /// one of its parents. The errno is ELOOP.
     UAPI16_ERROR_LOOP = 10,
-    /// Files were added below a directory that was not added itself, and the
-    /// features of the manifest need its file object. The errno is ENOENT.
+    /// Files were added below a directory that was not added itself, the
+    /// manifest is complete, and the features of the manifest need its file
+    /// object. The errno is ENOENT.
     UAPI16_ERROR_MISSING_PARENT = 11,
     /// A record is larger than UAPI16_RECORD_SIZE_MAX: a record that a reader
     /// reads, or the record that a writer would write, such as one with more

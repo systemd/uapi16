@@ -7,8 +7,9 @@ use super::*;
 /// Summary: create and set the options of a manifest writer
 ///
 /// A uapi16_manifest_options holds the options of a manifest writer: the
-/// features that the manifest records, and whether the writer syncs a new
-/// file. uapi16_manifest_options_new() creates options, and
+/// features that the manifest records, which files of its tree it lists,
+/// and whether the writer syncs a new file. uapi16_manifest_options_new()
+/// creates options, and
 /// uapi16_manifest_options_free() frees them. A writer copies the options
 /// that it is created with.
 ///
@@ -59,6 +60,14 @@ impl uapi16_manifest_options {
         self.process.check()?;
         let kept = self.options.features.without(feature.unwrap_or(Features::NONE));
         self.options.features(kept);
+        Ok(())
+    }
+
+    /// What uapi16_manifest_options_set_complete() does.
+    pub(super) fn set_complete(&mut self, complete: CompleteNumber) -> Result<(), uapi16_error> {
+        let complete = uapi16_complete_t::rust_of(complete)?;
+        self.process.check()?;
+        self.options.complete(complete);
         Ok(())
     }
 
@@ -119,8 +128,9 @@ impl uapi16_manifest_options {
     }
 }
 
-/// uapi16_manifest_options_new() creates options with the default features
-/// and with syncing off, and stores them in `*ret_options`. The default
+/// uapi16_manifest_options_new() creates options with the default features,
+/// for a manifest that lists every file of its tree and with syncing off,
+/// and stores them in `*ret_options`. The default
 /// features are those of a manifest that lists none: UAPI16_FEATURE_MODE,
 /// UAPI16_FEATURE_UID, UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE,
 /// UAPI16_FEATURE_SHA256, UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_DEVICE and
@@ -226,6 +236,40 @@ pub(super) unsafe extern "C" fn uapi16_manifest_options_remove_feature(
         .ok_or_else(uapi16_error::misuse)
         .and_then(|options| options.remove_feature(feature));
     ErrorOut::NONE.returned(removed)
+}
+
+/// uapi16_manifest_options_set_complete() sets the completeness of the
+/// manifest to `complete`, see uapi16_complete_t. By default the manifest
+/// lists every file of its tree, UAPI16_COMPLETE_YES. The writer declares
+/// it in the root that it writes, whatever the root that
+/// uapi16_manifest_writer_add_object() adds declares, as it declares the
+/// code point order. With UAPI16_COMPLETE_NO, a directory that files were
+/// added below, and that was not added itself, is left out instead of made
+/// up, and uapi16_manifest_writer_finish() does not fail with ENOENT for it.
+/// With UAPI16_COMPLETE_NO_DIR, the manifest lists no directory but the
+/// root: uapi16_manifest_writer_add_tree() adds what is in the directories
+/// that it walks, but not the directories, and
+/// uapi16_manifest_writer_add_object() refuses a directory with EBADMSG.
+///
+/// Return value: 0 on success, or a negative errno value on failure.
+///
+/// Errors:
+///
+/// - EOPNOTSUPP: `complete` is a value that this version of the library
+///   does not define.
+#[no_mangle]
+#[must_use]
+pub(super) unsafe extern "C" fn uapi16_manifest_options_set_complete(
+    options: *mut uapi16_manifest_options,
+    complete: CompleteNumber,
+) -> c_int {
+    // SAFETY: by the rules of the caller `options` is NULL or options that
+    // nothing else uses during the call.
+    let options = unsafe { options.as_mut() };
+    let set = options
+        .ok_or_else(uapi16_error::misuse)
+        .and_then(|options| options.set_complete(complete));
+    ErrorOut::NONE.returned(set)
 }
 
 /// uapi16_manifest_options_set_sync() sets whether

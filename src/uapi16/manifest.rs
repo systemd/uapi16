@@ -21,12 +21,13 @@ use crate::sys::NewFile;
 use crate::tree::Failure;
 use crate::verify::{NoVerifier, SignatureVerifier, Untaken, WriterVerifier};
 use crate::walk::{Add, AddFlags, Omitted, Walker, STEP_BUDGET};
-use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD_SIZE};
+use crate::{Complete, Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD_SIZE};
 
 /// How to write the manifest of a tree of files on the host: the features
-/// it records and whether a new file is synced. [`ManifestOptions::new`]
-/// gives the default features of the specification, [`Features::DEFAULT`].
-/// The manifest lists its file objects in the code point order, and
+/// it records, which files of the tree it lists and whether a new file is
+/// synced. [`ManifestOptions::new`] gives the default features of the
+/// specification, [`Features::DEFAULT`], and a manifest that lists every
+/// file. The manifest lists its file objects in the code point order, and
 /// declares it.
 ///
 /// [`ManifestOptions::create_at`] writes a manifest to a new file, and
@@ -112,6 +113,7 @@ use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD
 #[derive(Clone, Debug)]
 pub struct ManifestOptions {
     pub(crate) features: Features,
+    complete: Complete,
     sync: bool,
 }
 
@@ -132,6 +134,7 @@ impl ManifestOptions {
     pub fn new() -> ManifestOptions {
         ManifestOptions {
             features: Features::DEFAULT,
+            complete: Complete::Yes,
             sync: false,
         }
     }
@@ -139,6 +142,13 @@ impl ManifestOptions {
     /// The features to record, [`Features::DEFAULT`] unless set.
     pub fn features(&mut self, features: Features) -> &mut Self {
         self.features = features;
+        self
+    }
+
+    /// Which files of the tree the manifest lists, [`Complete::Yes`] unless
+    /// set, see [`ManifestWriter`].
+    pub fn complete(&mut self, complete: Complete) -> &mut Self {
+        self.complete = complete;
         self
     }
 
@@ -257,7 +267,7 @@ impl ManifestOptions {
     /// The walker of a manifest that keeps in `scratch` what does not fit
     /// into memory.
     fn walker(&self, scratch: Scratch) -> Walker {
-        let listing = Listing::new(self.features, Order::Codepoint, scratch);
+        let listing = Listing::new(self.features, Order::Codepoint, self.complete, scratch);
         Walker::new(self.features, listing)
     }
 
@@ -365,6 +375,20 @@ impl Default for ManifestOptions {
 /// [`Features::FS_LABEL`], such a directory would claim what nobody read,
 /// and [`ManifestWriter::finish`] fails with
 /// [`ErrorKind::MissingParent`] instead.
+///
+/// The manifest lists the files of its tree that
+/// [`ManifestOptions::complete`] says, and declares that in its root,
+/// whatever the root that [`ManifestWriter::add_root`] adds declares of it,
+/// as it declares the code point order. With [`Complete::No`], a directory
+/// that files were added below and that was not added itself is left out
+/// instead of made up, and [`ManifestWriter::finish`] doesn't fail with
+/// [`ErrorKind::MissingParent`] for it. With [`Complete::NoDir`], the
+/// manifest lists no directory but the root: [`ManifestWriter::add_tree`]
+/// lists what is in the directories it walks, but not the directories, and
+/// [`ManifestWriter::add_object`] refuses a directory with
+/// [`ManifestProblem::DirectoryNotPermitted`].
+///
+/// [`ManifestProblem::DirectoryNotPermitted`]: crate::ManifestProblem::DirectoryNotPermitted
 ///
 /// An add that fails leaves the writer as it was, as if the add had not
 /// been. A walk that fails is the one exception, see
@@ -720,7 +744,16 @@ impl<W: Write, V> ManifestWriter<W, V> {
     /// them.
     ///
     /// A file below `top` is listed as what it is: a regular file, a
-    /// directory, a symbolic link, a device node, a FIFO or a socket.
+    /// directory, a symbolic link, a device node, a FIFO or a socket. Where
+    /// the manifest lists no directory but the root, see
+    /// [`ManifestOptions::complete`], the walk goes into the directories and
+    /// lists what is in them, but not the directories, and it reads nothing
+    /// of a directory below `top` but its status and its entries: not its
+    /// extended attributes, its inode flags, its DOS attributes or the names
+    /// of its owners. So the walk doesn't fail where it can't read those,
+    /// nor does a graceful one leave out the directory with what is in it,
+    /// and no field of the directory counts in
+    /// [`ManifestReport::fields_omitted`].
     ///
     /// The walk does not leave the mount `top` is on unless `flags` has
     /// [`AddFlags::CROSS_MOUNTS`]. A mount point, a bind mount as well, is
@@ -874,11 +907,12 @@ impl<W: Write, V> ManifestWriter<W, V> {
     /// describes it: its inode attributes, the identity of its file system,
     /// its window of validity, which is that of the whole manifest, and its
     /// extension fields. The manifest records the features of the options,
-    /// declares the code point order and lists every file of its tree,
-    /// whatever the root declares of them. A root with other features than
-    /// those of the options or the default ones, which a root that lists none
-    /// has, is refused with [`ManifestProblem::FieldNotPermitted`], and so is
-    /// one with a GPT disk UUID, which a tree has none of. So the root that a
+    /// declares the code point order and lists the files the options say,
+    /// see [`ManifestOptions::complete`], whatever the root declares of
+    /// them. A root with other features than those of the options or the
+    /// default ones, which a root that lists none has, is refused with
+    /// [`ManifestProblem::FieldNotPermitted`], and so is one with a GPT disk
+    /// UUID, which a tree has none of. So the root that a
     /// [`Reader`](crate::Reader) read goes in as it is where the options
     /// record its features. A root is checked as
     /// [`ManifestWriter::add_object`] checks a file object: one with a field
@@ -989,10 +1023,10 @@ impl<W: Write, V> ManifestWriter<W, V> {
     /// directory, the file keeps the name, and this fails all the same.
     ///
     /// What the adds left open fails here: two files with one name, a
-    /// directory that is missing, see [`ManifestWriter`], a file that is
-    /// not a directory below which files were added, which is
-    /// [`ErrorKind::NotDirectory`], a record that is larger than
-    /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE), which is
+    /// directory that is missing from a complete manifest, see
+    /// [`ManifestWriter`], a file that is not a directory below which files
+    /// were added, which is [`ErrorKind::NotDirectory`], a record that is
+    /// larger than [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE), which is
     /// [`ErrorKind::TooLarge`], and what
     /// [`Writer::write_file`](crate::Writer::write_file) refuses of a file
     /// object of a caller where it comes.
@@ -1617,7 +1651,10 @@ impl ManifestReport {
     /// automount points of which the open file is to be read, those the
     /// walk may not open, list or read, and those whose extended
     /// attributes, inode flags or DOS attributes it may not read where the
-    /// manifest records them.
+    /// manifest records them, but no directory where the manifest lists
+    /// none. The manifest still declares what [`ManifestOptions::complete`]
+    /// says, so a caller that needs a complete manifest refuses one where
+    /// this is not 0.
     pub fn entries_omitted(&self) -> u64 {
         self.entries_omitted
     }
@@ -1732,6 +1769,55 @@ mod tests {
         fs::hard_link(dir.join("linked"), dir.join("a/linked-too")).unwrap();
         symlink("a", dir.join("link")).unwrap();
         tmp
+    }
+
+    /// The options of a manifest writer say which files the manifest lists,
+    /// and the manifest declares that, whatever a root that is added says.
+    /// With `no` it lists what was added and nothing it would make up, and
+    /// with `no-dir` the walk lists what is in the directories and not the
+    /// directories, and a directory of a caller is refused. A reader reads
+    /// back what the options said.
+    #[test]
+    fn incomplete_manifests_of_trees() {
+        let tmp = tree("manifest-incomplete");
+        // A file of a caller below a directory that nothing adds.
+        let mut given = FileObject::new(testing::name("b/c"));
+        given.set_size(Some(0));
+        for (complete, names, directories) in [
+            (
+                Complete::Yes,
+                &["a", "a/file", "a/linked-too", "b", "b/c", "link", "linked"][..],
+                3,
+            ),
+            (
+                Complete::No,
+                &["a", "a/file", "a/linked-too", "b/c", "link", "linked"],
+                2,
+            ),
+            (Complete::NoDir, &["a/file", "a/linked-too", "b/c", "link", "linked"], 1),
+        ] {
+            for declared in [Complete::Yes, Complete::No, Complete::NoDir] {
+                let mut root = RootObject::default();
+                root.set_complete(declared);
+                let mut writer = ManifestOptions::new().complete(complete).open(Vec::new()).unwrap();
+                writer.add_root(&root).unwrap();
+                writer.add_object(&given).unwrap();
+                let writer = writer.add_tree(File::open(&tmp.0).unwrap(), AddFlags::NONE).unwrap();
+                let (out, report) = writer.finish().unwrap();
+                let whole = read_whole(&out).unwrap();
+                let listed: Vec<&str> = whole.objects.iter().map(|object| object.name().as_str()).collect();
+                assert_eq!((whole.root.complete(), listed.as_slice()), (complete, names));
+                assert_eq!((report.files(), report.directories()), (4, directories));
+            }
+        }
+        let mut writer = ManifestOptions::new()
+            .complete(Complete::NoDir)
+            .open(Vec::new())
+            .unwrap();
+        let mut directory = FileObject::new(testing::name("x"));
+        directory.set_inode_type(InodeType::Directory);
+        let e = writer.add_object(&directory).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::DirectoryNotPermitted));
     }
 
     /// The root of a caller with the inode attributes `inode` in the file

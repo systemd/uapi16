@@ -237,4 +237,5 @@ LIBUAPI16_0.2.1 {
 global:
         uapi16_file_object_set_complete;
         uapi16_file_object_complete;
+        uapi16_manifest_options_set_complete;
 } LIBUAPI16_0.2.0;

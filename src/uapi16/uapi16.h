@@ -568,7 +568,7 @@ enum uapi16_add_flag_t
         /**
          * Leave out the files that the walk cannot record, and count them in
          * uapi16_manifest_report_entries_omitted(), instead of failing. A
-         * directory is left out with everything below it, since a manifest never
+         * directory is left out with everything below it, since the walk never
          * lists a directory without its entries. The walk leaves out:
          *
          * - a file whose name a manifest cannot hold
@@ -594,6 +594,18 @@ enum uapi16_add_flag_t
          * Any other error still fails the walk, such as EIO, or a file that was
          * removed while the walk read its directory. So does an error at the root
          * of the walk, which is never left out.
+         *
+         * In a manifest that lists no directory but the root, see
+         * uapi16_manifest_options_set_complete(), the walk reads nothing of a
+         * directory below its root but its status and its entries, so it leaves
+         * out neither an automount point nor a directory whose extended
+         * attributes, inode flags or DOS attributes it may not read.
+         *
+         * A manifest that the walk left files out of still declares what
+         * uapi16_manifest_options_set_complete() set, by default that it lists
+         * every file. A caller that needs a complete manifest must refuse one
+         * from which the walk left out files, see
+         * uapi16_manifest_report_entries_omitted().
          */
         UAPI16_ADD_GRACEFUL = (1 << 1),
         /**
@@ -711,8 +723,9 @@ enum uapi16_error_kind_t
          */
         UAPI16_ERROR_LOOP = 10,
         /**
-         * Files were added below a directory that was not added itself, and the
-         * features of the manifest need its file object. The errno is ENOENT.
+         * Files were added below a directory that was not added itself, the
+         * manifest is complete, and the features of the manifest need its file
+         * object. The errno is ENOENT.
          */
         UAPI16_ERROR_MISSING_PARENT = 11,
         /**
@@ -1657,8 +1670,9 @@ typedef struct uapi16_file_object uapi16_file_object;
  * Summary: create and set the options of a manifest writer
  *
  * A uapi16_manifest_options holds the options of a manifest writer: the
- * features that the manifest records, and whether the writer syncs a new
- * file. uapi16_manifest_options_new() creates options, and
+ * features that the manifest records, which files of its tree it lists,
+ * and whether the writer syncs a new file. uapi16_manifest_options_new()
+ * creates options, and
  * uapi16_manifest_options_free() frees them. A writer copies the options
  * that it is created with.
  *
@@ -2491,8 +2505,9 @@ extern "C" {
 #endif // __cplusplus
 
 /**
- * uapi16_manifest_options_new() creates options with the default features
- * and with syncing off, and stores them in `*ret_options`. The default
+ * uapi16_manifest_options_new() creates options with the default features,
+ * for a manifest that lists every file of its tree and with syncing off,
+ * and stores them in `*ret_options`. The default
  * features are those of a manifest that lists none: UAPI16_FEATURE_MODE,
  * UAPI16_FEATURE_UID, UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE,
  * UAPI16_FEATURE_SHA256, UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_DEVICE and
@@ -2557,6 +2572,31 @@ int uapi16_manifest_options_add_feature(uapi16_manifest_options *options,
 UAPI16_NODISCARD
 int uapi16_manifest_options_remove_feature(uapi16_manifest_options *options,
                                            uapi16_feature_t feature);
+
+/**
+ * uapi16_manifest_options_set_complete() sets the completeness of the
+ * manifest to `complete`, see uapi16_complete_t. By default the manifest
+ * lists every file of its tree, UAPI16_COMPLETE_YES. The writer declares
+ * it in the root that it writes, whatever the root that
+ * uapi16_manifest_writer_add_object() adds declares, as it declares the
+ * code point order. With UAPI16_COMPLETE_NO, a directory that files were
+ * added below, and that was not added itself, is left out instead of made
+ * up, and uapi16_manifest_writer_finish() does not fail with ENOENT for it.
+ * With UAPI16_COMPLETE_NO_DIR, the manifest lists no directory but the
+ * root: uapi16_manifest_writer_add_tree() adds what is in the directories
+ * that it walks, but not the directories, and
+ * uapi16_manifest_writer_add_object() refuses a directory with EBADMSG.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EOPNOTSUPP: `complete` is a value that this version of the library
+ *   does not define.
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_options_set_complete(uapi16_manifest_options *options,
+                                         uapi16_complete_t complete);
 
 /**
  * uapi16_manifest_options_set_sync() sets whether
@@ -2669,12 +2709,12 @@ int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
  * directory and its file system, and when the manifest may be used: the
  * window of validity of the root applies to the whole manifest. The
  * manifest records the features of the options, declares the code point
- * order and lists every file of the tree, whatever the root declares of
- * them, see uapi16_file_object_complete(). The writer refuses a root
- * whose features are neither those of the options nor the default ones (a
- * root that lists no features has the default ones), and a root with a GPT
- * disk UUID. So the root of a reader can be added unchanged if the options
- * record its features.
+ * order and lists the files that the options say, see
+ * uapi16_manifest_options_set_complete(), whatever the root declares of
+ * them. The writer refuses a root whose features are neither those of the
+ * options nor the default ones (a root that lists no features has the
+ * default ones), and a root with a GPT disk UUID. So the root of a reader
+ * can be added unchanged if the options record its features.
  *
  * When a directory is added more than once, the first file object
  * describes it, except for the window of validity and the extension
@@ -2738,7 +2778,14 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * needs O_EMPTYPATH or a mounted /proc. The walk reads the extended
  * attributes of some files through /proc, which must be the proc file
  * system of the kernel. The walk skips the files that the writer itself
- * created.
+ * created. If the options declare UAPI16_COMPLETE_NO_DIR, see
+ * uapi16_manifest_options_set_complete(), the walk adds no directory below
+ * `top`, and reads nothing of one but its status and its entries: not its
+ * extended attributes, its inode flags, its DOS attributes or the names of
+ * its owners. So the walk does not fail, and a walk with
+ * UAPI16_ADD_GRACEFUL does not leave the directory out, where it cannot
+ * read those, and no field of the directory counts in
+ * uapi16_manifest_report_fields_omitted().
  *
  * A walk that fails ends the writer, unlike any other add, since a walk
  * cannot be undone. The writer removes its temporary file and the new file
@@ -2862,8 +2909,8 @@ int uapi16_manifest_writer_set_signed_part_fn(uapi16_manifest_writer *writer,
  *   the same name, or two file objects of a directory differ in their
  *   windows of validity or their extension fields.
  * - ENOENT (UAPI16_ERROR_MISSING_PARENT): Files were added below a
- *   directory that was not added itself, and the features of the manifest
- *   need its file object.
+ *   directory that was not added itself, the manifest is complete, and the
+ *   features of the manifest need its file object.
  * - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): Files were added below a file
  *   that is not a directory.
  * - EBADMSG (UAPI16_ERROR_MANIFEST): A file object is out of place in the
@@ -3008,8 +3055,8 @@ int uapi16_manifest_writer_set_max_signatures(uapi16_manifest_writer *writer,
  * - EEXIST (UAPI16_ERROR_EXISTS): Another file with the name given to
  *   uapi16_manifest_writer_create_at() was created in the meantime.
  * - ENOENT (UAPI16_ERROR_MISSING_PARENT): Files were added below a
- *   directory that was not added itself, and the features of the manifest
- *   need its file object.
+ *   directory that was not added itself, the manifest is complete, and the
+ *   features of the manifest need its file object.
  * - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): Files were added below a file
  *   that is not a directory.
  * - EBADMSG (UAPI16_ERROR_MANIFEST): A file object is out of place in the
@@ -3050,8 +3097,8 @@ int uapi16_manifest_writer_finish(uapi16_manifest_writer *writer,
  * - EEXIST (UAPI16_ERROR_EXISTS): Another file with the name given to
  *   uapi16_manifest_writer_create_at() was created in the meantime.
  * - ENOENT (UAPI16_ERROR_MISSING_PARENT): Files were added below a
- *   directory that was not added itself, and the features of the manifest
- *   need its file object.
+ *   directory that was not added itself, the manifest is complete, and the
+ *   features of the manifest need its file object.
  * - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): Files were added below a file
  *   that is not a directory.
  * - EBADMSG (UAPI16_ERROR_MANIFEST): A file object is out of place in the
@@ -3123,7 +3170,9 @@ int uapi16_manifest_report_bytes(const uapi16_manifest_report *report,
  * `*ret_entries_omitted` the number of files that the walk of
  * uapi16_manifest_writer_add_tree() left out because of
  * UAPI16_ADD_GRACEFUL, see uapi16_add_flag_t. An omitted directory counts
- * once, whatever it contains.
+ * once, whatever it contains. The manifest still declares what
+ * uapi16_manifest_options_set_complete() set, so a caller that needs a
+ * complete manifest must refuse one for which this is not 0.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  */
@@ -5388,9 +5437,8 @@ int uapi16_file_object_order(const uapi16_file_object *object,
  * to `complete`, see uapi16_complete_t. UAPI16_COMPLETE_YES removes the
  * field. Only the root has the field. The setter accepts it on any object,
  * but a writer refuses any object other than the root that has it.
- * uapi16_writer_begin() writes it unchanged. A manifest writer lists every
- * file of the tree and declares that it does, whatever the root declares,
- * see uapi16_manifest_writer_add_object().
+ * uapi16_writer_begin() writes it unchanged, and a manifest writer declares
+ * what its options say instead, see uapi16_manifest_options_set_complete().
  *
  * Return value: 0 on success, or a negative errno value on failure.
  *
