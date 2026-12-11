@@ -873,22 +873,22 @@ impl<W: Write, V> ManifestWriter<W, V> {
     /// The root directory, as the root file object `root` of a caller
     /// describes it: its inode attributes, the identity of its file system,
     /// its window of validity, which is that of the whole manifest, and its
-    /// extension fields. The manifest records the features of the options and
-    /// declares the code point order, whatever order the root declares. A root
-    /// with other features than those of the options or the default ones,
-    /// which a root that lists none has, is refused with
-    /// [`ManifestProblem::FieldNotPermitted`], and so is one with a GPT disk
-    /// UUID, which a tree has none of. So the root that a
+    /// extension fields. The manifest records the features of the options,
+    /// declares the code point order and lists every file of its tree,
+    /// whatever the root declares of them. A root with other features than
+    /// those of the options or the default ones, which a root that lists none
+    /// has, is refused with [`ManifestProblem::FieldNotPermitted`], and so is
+    /// one with a GPT disk UUID, which a tree has none of. So the root that a
     /// [`Reader`](crate::Reader) read goes in as it is where the options
     /// record its features. A root is checked as
     /// [`ManifestWriter::add_object`] checks a file object: one with a field
     /// of a feature the manifest does not record is refused. A root that is
     /// refused is not added, and the writer is as it was. The first root that
     /// is added says what the root is like, as for every directory, and the
-    /// window and the extension fields come from the root that has them. So
-    /// a root with a window or with extension fields that is added after
-    /// [`ManifestWriter::add_tree`] keeps what the walk read of the root.
-    /// Two roots compare as two adds of a name do, see [`ManifestWriter`].
+    /// window and the extension fields come from the root that has them. So a
+    /// root with a window or with extension fields that is added after
+    /// [`ManifestWriter::add_tree`] keeps what the walk read of the root. Two
+    /// roots compare as two adds of a name do, see [`ManifestWriter`].
     ///
     /// [`ManifestProblem::FieldNotPermitted`]: crate::ManifestProblem::FieldNotPermitted
     pub fn add_root(&mut self, root: &RootObject) -> Result<(), Error> {

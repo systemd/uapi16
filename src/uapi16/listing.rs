@@ -66,7 +66,7 @@ use crate::scratch::Scratch;
 use crate::sort::{Merge, Sorter, MAX_BODY_SIZE};
 use crate::sys::OwnFiles;
 use crate::tree::{Failure, Status, TreeSubject};
-use crate::{Features, Name, NameBuf, Order, Sha256, MAX_CONTENTS};
+use crate::{Complete, Features, Name, NameBuf, Order, Sha256, MAX_CONTENTS};
 
 /// What separates the components of a name.
 const SEPARATOR: u8 = b'/';
@@ -114,7 +114,8 @@ fn damaged() -> io::Error {
 
 impl RootObject {
     /// The root file object of the manifest of a listing: that of the root
-    /// `root` in a manifest that records `features` in the order `order`.
+    /// `root` in a manifest that records `features` in the order `order`,
+    /// and lists every file of its tree.
     fn listed(root: ListedRoot, features: Features, order: Order) -> RootObject {
         let ListedRoot {
             inode,
@@ -127,6 +128,7 @@ impl RootObject {
             file_system,
             gpt_disk_uuid: None,
             order: Some(order),
+            complete: Complete::Yes,
             features,
             validity_window: window,
             extensions,
@@ -510,9 +512,9 @@ impl Listing {
     /// Adds the root as a caller describes it in `root`: its inode
     /// attributes, the identity of its file system, its window, which is
     /// that of the manifest, and its extension fields. The features and the
-    /// order are those the listing was made with, whatever the root says of
-    /// them, and a root that says more is refused, see
-    /// [`RootObject::check_tree_root`].
+    /// order are those the listing was made with, and the manifest lists
+    /// every file of its tree, whatever the root says of them. A root that
+    /// says more is refused, see [`RootObject::check_tree_root`].
     ///
     /// The root is checked as a writer checks the root file object it
     /// begins a manifest with, see [`RootObject::check_alone`], and one

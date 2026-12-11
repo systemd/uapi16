@@ -627,8 +627,9 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_open(
 /// The file object with the empty name is the root. It describes the root
 /// directory and its file system, and when the manifest may be used: the
 /// window of validity of the root applies to the whole manifest. The
-/// manifest records the features of the options, and declares the code
-/// point order, whatever order the root declares. The writer refuses a root
+/// manifest records the features of the options, declares the code point
+/// order and lists every file of the tree, whatever the root declares of
+/// them, see uapi16_file_object_complete(). The writer refuses a root
 /// whose features are neither those of the options nor the default ones (a
 /// root that lists no features has the default ones), and a root with a GPT
 /// disk UUID. So the root of a reader can be added unchanged if the options
