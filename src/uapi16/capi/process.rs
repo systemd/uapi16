@@ -5,9 +5,9 @@
 use super::*;
 
 /// The process an object of the C API was made in. After fork() the child
-/// has the objects of its parent, and must not use them: they share
-/// descriptors, scratch files and a file that is not complete with the
-/// parent. A call on such an object fails with ECHILD.
+/// has the objects of its parent, and must not use them: they share with
+/// the parent descriptors, scratch files and a manifest file that is still
+/// being written. A call on such an object fails with ECHILD.
 ///
 /// A process is known by its generation, see [`ForkCheck`]: a number that
 /// the child of a fork() does not have in common with its parent. An object

@@ -1041,8 +1041,8 @@ enum uapi16_read_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * The reader has read and checked the trailer, and the input ended
-         * after it. The manifest is complete, and the callbacks of the reader
+         * The reader has read and checked the trailer, and the input ended after
+         * it. So the manifest is not truncated, and the callbacks of the reader
          * have received the whole signed part. If the reader has a verifier, the
          * verifier accepted the manifest, see uapi16_reader_set_verifier().
          * Every later call returns UAPI16_READ_END again.
@@ -1748,11 +1748,11 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * returning them.
  *
  * The library does not verify signatures itself. Until a read returns
- * UAPI16_READ_END, the manifest may be incomplete. A caller that needs a
+ * UAPI16_READ_END, the manifest may be truncated. A caller that needs a
  * signed manifest must set a verifier with uapi16_reader_set_verifier().
- * With a verifier, UAPI16_READ_END means that the manifest is complete and
- * that the verifier accepted it. Without one, it means only that the
- * manifest is complete, and a manifest that ends without
+ * With a verifier, UAPI16_READ_END means that the manifest is not
+ * truncated and that the verifier accepted it. Without one, it means only
+ * that the manifest is not truncated, and a manifest that ends without
  * UAPI16_READ_SIGNATURES_BEGIN has no signature objects.
  *
  * As the reader reads the signed part of the manifest, the bytes that its
@@ -1804,7 +1804,7 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  *
  * The following program prints the number of regular files that a
  * manifest lists, and the sum of the sizes that the manifest records for
- * them. It sets no verifier, so it reads any complete manifest, signed or
+ * them. It sets no verifier, so it reads any valid manifest, signed or
  * not.
  *
  * ```c
@@ -2590,8 +2590,8 @@ int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
  * uapi16_manifest_writer_finish_signed_part(),
  * uapi16_manifest_writer_finish() or
  * uapi16_manifest_writer_finish_unsigned(), and never removes what it has
- * written. The manifest is complete once uapi16_manifest_writer_finish()
- * returns 0.
+ * written. The whole manifest is written once
+ * uapi16_manifest_writer_finish() returns 0.
  *
  * The writer uses `fd` until uapi16_manifest_writer_free() returns, and
  * never closes it. The caller must keep `fd` open until then. The options
@@ -2786,9 +2786,9 @@ int uapi16_manifest_writer_set_signed_part_fn(uapi16_manifest_writer *writer,
  * uapi16_manifest_writer_finish(), and stores a report of what the
  * manifest lists in `*ret_report`, unless `ret_report` is NULL. The report
  * is the one that uapi16_manifest_writer_finish() stores. A caller can
- * refuse an incomplete manifest by its counts before it signs it, for
- * example one from which a walk with UAPI16_ADD_GRACEFUL left files out,
- * see uapi16_manifest_report_entries_omitted().
+ * refuse a manifest by its counts before it signs it, for example one
+ * from which a walk with UAPI16_ADD_GRACEFUL left files out, see
+ * uapi16_manifest_report_entries_omitted().
  *
  * The writer passes the signed part to the callback of
  * uapi16_manifest_writer_set_signed_part_fn() and to its verifier as it

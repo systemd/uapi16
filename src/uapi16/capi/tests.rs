@@ -3645,9 +3645,9 @@ fn readers_of_memory() {
 
 /// A reader hands out the file objects, says when signature objects
 /// follow, and reads those for a caller that asks for them, or passes
-/// over them. The manifest is complete once it said so. A read fills
-/// the object of its caller, and one that reads no object leaves it as
-/// it is.
+/// over them. The manifest is read to its end once a read returns
+/// UAPI16_READ_END. A read fills the object of its caller, and one that
+/// reads no object leaves it as it is.
 #[test]
 fn reading() {
     use uapi16_read_t::*;
@@ -3777,7 +3777,7 @@ fn reading() {
         assert_eq!(next_signature(&mut reader).unwrap_err().kind, ended);
     }
 
-    // A manifest that ends without its trailer is not complete. The
+    // A manifest that ends without its trailer is truncated. The
     // read that finds that out leaves the object of the caller as the
     // read before left it, and so does every read after it.
     let file = manifest(&[], "");
@@ -4261,15 +4261,15 @@ unsafe extern "C-unwind" fn take(data: *const c_void, size: usize, userdata: *mu
     c_int::try_from(taken.calls % 3).unwrap()
 }
 
-/// The signed part of a manifest as C takes it: the callback of a
-/// reader gets all of it, from the first byte on, each byte once and
-/// nothing behind it, whether or not the manifest is signed. Making the
-/// reader reads nothing, so the callback runs inside a read alone. One
-/// that fails ends the reader with its errno, or EIO for one that says
-/// that nothing was lost and for one that is no errno, and the reader
-/// never says that the manifest is complete after that. This test needs
-/// no file system, so it runs under Miri as well, with the callback of
-/// a caller on a reader of memory.
+/// The signed part of a manifest as C takes it: the callback of a reader
+/// gets all of it, from the first byte on, each byte once and nothing
+/// behind it, whether or not the manifest is signed. Making the reader
+/// reads nothing, so the callback runs inside a read alone. One that fails
+/// ends the reader with its errno, or EIO for one that says that nothing
+/// was lost and for one that is no errno, and the reader never says that it
+/// read the manifest to its end after that. This test needs no file system,
+/// so it runs under Miri as well, with the callback of a caller on a reader
+/// of memory.
 #[test]
 fn signed_part_callbacks() {
     use uapi16_read_t::*;
@@ -4358,8 +4358,8 @@ fn signed_part_callbacks() {
                     assert!(message.ends_with(&expected), "{}", message);
                 }
                 uapi16_error_free(error);
-                // The reader is ended, and never says that the manifest is
-                // complete.
+                // The reader is ended, and never says that it read the
+                // manifest to its end.
                 for _ in 0..2 {
                     let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
                     assert_eq!(read, -libc::ESTALE);

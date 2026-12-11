@@ -25,11 +25,11 @@ use super::*;
 /// returning them.
 ///
 /// The library does not verify signatures itself. Until a read returns
-/// UAPI16_READ_END, the manifest may be incomplete. A caller that needs a
+/// UAPI16_READ_END, the manifest may be truncated. A caller that needs a
 /// signed manifest must set a verifier with uapi16_reader_set_verifier().
-/// With a verifier, UAPI16_READ_END means that the manifest is complete and
-/// that the verifier accepted it. Without one, it means only that the
-/// manifest is complete, and a manifest that ends without
+/// With a verifier, UAPI16_READ_END means that the manifest is not
+/// truncated and that the verifier accepted it. Without one, it means only
+/// that the manifest is not truncated, and a manifest that ends without
 /// UAPI16_READ_SIGNATURES_BEGIN has no signature objects.
 ///
 /// As the reader reads the signed part of the manifest, the bytes that its
@@ -81,7 +81,7 @@ use super::*;
 ///
 /// The following program prints the number of regular files that a
 /// manifest lists, and the sum of the sizes that the manifest records for
-/// them. It sets no verifier, so it reads any complete manifest, signed or
+/// them. It sets no verifier, so it reads any valid manifest, signed or
 /// not.
 ///
 /// ```c
@@ -201,7 +201,7 @@ enum Stage {
     /// it or passes over it, which is when the verifier judges it: the
     /// call that consumes it runs the callback, as for every other one.
     Signatures(Option<SignatureObject>),
-    /// The trailer was read, so the manifest is complete.
+    /// The trailer was read, so the manifest is not truncated.
     End,
     /// A call failed to read an object. The reader takes nothing more.
     Failed,

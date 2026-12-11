@@ -1116,12 +1116,12 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Exists);
         assert_eq!(io::Error::from(e).raw_os_error(), Some(libc::EEXIST));
         // Any other error is carried by an I/O error.
-        let e = Error::manifest(ManifestProblem::NoTrailer, "incomplete".to_string());
+        let e = Error::manifest(ManifestProblem::NoTrailer, "truncated".to_string());
         let io = io::Error::from(e);
         assert_eq!(io.kind(), io::ErrorKind::InvalidData);
         let inner = io.get_ref().and_then(|e| e.downcast_ref::<Error>()).unwrap();
         assert_eq!(inner.kind(), ErrorKind::Manifest(ManifestProblem::NoTrailer));
-        assert_eq!(io.to_string(), "incomplete");
+        assert_eq!(io.to_string(), "truncated");
     }
 
     /// An I/O error that says what it was about is an I/O error of its kind

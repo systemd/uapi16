@@ -122,14 +122,14 @@ again, which reads and checks them without returning them.
 The library does not verify signatures itself.
 Until a read returns
 .BR UAPI16_READ_END ,
-the manifest may be incomplete.
+the manifest may be truncated.
 A caller that needs a signed manifest must set a verifier with
 .BR uapi16_reader_set_verifier ().
 With a verifier,
 .B UAPI16_READ_END
-means that the manifest is complete and that the verifier accepted it.
-Without one, it means only that the manifest is complete, and a manifest
-that ends without
+means that the manifest is not truncated and that the verifier accepted it.
+Without one, it means only that the manifest is not truncated, and a
+manifest that ends without
 .B UAPI16_READ_SIGNATURES_BEGIN
 has no signature objects.
 .P
@@ -522,8 +522,8 @@ return one of these values to report what they read.
 .TP
 .B UAPI16_READ_END
 The reader has read and checked the trailer, and the input ended after it.
-The manifest is complete, and the callbacks of the reader have received the
-whole signed part.
+So the manifest is not truncated, and the callbacks of the reader have
+received the whole signed part.
 If the reader has a verifier, the verifier accepted the manifest, see
 .BR uapi16_reader_set_verifier ().
 Every later call returns
@@ -823,7 +823,7 @@ object states.
 .SH EXAMPLES
 The following program prints the number of regular files that a manifest
 lists, and the sum of the sizes that the manifest records for them.
-It sets no verifier, so it reads any complete manifest, signed or not.
+It sets no verifier, so it reads any valid manifest, signed or not.
 .P
 .in +4n
 .EX

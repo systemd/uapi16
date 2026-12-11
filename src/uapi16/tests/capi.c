@@ -3396,9 +3396,9 @@ static void test_no_uuid(void) {
 #define FAT_DIR "UAPI16_TEST_FAT_DIR"
 
 /* A new file that is in its directory `dir` under a temporary name until
- * its manifest is complete, since nothing gave it a file without a name. A
- * child that frees the writer leaves that name alone: the parent finishes,
- * and the file has its name. `dir` is empty before and after. */
+ * all of its manifest is written, since nothing gave it a file without a
+ * name. A child that frees the writer leaves that name alone: the parent
+ * finishes, and the file has its name. `dir` is empty before and after. */
 static void check_freed_in_a_child(int dir) {
         _cleanup_(uapi16_manifest_options_freep) uapi16_manifest_options *o = make_options();
         _cleanup_(uapi16_manifest_writer_freep) uapi16_manifest_writer *w = NULL;
@@ -3491,9 +3491,10 @@ static void test_fat(void) {
         check_eq(uapi16_file_object_fs_uuid(root_of(reader), &uuid), -ENODATA);
 
         /* FAT has no O_TMPFILE, so a new file is in its directory under a
-         * temporary name until its manifest is complete. A child that
-         * frees the writer leaves that name alone: the parent finishes,
-         * and the file has its name. That takes a child that is told. */
+         * temporary name until all of its manifest is written. A child
+         * that frees the writer leaves that name alone: the parent
+         * finishes, and the file has its name. That takes a child that is
+         * told. */
         if (!wipes_on_fork()) {
                 fprintf(stderr, "skipping a new file on FAT: no memory that is wiped in a child here\n");
                 return;
@@ -6378,8 +6379,8 @@ static int child_without_wipe_on_fork(void *argument) {
  * nothing waits or stops. A child that frees a writer frees it as its
  * parent would. That empties no file the writer keeps, so the writer of
  * the parent finishes all the same. What such a free takes with it is the
- * name a new file has until it is complete, on a file system that gives
- * it one, see test_fat(). Returns what the process exits with.
+ * name a new file has until all of it is written, on a file system that
+ * gives it one, see test_fat(). Returns what the process exits with.
  */
 static int without_wipe_on_fork(void) {
         /* Where the low half of the third argument of a system call is. */
@@ -10756,7 +10757,7 @@ static void test_records(void) {
         reader = uapi16_reader_free(reader);
 
         /* A writer of records that is freed before it finished leaves no
-         * trailer, and a reader takes what it wrote as incomplete. */
+         * trailer, and a reader takes what it wrote as truncated. */
         check_eq(new_and_begin(unfinished, NULL, NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, a, &e), 0);
         w = uapi16_writer_free(w);
@@ -11125,7 +11126,7 @@ static void test_no_order(void) {
  * without its trailer, and of "a" after "b" in record 2 of a manifest that
  * declares the code point order. */
 #define SAID_FILE_AFTER_SIGNATURE "a file object follows a signature object"
-#define SAID_NO_TRAILER "manifest lacks the trailer object, it is incomplete"
+#define SAID_NO_TRAILER "manifest lacks the trailer object, it is truncated"
 #define SAID_OUT_OF_ORDER "comes after 'b', which it sorts before in the code point ordering"
 
 /* What a reader fails with that a manifest breaks the rule `problem` for:
@@ -11299,7 +11300,7 @@ static void test_reading(void) {
                          RECORD_AFTER_SIGNATURE, NULL, SAID_FILE_AFTER_SIGNATURE);
         reader = uapi16_reader_free(reader);
 
-        /* A manifest that ends without its trailer is not complete: after
+        /* A manifest that ends without its trailer is truncated: after
          * its file objects, and after its signature objects, read or
          * passed over. */
         check_eq(uapi16_reader_open(cut, &reader, &e), 0);
@@ -16070,7 +16071,7 @@ static int feed_in_pieces(uapi16_reader *reader, const char *text, size_t size, 
  * where it needs more, and the signed part to its callback. It ends the
  * manifest only after uapi16_reader_feed_end(). It takes no bytes once that
  * came or a read failed, and a reader with an input of its own takes none.
- * A manifest whose input ends inside a record is not complete, and nothing
+ * A manifest whose input ends inside a record is truncated, and nothing
  * may follow the trailer.
  */
 static void test_fed(void) {

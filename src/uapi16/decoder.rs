@@ -476,7 +476,7 @@ impl Decoder {
                 NextRecord::End => {
                     return Err(Error::manifest(
                         ManifestProblem::NoTrailer,
-                        "manifest lacks the trailer object, it is incomplete".into(),
+                        "manifest lacks the trailer object, it is truncated".into(),
                     ))
                 }
                 NextRecord::Text(text) => text,

@@ -90,7 +90,7 @@ pub enum Object {
 /// error. A loop that stops at the first error, such as `while let
 /// Some(Ok(object)) = reader.next()`, or that passes over errors, as
 /// `.flatten()` does, ends the same way for a manifest that it read to its
-/// end and for one that is cut short or broken. [`Reader::is_at_end`] tells
+/// end and for one that is truncated or broken. [`Reader::is_at_end`] tells
 /// them apart.
 ///
 /// A manifest comes from outside and may be anything. No record is larger
@@ -329,8 +329,8 @@ impl<T: Write> Reader<Fed, T> {
     }
 
     /// Says that the input ended: the reader reads what it has to its end,
-    /// and takes nothing more. A record that is cut there is one of a
-    /// manifest that is not complete.
+    /// and takes nothing more. Where the input ends before the trailer, the
+    /// manifest is truncated, and the reader refuses it.
     pub fn feed_end(&mut self) {
         self.input.get_mut().ended = true;
     }
@@ -629,9 +629,9 @@ impl<R: Read, T: Write> Reader<R, T> {
 
     /// Whether the reader read the manifest to its end: true once
     /// [`Reader::next`] returned None after the trailer object, and false
-    /// before that and after an error, which ended the reading. A manifest
-    /// that is cut short, as by a download that stopped, has no trailer, so
-    /// a reader of it never gets to its end.
+    /// before that and after an error, which ended the reading. A truncated
+    /// manifest, as from a download that stopped, has no trailer, so a
+    /// reader of it never gets to its end.
     ///
     /// A reader with a verifier returns None only once its verdict held, see
     /// [`Reader::open_with_verifier`], so for it this says that as well.
@@ -642,7 +642,7 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// ```
     /// use uapi16::{Object, Reader};
     ///
-    /// // Cut short: the trailer object is missing.
+    /// // Truncated: the trailer object is missing.
     /// let manifest = concat!(
     ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
     ///     "\x1e{\"name\":\"a\",\"size\":3}\n",
@@ -823,7 +823,7 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
     /// Reads the next object of the manifest. Returns None after the trailer
     /// object, and also once an error ended the reading, after which it
     /// returns nothing more. A loop that stops at the first error can't
-    /// tell a manifest that it read to its end from one that is cut short
+    /// tell a manifest that it read to its end from one that is truncated
     /// or broken by what this returns: [`Reader::is_at_end`] says it.
     fn next(&mut self) -> Option<Result<Object, Error>> {
         self.gate.start_reading();
@@ -951,7 +951,7 @@ mod tests {
     /// A reader is at the end once it returned None after the trailer, and
     /// only then. It returns None after an error as well, so a loop that
     /// stops at the first error, or passes over errors, ends the same way
-    /// for a manifest that it read to its end, one that is cut short and
+    /// for a manifest that it read to its end, one that is truncated and
     /// one that is broken: is_at_end() tells them apart. A fed reader is at
     /// the end once its input ended right behind the trailer.
     #[test]
@@ -1307,7 +1307,7 @@ mod tests {
     /// It takes bytes up to the end of the record it reads, and none after
     /// that until it needs more. It ends the manifest only after its input
     /// ended, and takes nothing after that. A manifest whose input ends
-    /// inside a record is not complete, and nothing may follow its trailer.
+    /// inside a record is truncated, and nothing may follow its trailer.
     /// A reader whose read failed takes nothing more either, and says what
     /// the read failed with, about its record and its file.
     #[test]

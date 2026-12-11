@@ -84,7 +84,7 @@ impl FailedWrite {
 /// [`Writer::begin`] writes the root file object, [`Writer::write_file`] the
 /// file objects, [`Writer::write_signature`] the signature objects after them
 /// and [`Writer::finish`] the trailer object. A manifest without its
-/// trailer is one a reader takes as incomplete, so a writer that is
+/// trailer is one a reader takes as truncated, so a writer that is
 /// dropped before it finished leaves nothing that passes for a manifest.
 ///
 /// Every object is one record of the JSON text sequence: a record

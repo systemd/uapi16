@@ -426,8 +426,8 @@ pub(super) enum uapi16_name_order_t {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_read_t {
-    /// The reader has read and checked the trailer, and the input ended
-    /// after it. The manifest is complete, and the callbacks of the reader
+    /// The reader has read and checked the trailer, and the input ended after
+    /// it. So the manifest is not truncated, and the callbacks of the reader
     /// have received the whole signed part. If the reader has a verifier, the
     /// verifier accepted the manifest, see uapi16_reader_set_verifier().
     /// Every later call returns UAPI16_READ_END again.

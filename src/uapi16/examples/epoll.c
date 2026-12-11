@@ -95,7 +95,7 @@ struct verify {
         uapi16_file_object *object;
         uapi16_signature_object *signature;
         /* The names of the file objects, which count only once the
-         * manifest is complete and its signature checked out. */
+         * manifest was read to its end and its signature checked out. */
         char **names;
         size_t n_names;
 };
@@ -123,8 +123,8 @@ static int stage(struct verify *v) {
 /*
  * Reads as far as the input goes, and goes on where it stopped with the
  * next call: the root and the file objects, then the signature objects.
- * Returns 0 where it needs more input, 1 once the manifest is complete and
- * a signature checked out, or a negative errno.
+ * Returns 0 where it needs more input, 1 once the manifest was read to its
+ * end and a signature checked out, or a negative errno.
  */
 static int drive(struct verify *v, uapi16_error **reterr_error) {
         bool in_signatures = v->signature != NULL;
