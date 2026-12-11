@@ -429,7 +429,7 @@ int main(int argc, char *argv[]) {
         }
 
         /* What the adds left open fails here, such as two different files
-         * of one name. The manifest is complete once this returns 0. */
+         * of one name. The whole manifest is written once this returns 0. */
         if (r >= 0)
                 r = uapi16_manifest_writer_finish(manifest, NULL, &error);
         if (r < 0) {

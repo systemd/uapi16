@@ -4,16 +4,18 @@
 //! A [UAPI.16 file manifest] describes a tree of files. It is an RFC 7464
 //! JSON text sequence: one JSON object per record, each record after an
 //! ASCII record separator. The first object describes the root of the
-//! tree. One object for every file follows, with its name, its type and
-//! what else is known of it: size, hash, owner, mode, time. Signature
-//! objects can come after the file objects, and a trailer object ends the
-//! manifest.
+//! tree, and says whether the manifest lists every file of it, see
+//! [`Complete`]. One object for each file that the manifest lists
+//! follows, with its name, its type and what else is known of it: size,
+//! hash, owner, mode, time. Signature objects can come after the file
+//! objects, and a trailer object ends the manifest.
 //!
 //! - [`Reader`] reads a manifest record by record from a [`Read`]. It
 //!   checks every object against the rules of the specification, and
-//!   where it comes: right after the object of its directory, in the order
-//!   the manifest declares, and with the fields of the [`Features`] the
-//!   manifest records.
+//!   where it comes: right after the object of its directory, which a
+//!   manifest that is not complete, see [`Complete`], may leave out, in
+//!   the order the manifest declares, and with the fields of the
+//!   [`Features`] the manifest records.
 //! - [`Writer`] writes a manifest record by record to a [`Write`], and
 //!   checks it the way the reader does. [`Sha256Context`] computes the
 //!   hash of data the caller passes it, such as a file while the caller
@@ -73,7 +75,7 @@
 //! # Ok::<(), uapi16::Error>(())
 //! ```
 //!
-//! The new file appears once the manifest is complete.
+//! The new file appears once the whole manifest is written.
 //!
 //! The feature `capi` adds the C API of the crate, which uapi16.h
 //! declares. build.sh and install.sh, which come with the crate, build it
@@ -95,9 +97,10 @@
 //! instead of memory, see [`ManifestOptions::create_at`] and
 //! [`ManifestOptions::open`].
 //!
-//! Two checks are up to the caller: whether a manifest declares the order
-//! of its file objects, [`RootObject::order`], and whether an
-//! object may be used at a given time, [`RootObject::check_validity`] and
+//! Three checks are up to the caller: whether a manifest declares the order
+//! of its file objects, [`RootObject::order`], whether it lists every file
+//! of its tree, [`RootObject::complete`], and whether an object may be used
+//! at a given time, [`RootObject::check_validity`] and
 //! [`FileObject::check_validity`]. The window of a directory carries over
 //! to everything in it, as the specification has it, and so does a
 //! revocation. Those of the root carry over to the whole manifest. A
@@ -221,7 +224,7 @@ mod writer;
 pub use digest::{Sha256, Sha256Context};
 pub use error::{Error, ErrorKind, Field, InvalidValue, ManifestProblem};
 pub use extension::{ExtensionName, ExtensionNameError, ExtensionValue, ExtensionValueError};
-pub use features::{Features, Order};
+pub use features::{Complete, Features, Order};
 pub use manifest::{
     AddTreeError, FinishUnsignedError, ManifestOptions, ManifestReport, ManifestWriter, SignedManifestWriter,
 };

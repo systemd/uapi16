@@ -472,8 +472,8 @@ impl uapi16_manifest_writer {
 impl Drop for uapi16_manifest_writer {
     /// A writer that is freed in the process that made it is dropped as
     /// any writer. In another one, the child of a fork(), nothing of it is
-    /// removed: a file that has a name until it is complete is the
-    /// parent's, which has the writer still.
+    /// removed: a file that has a name of its own until all of it is
+    /// written is the parent's, which has the writer still.
     fn drop(&mut self) {
         let Finishing::Open(writer) = mem::replace(&mut self.writer, Finishing::Ended) else {
             return;
@@ -572,8 +572,8 @@ unsafe extern "C" fn uapi16_manifest_writer_create_at(
 /// uapi16_manifest_writer_finish_signed_part(),
 /// uapi16_manifest_writer_finish() or
 /// uapi16_manifest_writer_finish_unsigned(), and never removes what it has
-/// written. The manifest is complete once uapi16_manifest_writer_finish()
-/// returns 0.
+/// written. The whole manifest is written once
+/// uapi16_manifest_writer_finish() returns 0.
 ///
 /// The writer uses `fd` until uapi16_manifest_writer_free() returns, and
 /// never closes it. The caller must keep `fd` open until then. The options
@@ -627,12 +627,13 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_open(
 /// The file object with the empty name is the root. It describes the root
 /// directory and its file system, and when the manifest may be used: the
 /// window of validity of the root applies to the whole manifest. The
-/// manifest records the features of the options, and declares the code
-/// point order, whatever order the root declares. The writer refuses a root
-/// whose features are neither those of the options nor the default ones (a
-/// root that lists no features has the default ones), and a root with a GPT
-/// disk UUID. So the root of a reader can be added unchanged if the options
-/// record its features.
+/// manifest records the features of the options, declares the code point
+/// order and lists the files that the options say, see
+/// uapi16_manifest_options_set_complete(), whatever the root declares of
+/// them. The writer refuses a root whose features are neither those of the
+/// options nor the default ones (a root that lists no features has the
+/// default ones), and a root with a GPT disk UUID. So the root of a reader
+/// can be added unchanged if the options record its features.
 ///
 /// When a directory is added more than once, the first file object
 /// describes it, except for the window of validity and the extension
@@ -710,7 +711,14 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_add_object(
 /// needs O_EMPTYPATH or a mounted /proc. The walk reads the extended
 /// attributes of some files through /proc, which must be the proc file
 /// system of the kernel. The walk skips the files that the writer itself
-/// created.
+/// created. If the options declare UAPI16_COMPLETE_NO_DIR, see
+/// uapi16_manifest_options_set_complete(), the walk adds no directory below
+/// `top`, and reads nothing of one but its status and its entries: not its
+/// extended attributes, its inode flags, its DOS attributes or the names of
+/// its owners. So the walk does not fail, and a walk with
+/// UAPI16_ADD_GRACEFUL does not leave the directory out, where it cannot
+/// read those, and no field of the directory counts in
+/// uapi16_manifest_report_fields_omitted().
 ///
 /// A walk that fails ends the writer, unlike any other add, since a walk
 /// cannot be undone. The writer removes its temporary file and the new file
@@ -830,9 +838,9 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_set_signed_part_fn(
 /// uapi16_manifest_writer_finish(), and stores a report of what the
 /// manifest lists in `*ret_report`, unless `ret_report` is NULL. The report
 /// is the one that uapi16_manifest_writer_finish() stores. A caller can
-/// refuse an incomplete manifest by its counts before it signs it, for
-/// example one from which a walk with UAPI16_ADD_GRACEFUL left files out,
-/// see uapi16_manifest_report_entries_omitted().
+/// refuse a manifest by its counts before it signs it, for example one
+/// from which a walk with UAPI16_ADD_GRACEFUL left files out, see
+/// uapi16_manifest_report_entries_omitted().
 ///
 /// The writer passes the signed part to the callback of
 /// uapi16_manifest_writer_set_signed_part_fn() and to its verifier as it
@@ -859,8 +867,8 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_set_signed_part_fn(
 ///   the same name, or two file objects of a directory differ in their
 ///   windows of validity or their extension fields.
 /// - ENOENT (UAPI16_ERROR_MISSING_PARENT): Files were added below a
-///   directory that was not added itself, and the features of the manifest
-///   need its file object.
+///   directory that was not added itself, the manifest is complete, and the
+///   features of the manifest need its file object.
 /// - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): Files were added below a file
 ///   that is not a directory.
 /// - EBADMSG (UAPI16_ERROR_MANIFEST): A file object is out of place in the
@@ -1073,8 +1081,8 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_set_max_signatures(
 /// - EEXIST (UAPI16_ERROR_EXISTS): Another file with the name given to
 ///   uapi16_manifest_writer_create_at() was created in the meantime.
 /// - ENOENT (UAPI16_ERROR_MISSING_PARENT): Files were added below a
-///   directory that was not added itself, and the features of the manifest
-///   need its file object.
+///   directory that was not added itself, the manifest is complete, and the
+///   features of the manifest need its file object.
 /// - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): Files were added below a file
 ///   that is not a directory.
 /// - EBADMSG (UAPI16_ERROR_MANIFEST): A file object is out of place in the
@@ -1131,8 +1139,8 @@ pub(super) unsafe extern "C" fn uapi16_manifest_writer_finish(
 /// - EEXIST (UAPI16_ERROR_EXISTS): Another file with the name given to
 ///   uapi16_manifest_writer_create_at() was created in the meantime.
 /// - ENOENT (UAPI16_ERROR_MISSING_PARENT): Files were added below a
-///   directory that was not added itself, and the features of the manifest
-///   need its file object.
+///   directory that was not added itself, the manifest is complete, and the
+///   features of the manifest need its file object.
 /// - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): Files were added below a file
 ///   that is not a directory.
 /// - EBADMSG (UAPI16_ERROR_MANIFEST): A file object is out of place in the

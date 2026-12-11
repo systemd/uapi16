@@ -21,12 +21,13 @@ use crate::sys::NewFile;
 use crate::tree::Failure;
 use crate::verify::{NoVerifier, SignatureVerifier, Untaken, WriterVerifier};
 use crate::walk::{Add, AddFlags, Omitted, Walker, STEP_BUDGET};
-use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD_SIZE};
+use crate::{Complete, Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD_SIZE};
 
 /// How to write the manifest of a tree of files on the host: the features
-/// it records and whether a new file is synced. [`ManifestOptions::new`]
-/// gives the default features of the specification, [`Features::DEFAULT`].
-/// The manifest lists its file objects in the code point order, and
+/// it records, which files of the tree it lists and whether a new file is
+/// synced. [`ManifestOptions::new`] gives the default features of the
+/// specification, [`Features::DEFAULT`], and a manifest that lists every
+/// file. The manifest lists its file objects in the code point order, and
 /// declares it.
 ///
 /// [`ManifestOptions::create_at`] writes a manifest to a new file, and
@@ -112,6 +113,7 @@ use crate::{Features, FileObject, Order, RootObject, SignatureObject, MAX_RECORD
 #[derive(Clone, Debug)]
 pub struct ManifestOptions {
     pub(crate) features: Features,
+    complete: Complete,
     sync: bool,
 }
 
@@ -132,6 +134,7 @@ impl ManifestOptions {
     pub fn new() -> ManifestOptions {
         ManifestOptions {
             features: Features::DEFAULT,
+            complete: Complete::Yes,
             sync: false,
         }
     }
@@ -139,6 +142,13 @@ impl ManifestOptions {
     /// The features to record, [`Features::DEFAULT`] unless set.
     pub fn features(&mut self, features: Features) -> &mut Self {
         self.features = features;
+        self
+    }
+
+    /// Which files of the tree the manifest lists, [`Complete::Yes`] unless
+    /// set, see [`ManifestWriter`].
+    pub fn complete(&mut self, complete: Complete) -> &mut Self {
+        self.complete = complete;
         self
     }
 
@@ -200,10 +210,10 @@ impl ManifestOptions {
     /// A manifest that is written to `out`. Nothing is written to `out`
     /// before [`ManifestWriter::finish`], or before
     /// [`ManifestWriter::finish_signed_part`], which writes the signed part,
-    /// and what that wrote stays there, whatever comes after. The manifest
-    /// is complete once `finish()` returns. A manifest that `finish()` fails
-    /// to write is incomplete, and readers refuse it, unless all it lacks is
-    /// the newline at its end.
+    /// and what that wrote stays there, whatever comes after. The whole
+    /// manifest is written once `finish()` returns. A manifest that
+    /// `finish()` fails to write is truncated, and readers refuse it, unless
+    /// all it lacks is the newline at its end.
     ///
     /// A manifest of a large tree takes room on disk while it is built, in
     /// one file in the directory `TMPDIR` names, or in /var/tmp where it
@@ -257,7 +267,7 @@ impl ManifestOptions {
     /// The walker of a manifest that keeps in `scratch` what does not fit
     /// into memory.
     fn walker(&self, scratch: Scratch) -> Walker {
-        let listing = Listing::new(self.features, Order::Codepoint, scratch);
+        let listing = Listing::new(self.features, Order::Codepoint, self.complete, scratch);
         Walker::new(self.features, listing)
     }
 
@@ -295,8 +305,8 @@ impl ManifestOptions {
         self.check()?;
         let (out, new_file) = create(dir, name, self.sync)?;
         let mut walker = self.walker(Scratch::beside(new_file.directory()));
-        // A file with a name of its own until it is complete is in the
-        // directory it is created in, which can be in the tree.
+        // A file with a name of its own until all of it is written is in
+        // the directory it is created in, which can be in the tree.
         let named = new_file.named_file().map_err(Failure::into_unnamed_error)?;
         if let Some((inode, file)) = named {
             walker.pass_over(inode, file);
@@ -366,6 +376,20 @@ impl Default for ManifestOptions {
 /// and [`ManifestWriter::finish`] fails with
 /// [`ErrorKind::MissingParent`] instead.
 ///
+/// The manifest lists the files of its tree that
+/// [`ManifestOptions::complete`] says, and declares that in its root,
+/// whatever the root that [`ManifestWriter::add_root`] adds declares of it,
+/// as it declares the code point order. With [`Complete::No`], a directory
+/// that files were added below and that was not added itself is left out
+/// instead of made up, and [`ManifestWriter::finish`] doesn't fail with
+/// [`ErrorKind::MissingParent`] for it. With [`Complete::NoDir`], the
+/// manifest lists no directory but the root: [`ManifestWriter::add_tree`]
+/// lists what is in the directories it walks, but not the directories, and
+/// [`ManifestWriter::add_object`] refuses a directory with
+/// [`ManifestProblem::DirectoryNotPermitted`].
+///
+/// [`ManifestProblem::DirectoryNotPermitted`]: crate::ManifestProblem::DirectoryNotPermitted
+///
 /// An add that fails leaves the writer as it was, as if the add had not
 /// been. A walk that fails is the one exception, see
 /// [`ManifestWriter::add_tree`]. A writer that is dropped before
@@ -379,7 +403,7 @@ pub struct ManifestWriter<W, V = NoVerifier> {
     walker: Walker,
     out: W,
     /// The file of [`ManifestOptions::create_at`], which gets its name once
-    /// the manifest is complete.
+    /// the whole manifest is written.
     new_file: Option<NewFile>,
     /// Whether [`ManifestWriter::add_tree`] walked a tree into the writer,
     /// which takes no other walk then.
@@ -720,7 +744,16 @@ impl<W: Write, V> ManifestWriter<W, V> {
     /// them.
     ///
     /// A file below `top` is listed as what it is: a regular file, a
-    /// directory, a symbolic link, a device node, a FIFO or a socket.
+    /// directory, a symbolic link, a device node, a FIFO or a socket. Where
+    /// the manifest lists no directory but the root, see
+    /// [`ManifestOptions::complete`], the walk goes into the directories and
+    /// lists what is in them, but not the directories, and it reads nothing
+    /// of a directory below `top` but its status and its entries: not its
+    /// extended attributes, its inode flags, its DOS attributes or the names
+    /// of its owners. So the walk doesn't fail where it can't read those,
+    /// nor does a graceful one leave out the directory with what is in it,
+    /// and no field of the directory counts in
+    /// [`ManifestReport::fields_omitted`].
     ///
     /// The walk does not leave the mount `top` is on unless `flags` has
     /// [`AddFlags::CROSS_MOUNTS`]. A mount point, a bind mount as well, is
@@ -873,10 +906,11 @@ impl<W: Write, V> ManifestWriter<W, V> {
     /// The root directory, as the root file object `root` of a caller
     /// describes it: its inode attributes, the identity of its file system,
     /// its window of validity, which is that of the whole manifest, and its
-    /// extension fields. The manifest records the features of the options and
-    /// declares the code point order, whatever order the root declares. A root
-    /// with other features than those of the options or the default ones,
-    /// which a root that lists none has, is refused with
+    /// extension fields. The manifest records the features of the options,
+    /// declares the code point order and lists the files the options say,
+    /// see [`ManifestOptions::complete`], whatever the root declares of
+    /// them. A root with other features than those of the options or the
+    /// default ones, which a root that lists none has, is refused with
     /// [`ManifestProblem::FieldNotPermitted`], and so is one with a GPT disk
     /// UUID, which a tree has none of. So the root that a
     /// [`Reader`](crate::Reader) read goes in as it is where the options
@@ -885,10 +919,10 @@ impl<W: Write, V> ManifestWriter<W, V> {
     /// of a feature the manifest does not record is refused. A root that is
     /// refused is not added, and the writer is as it was. The first root that
     /// is added says what the root is like, as for every directory, and the
-    /// window and the extension fields come from the root that has them. So
-    /// a root with a window or with extension fields that is added after
-    /// [`ManifestWriter::add_tree`] keeps what the walk read of the root.
-    /// Two roots compare as two adds of a name do, see [`ManifestWriter`].
+    /// window and the extension fields come from the root that has them. So a
+    /// root with a window or with extension fields that is added after
+    /// [`ManifestWriter::add_tree`] keeps what the walk read of the root. Two
+    /// roots compare as two adds of a name do, see [`ManifestWriter`].
     ///
     /// [`ManifestProblem::FieldNotPermitted`]: crate::ManifestProblem::FieldNotPermitted
     pub fn add_root(&mut self, root: &RootObject) -> Result<(), Error> {
@@ -989,10 +1023,10 @@ impl<W: Write, V> ManifestWriter<W, V> {
     /// directory, the file keeps the name, and this fails all the same.
     ///
     /// What the adds left open fails here: two files with one name, a
-    /// directory that is missing, see [`ManifestWriter`], a file that is
-    /// not a directory below which files were added, which is
-    /// [`ErrorKind::NotDirectory`], a record that is larger than
-    /// [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE), which is
+    /// directory that is missing from a complete manifest, see
+    /// [`ManifestWriter`], a file that is not a directory below which files
+    /// were added, which is [`ErrorKind::NotDirectory`], a record that is
+    /// larger than [`MAX_RECORD_SIZE`](crate::MAX_RECORD_SIZE), which is
     /// [`ErrorKind::TooLarge`], and what
     /// [`Writer::write_file`](crate::Writer::write_file) refuses of a file
     /// object of a caller where it comes.
@@ -1008,9 +1042,9 @@ impl<W: Write, V> ManifestWriter<W, V> {
     /// takes it, so a caller that keeps it passes a `&mut` of it, as the
     /// example does. Returns a writer that takes the signature objects of
     /// the manifest, and the report of what the manifest lists, which is the
-    /// one [`SignedManifestWriter::finish`] returns: a caller can refuse an
-    /// incomplete manifest by its counts before it signs it, such as one
-    /// that [`ManifestReport::entries_omitted`] says a graceful walk left
+    /// one [`SignedManifestWriter::finish`] returns: a caller can refuse a
+    /// manifest by its counts before it signs it, such as one that
+    /// [`ManifestReport::entries_omitted`] says a graceful walk left
     /// something out of.
     ///
     /// A signer takes the signed part in `tee`, makes its signatures over
@@ -1162,10 +1196,11 @@ impl<W: Write, V> ManifestWriter<W, V> {
     /// Drops the writer in a process that did not make it, such as the child
     /// of a fork() of a caller of the C API. Nothing changes for the process
     /// that made the writer, which has the writer still. Where the file of
-    /// [`ManifestOptions::create_at`] has a name until it is complete, the
-    /// name is left alone: that process removes it or gives the file its
-    /// own. The file the writer keeps on disk is closed and not emptied, as
-    /// with every writer that is dropped, so that process reads it still.
+    /// [`ManifestOptions::create_at`] has a name until all of it is
+    /// written, the name is left alone: that process removes it or gives
+    /// the file its own. The file the writer keeps on disk is closed and not
+    /// emptied, as with every writer that is dropped, so that process reads
+    /// it still.
     #[cfg(feature = "capi")]
     pub(crate) fn abandon(mut self) {
         if let Some(new_file) = self.new_file.take() {
@@ -1215,7 +1250,7 @@ fn failed(new_file: &Option<NewFile>, error: io::Error) -> io::Error {
 pub struct SignedManifestWriter<W, V = NoVerifier> {
     out: W,
     /// The file of [`ManifestOptions::create_at`], which gets its name once
-    /// the manifest is complete.
+    /// the whole manifest is written.
     new_file: Option<NewFile>,
     /// What puts together the records behind the signed part. It counts
     /// them on from the last file object.
@@ -1616,7 +1651,10 @@ impl ManifestReport {
     /// automount points of which the open file is to be read, those the
     /// walk may not open, list or read, and those whose extended
     /// attributes, inode flags or DOS attributes it may not read where the
-    /// manifest records them.
+    /// manifest records them, but no directory where the manifest lists
+    /// none. The manifest still declares what [`ManifestOptions::complete`]
+    /// says, so a caller that needs a complete manifest refuses one where
+    /// this is not 0.
     pub fn entries_omitted(&self) -> u64 {
         self.entries_omitted
     }
@@ -1733,6 +1771,55 @@ mod tests {
         tmp
     }
 
+    /// The options of a manifest writer say which files the manifest lists,
+    /// and the manifest declares that, whatever a root that is added says.
+    /// With `no` it lists what was added and nothing it would make up, and
+    /// with `no-dir` the walk lists what is in the directories and not the
+    /// directories, and a directory of a caller is refused. A reader reads
+    /// back what the options said.
+    #[test]
+    fn incomplete_manifests_of_trees() {
+        let tmp = tree("manifest-incomplete");
+        // A file of a caller below a directory that nothing adds.
+        let mut given = FileObject::new(testing::name("b/c"));
+        given.set_size(Some(0));
+        for (complete, names, directories) in [
+            (
+                Complete::Yes,
+                &["a", "a/file", "a/linked-too", "b", "b/c", "link", "linked"][..],
+                3,
+            ),
+            (
+                Complete::No,
+                &["a", "a/file", "a/linked-too", "b/c", "link", "linked"],
+                2,
+            ),
+            (Complete::NoDir, &["a/file", "a/linked-too", "b/c", "link", "linked"], 1),
+        ] {
+            for declared in [Complete::Yes, Complete::No, Complete::NoDir] {
+                let mut root = RootObject::default();
+                root.set_complete(declared);
+                let mut writer = ManifestOptions::new().complete(complete).open(Vec::new()).unwrap();
+                writer.add_root(&root).unwrap();
+                writer.add_object(&given).unwrap();
+                let writer = writer.add_tree(File::open(&tmp.0).unwrap(), AddFlags::NONE).unwrap();
+                let (out, report) = writer.finish().unwrap();
+                let whole = read_whole(&out).unwrap();
+                let listed: Vec<&str> = whole.objects.iter().map(|object| object.name().as_str()).collect();
+                assert_eq!((whole.root.complete(), listed.as_slice()), (complete, names));
+                assert_eq!((report.files(), report.directories()), (4, directories));
+            }
+        }
+        let mut writer = ManifestOptions::new()
+            .complete(Complete::NoDir)
+            .open(Vec::new())
+            .unwrap();
+        let mut directory = FileObject::new(testing::name("x"));
+        directory.set_inode_type(InodeType::Directory);
+        let e = writer.add_object(&directory).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::DirectoryNotPermitted));
+    }
+
     /// The root of a caller with the inode attributes `inode` in the file
     /// system `file_system`, which says nothing else.
     fn root_with(inode: &InodeAttributes, file_system: &FileSystemIdentity) -> RootObject {
@@ -1742,12 +1829,12 @@ mod tests {
         root
     }
 
-    /// A new manifest file appears once it is complete, as what the same
-    /// manifest written to a stream holds, and the file that comes back is
-    /// it. Until then nothing has its name, and the descriptor of the
+    /// A new manifest file appears once all of it is written, as what the
+    /// same manifest written to a stream holds, and the file that comes back
+    /// is it. Until then nothing has its name, and the descriptor of the
     /// directory need not stay open.
     #[test]
-    fn creates_the_file_once_complete() {
+    fn creates_the_file_once_written() {
         let tree = tree("manifest-create");
         let out = TempDir::new("manifest-create-out");
         let options = ManifestOptions::new();
@@ -2793,10 +2880,11 @@ mod tests {
     const NO_TMPFILE_DIR: &str = "UAPI16_TEST_NO_TMPFILE_DIR";
 
     /// A manifest that is created in the tree it lists, on a file system
-    /// without O_TMPFILE, has a name of its own until it is complete, which
-    /// the walk passes over. The test binary runs this test again in a user
-    /// and mount namespace from unshare(1), on a mount of fuse-overlayfs,
-    /// which has no O_TMPFILE. It is skipped where there is none.
+    /// without O_TMPFILE, has a name of its own until all of it is written,
+    /// which the walk passes over. The test binary runs this test again in a
+    /// user and mount namespace from unshare(1), on a mount of
+    /// fuse-overlayfs, which has no O_TMPFILE. It is skipped where there is
+    /// none.
     #[test]
     fn created_in_the_tree() {
         if let Some(dir) = std::env::var_os(NO_TMPFILE_DIR) {
@@ -2854,7 +2942,8 @@ mod tests {
     /// the inode numbers they have in their layers. So with each layer on
     /// a file system of its own, a manifest that is created in the tree,
     /// which is made in the upper layer and has a name of its own there
-    /// until it is complete, gets the number of a file of the lower one.
+    /// until all of it is written, gets the number of a file of the lower
+    /// one.
     /// The test binary runs this test again in a user and mount namespace
     /// from unshare(1), where the two layers are a tmpfs each. It is
     /// skipped where there is no fuse-overlayfs, and where no file has the
@@ -2983,7 +3072,7 @@ mod tests {
             .create_at(File::open(dir).unwrap(), Path::new("m"))
             .unwrap();
         // The inode the manifest is kept with, under the name it has until
-        // it is complete.
+        // all of it is written.
         let new_file = writer.new_file.as_ref().unwrap();
         let (inode, _) = new_file.named_file().unwrap().expect("fuse-overlayfs has no O_TMPFILE");
         let inode_of = |name: &str| {
@@ -3770,15 +3859,15 @@ mod tests {
             .collect()
     }
 
-    /// On FAT, which has no O_TMPFILE, a new manifest file has a name of
-    /// its own until it is complete and gets its own with RENAME_NOREPLACE,
-    /// and the scratch file goes to the directory for temporary files.
-    /// Where that is on FAT as well, as the tests on FAT have it, it gets a
-    /// name there that it loses right away. File objects that take more
-    /// room than the sort keeps in memory make it write runs to it. The
-    /// manifest is the one written to a stream, and nothing else is left
-    /// behind. FAT has a volume serial number and no UUID, which the walk of
-    /// a tree there leaves out and counts.
+    /// On FAT, which has no O_TMPFILE, a new manifest file has a name of its
+    /// own until all of it is written and gets its own with RENAME_NOREPLACE,
+    /// and the scratch file goes to the directory for temporary files. Where
+    /// that is on FAT as well, as the tests on FAT have it, it gets a name
+    /// there that it loses right away. File objects that take more room than
+    /// the sort keeps in memory make it write runs to it. The manifest is the
+    /// one written to a stream, and nothing else is left behind. FAT has a
+    /// volume serial number and no UUID, which the walk of a tree there
+    /// leaves out and counts.
     #[test]
     fn on_fat() {
         let Some(dir) = std::env::var_os(FAT_DIR) else {
@@ -3872,9 +3961,9 @@ mod tests {
     /// test takes O_TMPFILE away from the directory of the manifest, and
     /// then from every directory, which gives the scratch file a name in the
     /// directory for temporary files, which it loses at once. The new file
-    /// itself has no name until it is complete either way, and the two
-    /// manifests are one. It is skipped where the directory for temporary
-    /// files can't be opened.
+    /// itself has no name until all of it is written either way, and the
+    /// two manifests are one. It is skipped where the directory for
+    /// temporary files can't be opened.
     #[test]
     fn no_scratch_file_with_a_name_beside_a_manifest() {
         use crate::sys::faults::{inode_of, Call, Faults};
@@ -3952,15 +4041,15 @@ mod tests {
 
     /// A manifest lists none of the files it made itself. On a file system
     /// that keeps a file that was unlinked while it is open, the scratch
-    /// files of a manifest whose directory for temporary files is in the
-    /// tree it lists are in a directory of that tree, under the names the
-    /// file system gave them, where it has no O_TMPFILE, as NFS has none.
-    /// The walk passes over them, and over the manifest, which has a name
-    /// of its own there until it is complete. Nothing but the manifest is
-    /// left behind. The test binary runs this test again with that
-    /// directory as its directory for temporary files, where the manifest
-    /// is created as well. It is skipped unless the variable names a
-    /// directory of such a file system.
+    /// files of a manifest whose directory for temporary files is in the tree
+    /// it lists are in a directory of that tree, under the names the file
+    /// system gave them, where it has no O_TMPFILE, as NFS has none. The walk
+    /// passes over them, and over the manifest, which has a name of its own
+    /// there until all of it is written. Nothing but the manifest is left
+    /// behind. The test binary runs this test again with that directory as
+    /// its directory for temporary files, where the manifest is created as
+    /// well. It is skipped unless the variable names a directory of such a
+    /// file system.
     #[test]
     fn scratch_files_in_the_tree() {
         let Some(dir) = std::env::var_os(SILLY_RENAME_DIR) else {

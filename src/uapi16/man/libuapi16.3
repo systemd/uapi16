@@ -91,7 +91,7 @@ get and set the label, UUID and volume serial number of the root's file system
 get and set the GPT partition fields of a file object
 .TP
 .BR uapi16_file_object_set_features (3)
-get and set the features and the order of a manifest's root
+get and set the features, the order and the completeness of a manifest
 .TP
 .BR uapi16_file_object_check_validity (3)
 get, set and check the validity of a file object
@@ -249,7 +249,9 @@ A set of flags has a type of its own, such as
 .P
 A function that is given a value that this version of the library does not
 define, but that a later version can define, fails with EOPNOTSUPP: a
-feature, an order, a validity state, a flag or a bit.
+feature, an order, a value of
+.IR complete ,
+a validity state, a flag or a bit.
 So a program that was built with a later uapi16.h can tell a library that
 is too old from a call that is wrong.
 A value that no version accepts fails with

@@ -23,7 +23,7 @@ lexopt.workspace = true
 libc.workspace = true
 # Turns off what the terminal shows while the passphrase of a key is typed,
 # and waits for it to be typed, or for a signal. Makes the OUT of sign
-# without a name until it is complete, and gives it its name.
+# without a name until all of it is written, and gives it its name.
 rustix = { workspace = true, features = ["event", "fs", "pipe", "termios"] }
 uapi16 = { path = "../uapi16", version = "0.2.0" }
 

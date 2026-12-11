@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! A new file that gets its name only once it is complete: the OUT of
+//! A new file that gets its name only once all of it is written: the OUT of
 //! sign. It does what NewFile of uapi16 does for the new file of
 //! generate, behind ManifestOptions::create_at(), in fewer steps. The
 //! library has no public API for it, and sign writes the signed part of IN
@@ -27,7 +27,7 @@ use std::path::Path;
 use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, StatxFlags, CWD};
 use rustix::io::{retry_on_intr, Errno};
 
-/// A file that gets its name in its directory once it is complete, see
+/// A file that gets its name in its directory once all of it is written, see
 /// [`NewFile::create`] and [`NewFile::finish`]. One that is dropped before
 /// leaves nothing behind.
 pub(crate) struct NewFile {
@@ -57,9 +57,9 @@ impl NewFile {
         .union(Mode::ROTH)
         .union(Mode::WOTH);
 
-    /// A new file that gets the name `name` in the directory `dir` once it
-    /// is complete. Something that has the name already fails with EEXIST,
-    /// before the file is made.
+    /// A new file that gets the name `name` in the directory `dir` once all
+    /// of it is written. Something that has the name already fails with
+    /// EEXIST, before the file is made.
     pub(crate) fn create(dir: &Path, name: &Path) -> io::Result<NewFile> {
         let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let directory = retry_on_intr(|| rustix::fs::open(dir, flags, Mode::empty()))?;

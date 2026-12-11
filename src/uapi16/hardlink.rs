@@ -70,9 +70,9 @@
 //! of a block as well. A move to disk that fails gives back the blocks it
 //! took, and a table that is given up gives back all of its blocks.
 //!
-//! A group is kept until the manifest is complete, also once as many of
-//! its names came as its inode has. That costs room: the table grows by a
-//! few hundred bytes for every inode with several names. Giving the room
+//! A group is kept until the whole manifest is written, also once as many
+//! of its names came as its inode has. That costs room: the table grows by
+//! a few hundred bytes for every inode with several names. Giving the room
 //! back would split an inode into two groups with two tokens whenever the
 //! number of its names is wrong or changes while a tree is read, as with a
 //! rename into a directory that is still to come or with a file system that

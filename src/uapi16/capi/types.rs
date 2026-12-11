@@ -102,6 +102,25 @@ pub(super) enum uapi16_order_t {
     UAPI16_ORDER_CODEPOINT = 1,
 }
 
+/// Which files of its tree a manifest lists, as the field `complete` of its
+/// root declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u64)]
+pub(super) enum uapi16_complete_t {
+    /// The manifest lists every file of its tree ("yes"). This is the
+    /// default: uapi16_file_object_set_complete() removes the field with it,
+    /// and uapi16_file_object_complete() stores it for an object without the
+    /// field.
+    UAPI16_COMPLETE_YES = 0,
+    /// The manifest lists every file of its tree but the directories, and no
+    /// directory but the root ("no-dir").
+    UAPI16_COMPLETE_NO_DIR = 1,
+    /// The manifest may leave out any file of its tree but the root,
+    /// directories among them ("no"). A reader takes any other string as
+    /// UAPI16_COMPLETE_NO, as the specification asks.
+    UAPI16_COMPLETE_NO = 2,
+}
+
 /// uapi16_manifest_writer_add_tree() takes a set of these flags.
 #[derive(Clone, Copy, Debug)]
 #[repr(u64)]
@@ -114,7 +133,7 @@ pub(super) enum uapi16_add_flag_t {
     UAPI16_ADD_CROSS_MOUNTS = 1 << 0,
     /// Leave out the files that the walk cannot record, and count them in
     /// uapi16_manifest_report_entries_omitted(), instead of failing. A
-    /// directory is left out with everything below it, since a manifest never
+    /// directory is left out with everything below it, since the walk never
     /// lists a directory without its entries. The walk leaves out:
     ///
     /// - a file whose name a manifest cannot hold
@@ -140,6 +159,18 @@ pub(super) enum uapi16_add_flag_t {
     /// Any other error still fails the walk, such as EIO, or a file that was
     /// removed while the walk read its directory. So does an error at the root
     /// of the walk, which is never left out.
+    ///
+    /// In a manifest that lists no directory but the root, see
+    /// uapi16_manifest_options_set_complete(), the walk reads nothing of a
+    /// directory below its root but its status and its entries, so it leaves
+    /// out neither an automount point nor a directory whose extended
+    /// attributes, inode flags or DOS attributes it may not read.
+    ///
+    /// A manifest that the walk left files out of still declares what
+    /// uapi16_manifest_options_set_complete() set, by default that it lists
+    /// every file. A caller that needs a complete manifest must refuse one
+    /// from which the walk left out files, see
+    /// uapi16_manifest_report_entries_omitted().
     UAPI16_ADD_GRACEFUL = 1 << 1,
     /// Record only the features that the file systems of the walk provide.
     /// Without this flag, the walk fails with EOPNOTSUPP if the options
@@ -222,8 +253,9 @@ pub(super) enum uapi16_error_kind_t {
     /// A directory contains itself through a mount, such as a bind mount of
     /// one of its parents. The errno is ELOOP.
     UAPI16_ERROR_LOOP = 10,
-    /// Files were added below a directory that was not added itself, and the
-    /// features of the manifest need its file object. The errno is ENOENT.
+    /// Files were added below a directory that was not added itself, the
+    /// manifest is complete, and the features of the manifest need its file
+    /// object. The errno is ENOENT.
     UAPI16_ERROR_MISSING_PARENT = 11,
     /// A record is larger than UAPI16_RECORD_SIZE_MAX: a record that a reader
     /// reads, or the record that a writer would write, such as one with more
@@ -356,8 +388,11 @@ pub(super) enum uapi16_manifest_problem_t {
     UAPI16_MANIFEST_PROBLEM_INVALID_NAME = 17,
     /// Two objects have the same name ("duplicateName").
     UAPI16_MANIFEST_PROBLEM_DUPLICATE_NAME = 18,
-    /// A file object is out of place: its directory is not listed, or the
-    /// entries of its directory ended before it ("misplaced").
+    /// A file object is out of place: it is below one that is not a
+    /// directory, or, in a complete manifest, its directory is not listed or
+    /// the entries of its directory ended before it. In a manifest that is
+    /// not complete, see uapi16_file_object_complete(), it comes after file
+    /// objects below it ("misplaced").
     UAPI16_MANIFEST_PROBLEM_MISPLACED = 19,
     /// A file object comes after one that it sorts before, in the order that
     /// the manifest declares ("outOfOrder").
@@ -390,6 +425,10 @@ pub(super) enum uapi16_manifest_problem_t {
     UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE = 29,
     /// The field `extendedAttributes` is malformed ("extendedAttributes").
     UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,
+    /// A file object is a directory in a manifest that lists no directory
+    /// but the root, as its root declares with UAPI16_COMPLETE_NO_DIR
+    /// ("directoryNotPermitted").
+    UAPI16_MANIFEST_PROBLEM_DIRECTORY_NOT_PERMITTED = 31,
 }
 
 /// The read-only state of a file object, see
@@ -426,8 +465,8 @@ pub(super) enum uapi16_name_order_t {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u64)]
 pub(super) enum uapi16_read_t {
-    /// The reader has read and checked the trailer, and the input ended
-    /// after it. The manifest is complete, and the callbacks of the reader
+    /// The reader has read and checked the trailer, and the input ended after
+    /// it. So the manifest is not truncated, and the callbacks of the reader
     /// have received the whole signed part. If the reader has a verifier, the
     /// verifier accepted the manifest, see uapi16_reader_set_verifier().
     /// Every later call returns UAPI16_READ_END again.
@@ -1309,6 +1348,10 @@ impl uapi16_validity_t {
 /// uapi16_order_t, see cbindgen.toml.
 /// cbindgen:no-export
 pub(super) type OrderNumber = u64;
+/// A number of uapi16_complete_t as a caller passes it and gets it.
+/// uapi16.h has it as uapi16_complete_t.
+/// cbindgen:no-export
+pub(super) type CompleteNumber = u64;
 /// A number of uapi16_verdict_t as a verifier of a caller stores it: any
 /// number. uapi16.h has it as uapi16_verdict_t.
 /// cbindgen:no-export
@@ -1558,6 +1601,7 @@ impl From<ManifestProblem> for uapi16_manifest_problem_t {
             ManifestProblem::InvalidContents => UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS,
             ManifestProblem::InvalidSignature => UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE,
             ManifestProblem::InvalidExtendedAttributes => UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES,
+            ManifestProblem::DirectoryNotPermitted => UAPI16_MANIFEST_PROBLEM_DIRECTORY_NOT_PERMITTED,
         }
     }
 }
@@ -1792,6 +1836,36 @@ impl uapi16_order_t {
         all.find(|(c, _)| *c as OrderNumber == order)
             .map(|(_, rust)| rust)
             .ok_or_else(uapi16_error::unknown)
+    }
+}
+
+impl From<Complete> for uapi16_complete_t {
+    /// The number C has for what `complete` declares. The match has every
+    /// value, so one that is added does not build until it is here.
+    fn from(complete: Complete) -> uapi16_complete_t {
+        match complete {
+            Complete::Yes => uapi16_complete_t::UAPI16_COMPLETE_YES,
+            Complete::NoDir => uapi16_complete_t::UAPI16_COMPLETE_NO_DIR,
+            Complete::No => uapi16_complete_t::UAPI16_COMPLETE_NO,
+        }
+    }
+}
+
+impl uapi16_complete_t {
+    /// Every value, as C has it and as Rust has it.
+    pub(super) const ALL: [(uapi16_complete_t, Complete); 3] = [
+        (uapi16_complete_t::UAPI16_COMPLETE_YES, Complete::Yes),
+        (uapi16_complete_t::UAPI16_COMPLETE_NO_DIR, Complete::NoDir),
+        (uapi16_complete_t::UAPI16_COMPLETE_NO, Complete::No),
+    ];
+
+    /// What a caller in C passes as `complete`, a number of
+    /// uapi16_complete_t. Any other number fails, as a value of a later
+    /// library.
+    pub(super) fn rust_of(complete: CompleteNumber) -> Result<Complete, uapi16_error> {
+        let mut all = uapi16_complete_t::ALL.into_iter();
+        let found = all.find(|(c, _)| *c as CompleteNumber == complete);
+        found.map(|(_, rust)| rust).ok_or_else(uapi16_error::unknown)
     }
 }
 

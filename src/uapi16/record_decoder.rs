@@ -41,8 +41,8 @@ use crate::object::{
 use crate::strict::{self, FieldTable, Key, Members, ParseError, Skip, Strict};
 use crate::wipe::WipedString;
 use crate::{
-    Features, FilePath, Name, NameBuf, Order, Sha256, MANIFEST_MEDIA_TYPE, MAX_CONTENTS, SIGNATURE_MEDIA_TYPE,
-    TRAILER_MEDIA_TYPE, USER_NAMESPACE,
+    Complete, Features, FilePath, Name, NameBuf, Order, Sha256, MANIFEST_MEDIA_TYPE, MAX_CONTENTS,
+    SIGNATURE_MEDIA_TYPE, TRAILER_MEDIA_TYPE, USER_NAMESPACE,
 };
 
 /// The user and group ID that is -1 as an unsigned 32-bit integer,
@@ -309,6 +309,7 @@ impl FieldTable {
         Field::FsUuid,
         Field::FsLabel,
         Field::Order,
+        Field::Complete,
         Field::Features,
         Field::ValidSinceUsec,
         Field::ValidUntilUsec,
@@ -349,6 +350,8 @@ struct Draft {
     gpt_disk_uuid: Option<Uuid>,
     /// `order`.
     order: Option<Order>,
+    /// `complete`.
+    complete: Option<Complete>,
     /// `features`.
     features: Option<Features>,
     /// The first field the record has that only the root file object may
@@ -403,6 +406,7 @@ impl Draft {
             file_system: FileSystemIdentity::default(),
             gpt_disk_uuid: None,
             order: None,
+            complete: None,
             features: None,
             root_only_field: None,
             vacant: Vacant::NONE,
@@ -452,6 +456,7 @@ impl Draft {
             file_system: self.file_system,
             gpt_disk_uuid: self.gpt_disk_uuid,
             order: self.order,
+            complete: self.complete.unwrap_or_default(),
             features: self.features.unwrap_or(Features::DEFAULT),
             validity_window: self.object.validity_window(),
             extensions: self.object.take_extensions(),
@@ -1837,6 +1842,13 @@ impl<'a> RecordDecoder<'a> {
         self.string(field, value).and_then(|value| Order::declared(&value))
     }
 
+    /// What `value`, the value of `complete`, declares. A string the
+    /// specification does not have declares the manifest incomplete, as it
+    /// asks.
+    fn complete<T>(&mut self, field: Field, value: Value<'a, T>) -> Option<Complete> {
+        self.string(field, value).map(|value| Complete::declared(&value))
+    }
+
     /// Takes `value`, which is not null, as the value of `field` into
     /// `draft`: one of the fields of a file object or of the root file
     /// object that hold no array and no object.
@@ -1927,6 +1939,10 @@ impl<'a> RecordDecoder<'a> {
             Field::Order => {
                 draft.root_only_field.get_or_insert(field);
                 draft.order = self.order(field, value);
+            }
+            Field::Complete => {
+                draft.root_only_field.get_or_insert(field);
+                draft.complete = self.complete(field, value);
             }
             Field::Sha256 => object.put_sha256(self.sha256(field, value)),
             Field::ValidSinceUsec => {
@@ -3348,6 +3364,8 @@ mod tests {
         for (record, field) in [
             (r#"{"name":"x","order":"codepoint"}"#, Field::Order),
             (r#"{"name":"x","order":"later"}"#, Field::Order),
+            (r#"{"name":"x","complete":"no"}"#, Field::Complete),
+            (r#"{"name":"x","complete":"yes"}"#, Field::Complete),
             (r#"{"name":"x","features":[]}"#, Field::Features),
             (r#"{"name":"x","fsLabel":"ESP"}"#, Field::FsLabel),
             (r#"{"name":"x","fatSerial":"1234-ABCD"}"#, Field::FatSerial),
@@ -3368,6 +3386,52 @@ mod tests {
                 record
             );
         }
+    }
+
+    /// `complete` declares which files the manifest lists: one of the values
+    /// of the specification, `no` for any other string, as it asks, and
+    /// `yes` where it is null, as where the root has no such field. Any value
+    /// but a string is refused.
+    #[test]
+    fn completeness() {
+        let root = |value: &str| {
+            let record = format!(
+                r#"{{"mediaType":"application/vnd.uapi.16.manifest","complete":{}}}"#,
+                value
+            );
+            RecordDecoder::root(&record)
+        };
+        for (value, complete) in [
+            (r#""yes""#, Complete::Yes),
+            (r#""no-dir""#, Complete::NoDir),
+            (r#""no""#, Complete::No),
+            (r#""later""#, Complete::No),
+            (r#""Yes""#, Complete::No),
+            (r#""""#, Complete::No),
+            ("null", Complete::Yes),
+        ] {
+            assert_eq!(root(value).unwrap().complete, complete, "{}", value);
+        }
+        for value in ["true", "0", "[]", r#"["yes"]"#, r#"{"complete":"yes"}"#] {
+            let e = root(value).unwrap_err();
+            assert_eq!(
+                (e.kind(), e.field()),
+                (
+                    ErrorKind::Manifest(ManifestProblem::WrongFieldType),
+                    Some(Field::Complete)
+                ),
+                "{}",
+                value
+            );
+            assert_eq!(
+                e.to_string(),
+                "manifest record 0: 'complete' is not a string",
+                "{}",
+                value
+            );
+        }
+        // Null is no field, also on another file object.
+        assert_eq!(object(r#"{"name":"x","complete":null}"#).name(), "x");
     }
 
     #[test]
@@ -4198,6 +4262,7 @@ mod tests {
             | Field::FsUuid
             | Field::FsLabel
             | Field::Order
+            | Field::Complete
             | Field::Features
             | Field::Contents
             | Field::Sha256

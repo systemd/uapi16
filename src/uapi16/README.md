@@ -3,10 +3,12 @@
 uapi16 reads, checks and writes [UAPI.16 file manifests][spec].
 
 A file manifest describes a tree of files. It is a JSON text sequence as
-RFC 7464 defines it. The first object describes the root of the tree. An
-object for every file follows, with its name, its type, its size, its
-hash, its owner, its mode and its modification time. Signature objects
-can follow the file objects, and a trailer object ends the manifest.
+RFC 7464 defines it. The first object describes the root of the tree,
+and says whether the manifest lists every file of it. An object for each
+file that the manifest lists follows, with its name, its type, its size,
+its hash, its owner, its mode and its modification time. Signature
+objects can follow the file objects, and a trailer object ends the
+manifest.
 
 uapi16 can:
 
@@ -28,8 +30,9 @@ A manifest is read one record at a time. Memory use does not grow with
 the size of the manifest. Building a large manifest takes room on disk
 instead of memory.
 
-Two checks are up to the caller: whether a manifest declares the order
-of its file objects (RootObject::order) and whether an object may be
+Three checks are up to the caller: whether a manifest declares the
+order of its file objects (RootObject::order), whether it lists every
+file of its tree (RootObject::complete) and whether an object may be
 used at a given time (check_validity).
 
 Signature objects are read and written, but not verified or made: the
@@ -79,7 +82,7 @@ let (_, report) = writer.add_tree(&esp, AddFlags::NONE)?.finish()?;
 println!("{} files, {} bytes", report.files(), report.bytes());
 ```
 
-The new file appears once the manifest is complete.
+The new file appears once the whole manifest is written.
 examples/mkmanifest.rs is a program that does this for the directory
 and the file it is given:
 
@@ -113,7 +116,10 @@ examples/ has eight programs that use it:
 - build.c copies a tree into an image and writes the manifest of the
   image while it does.
 - assemble.c builds an image from a manifest and the files next to it,
-  which it opens and hashes itself, as the sources of each file say.
+  which it opens and hashes itself, as the sources of each file say. As
+  the specification asks of a tool that builds a file system, it refuses
+  a manifest that does not declare the code point order or that is not
+  complete.
 - sorted.c writes a manifest record by record, in the order of the
   manifest.
 - signed.c writes a manifest with a signature object over what the

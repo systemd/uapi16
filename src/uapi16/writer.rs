@@ -84,7 +84,7 @@ impl FailedWrite {
 /// [`Writer::begin`] writes the root file object, [`Writer::write_file`] the
 /// file objects, [`Writer::write_signature`] the signature objects after them
 /// and [`Writer::finish`] the trailer object. A manifest without its
-/// trailer is one a reader takes as incomplete, so a writer that is
+/// trailer is one a reader takes as truncated, so a writer that is
 /// dropped before it finished leaves nothing that passes for a manifest.
 ///
 /// Every object is one record of the JSON text sequence: a record
@@ -102,14 +102,16 @@ impl FailedWrite {
 /// `\u0080` to `\u009f`, also in the text of an extension value. A terminal
 /// takes them as commands, and a manifest can end up on one.
 ///
-/// The root file object says what the manifest records in `features` and
-/// which order it lists its file objects in in `order`. The writer checks
-/// every object against them as a [`Reader`] does: an object
-/// has no fields of features the manifest does not record, it comes right
-/// after the object of its directory, and it keeps to the order. It checks
-/// what an object is itself as a reader does too: the fields its inode
-/// type permits, the value of every field and every string it writes, and
-/// the fields against each other. An object with more than one fault is
+/// The root file object says what the manifest records in `features`,
+/// which order it lists its file objects in in `order` and which files it
+/// lists in `complete`. The writer checks every object against them as a
+/// [`Reader`] does: an object has no fields of features the manifest does
+/// not record, it comes right after the object of its directory, or, in a
+/// manifest that is not complete, with the other objects below a directory
+/// that the manifest leaves out, and it keeps to the order. It checks what
+/// an object is itself as a reader does too: the fields its inode type
+/// permits, the value of every field and every string it writes, and the
+/// fields against each other. An object with more than one fault is
 /// refused for the one a reader finds first. The one fault a reader does
 /// not find is an encoding that is not in lower case: a reader lowers its
 /// case, and the writer refuses it. No record is larger than
@@ -126,25 +128,27 @@ impl FailedWrite {
 /// A new root file object, [`RootObject::default`], records the default
 /// features and declares the code point order. One without an order makes
 /// a manifest that declares none, whose file objects come in the order the
-/// writer is given them.
+/// writer is given them. One that declares the manifest incomplete, see
+/// [`RootObject::complete`], lets the writer write file objects without
+/// the objects of their directories.
 ///
 /// The writer leaves out what the manifest says without it: where the
 /// manifest records them, a flag that is cleared, `readOnly` of false,
-/// `gptFlags` of 0 and extended attributes there are none of, and
-/// `features` if they are the default ones. It leaves out the hash of no
-/// data next to the size 0, as the specification recommends. Without an
-/// encoding the specification says that the encoded size and hash should
-/// not be there. The writer leaves them out next to the original ones, and
-/// writes one that is the only statement of the size or the hash: written
-/// as the original size or hash it would come back as another field, and
-/// left out it would be lost. The writer also leaves out every field a
-/// [`Reader`] filled in, see [`FilledIn`]. So what a reader
-/// returns can be written back with the root file object it read. A record
-/// close to [`MAX_RECORD_SIZE`] can grow past it on the way back, as the
-/// writer writes some values in another form than a manifest may have them
-/// in: a UUID with its hyphens, the value of an extended attribute as text
-/// where it can, and delete and the control characters of C1 as escapes.
-/// The writer refuses such a record.
+/// `gptFlags` of 0 and extended attributes there are none of, `features` if
+/// they are the default ones, and `complete` of `yes`. It leaves out the
+/// hash of no data next to the size 0, as the specification recommends.
+/// Without an encoding the specification says that the encoded size and hash
+/// should not be there. The writer leaves them out next to the original
+/// ones, and writes one that is the only statement of the size or the hash:
+/// written as the original size or hash it would come back as another field,
+/// and left out it would be lost. The writer also leaves out every field a
+/// [`Reader`] filled in, see [`FilledIn`]. So what a reader returns can be
+/// written back with the root file object it read. A record close to
+/// [`MAX_RECORD_SIZE`] can grow past it on the way back, as the writer
+/// writes some values in another form than a manifest may have them in: a
+/// UUID with its hyphens, the value of an extended attribute as text where
+/// it can, and delete and the control characters of C1 as escapes. The
+/// writer refuses such a record.
 ///
 /// ```
 /// use uapi16::{FileObject, NameBuf, Object, Reader, RootObject, Writer};

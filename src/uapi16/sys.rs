@@ -1656,7 +1656,7 @@ impl fmt::Display for TemporaryNameError {
 impl std::error::Error for TemporaryNameError {}
 
 /// A file a manifest is written to, which gets its name in a directory once
-/// the manifest is complete. Until then it has no name. Where the file
+/// the whole manifest is written. Until then it has no name. Where the file
 /// system cannot make a file without one, it has a name nobody can guess,
 /// which it loses when it is dropped.
 #[derive(Debug)]
@@ -1789,15 +1789,15 @@ impl NewFile {
         }
     }
 
-    /// Makes a file that gets the name `name` once it is complete, below the
-    /// directory `dir`. The file goes into the directory the name is in,
-    /// which is `dir` itself where the name has one component, and which is
-    /// opened one component at a time otherwise, none of them through a
-    /// symbolic link, see [`NewFile::open_parent`]. Something that has the
-    /// name already fails with EEXIST. A name that names no file below a
-    /// directory fails with EINVAL, see [`NewFile::split`], a symbolic link
-    /// on the way with ELOOP, and anything else on the way that is no
-    /// directory with ENOTDIR. A `dir` that is no descriptor fails with
+    /// Makes a file that gets the name `name` once all of it is written,
+    /// below the directory `dir`. The file goes into the directory the name
+    /// is in, which is `dir` itself where the name has one component, and
+    /// which is opened one component at a time otherwise, none of them
+    /// through a symbolic link, see [`NewFile::open_parent`]. Something that
+    /// has the name already fails with EEXIST. A name that names no file
+    /// below a directory fails with EINVAL, see [`NewFile::split`], a
+    /// symbolic link on the way with ELOOP, and anything else on the way that
+    /// is no directory with ENOTDIR. A `dir` that is no descriptor fails with
     /// EBADF, also AT_FDCWD. Where `sync` is true, the file is synced as it
     /// gets its name, see [`NewFile::link`]. An error says which file it is
     /// of.
@@ -1862,8 +1862,8 @@ impl NewFile {
             None => itself()?,
         };
         let name = CString::new(file_name).map_err(|_| Errno::INVAL)?;
-        // Something that has the name fails now and not once the manifest
-        // is complete. Giving the file its name checks again.
+        // Something that has the name fails now and not once the whole
+        // manifest is written. Giving the file its name checks again.
         let found = retry_on_intr(|| {
             rustix::fs::statx(&directory, name.as_c_str(), AtFlags::SYMLINK_NOFOLLOW, StatxFlags::TYPE)
         });

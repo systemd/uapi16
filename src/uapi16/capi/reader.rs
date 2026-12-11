@@ -25,11 +25,11 @@ use super::*;
 /// returning them.
 ///
 /// The library does not verify signatures itself. Until a read returns
-/// UAPI16_READ_END, the manifest may be incomplete. A caller that needs a
+/// UAPI16_READ_END, the manifest may be truncated. A caller that needs a
 /// signed manifest must set a verifier with uapi16_reader_set_verifier().
-/// With a verifier, UAPI16_READ_END means that the manifest is complete and
-/// that the verifier accepted it. Without one, it means only that the
-/// manifest is complete, and a manifest that ends without
+/// With a verifier, UAPI16_READ_END means that the manifest is not
+/// truncated and that the verifier accepted it. Without one, it means only
+/// that the manifest is not truncated, and a manifest that ends without
 /// UAPI16_READ_SIGNATURES_BEGIN has no signature objects.
 ///
 /// As the reader reads the signed part of the manifest, the bytes that its
@@ -81,7 +81,7 @@ use super::*;
 ///
 /// The following program prints the number of regular files that a
 /// manifest lists, and the sum of the sizes that the manifest records for
-/// them. It sets no verifier, so it reads any complete manifest, signed or
+/// them. It sets no verifier, so it reads any valid manifest, signed or
 /// not.
 ///
 /// ```c
@@ -201,7 +201,7 @@ enum Stage {
     /// it or passes over it, which is when the verifier judges it: the
     /// call that consumes it runs the callback, as for every other one.
     Signatures(Option<SignatureObject>),
-    /// The trailer was read, so the manifest is complete.
+    /// The trailer was read, so the manifest is not truncated.
     End,
     /// A call failed to read an object. The reader takes nothing more.
     Failed,
@@ -992,6 +992,27 @@ pub(super) unsafe extern "C" fn uapi16_reader_root(
 /// so a caller that builds a tree from the file objects must detect them
 /// itself, or refuse a manifest whose root declares no order, see
 /// uapi16_file_object_order().
+///
+/// A manifest whose root declares that it is not complete, see
+/// uapi16_file_object_complete(), may leave out the file objects of
+/// directories, and lists the file objects below such a directory
+/// together. The reader takes a file object that is not in a directory
+/// whose entries it is reading as one in a directory that the manifest
+/// leaves out. It still fails with EBADMSG for a file object below one that
+/// is not a directory and that comes right before it, for one that comes
+/// right after file objects below it, and, if the root declares
+/// UAPI16_COMPLETE_NO_DIR, for a directory. In a manifest that declares an
+/// order, it also detects those where other file objects come between, and
+/// the file objects of a directory that are not together, such as `a/y`
+/// after `a/x` and `b`. In a manifest that declares no order, it detects
+/// neither, just as it does not detect every duplicate name. A file object
+/// below a directory that the manifest lists, but not among the file
+/// objects that follow it right away, then does not inherit the window of
+/// validity or the revocation of that directory, see
+/// uapi16_file_object_check_validity(). A caller that needs the file
+/// objects of a directory together, or that relies on the windows or the
+/// revocations of directories, must refuse such a manifest if its root
+/// declares no order.
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_reader_next(

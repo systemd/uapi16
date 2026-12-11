@@ -128,9 +128,10 @@
  *
  * A function that is given a value that this version of the library does
  * not define, but that a later version can define, fails with EOPNOTSUPP:
- * a feature, an order, a validity state, a flag or a bit. So a program that
- * was built with a later uapi16.h can tell a library that is too old from
- * a call that is wrong. A value that no version accepts fails with EINVAL.
+ * a feature, an order, a value of `complete`, a validity state, a flag or a
+ * bit. So a program that was built with a later uapi16.h can tell a
+ * library that is too old from a call that is wrong. A value that no
+ * version accepts fails with EINVAL.
  *
  * uapi16_source_t, which the library fills, and uapi16_verifier_ops_t,
  * which it reads, do not contain their size. Instead, the caller passes
@@ -513,6 +514,42 @@ typedef uint64_t uapi16_order_t;
 #endif // __cplusplus
 
 /**
+ * Which files of its tree a manifest lists, as the field `complete` of its
+ * root declares.
+ */
+enum uapi16_complete_t
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint64_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+        /**
+         * The manifest lists every file of its tree ("yes"). This is the
+         * default: uapi16_file_object_set_complete() removes the field with it,
+         * and uapi16_file_object_complete() stores it for an object without the
+         * field.
+         */
+        UAPI16_COMPLETE_YES = 0,
+        /**
+         * The manifest lists every file of its tree but the directories, and no
+         * directory but the root ("no-dir").
+         */
+        UAPI16_COMPLETE_NO_DIR = 1,
+        /**
+         * The manifest may leave out any file of its tree but the root,
+         * directories among them ("no"). A reader takes any other string as
+         * UAPI16_COMPLETE_NO, as the specification asks.
+         */
+        UAPI16_COMPLETE_NO = 2,
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum uapi16_complete_t uapi16_complete_t;
+#else
+typedef uint64_t uapi16_complete_t;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+
+/**
  * uapi16_manifest_writer_add_tree() takes a set of these flags.
  */
 enum uapi16_add_flag_t
@@ -531,7 +568,7 @@ enum uapi16_add_flag_t
         /**
          * Leave out the files that the walk cannot record, and count them in
          * uapi16_manifest_report_entries_omitted(), instead of failing. A
-         * directory is left out with everything below it, since a manifest never
+         * directory is left out with everything below it, since the walk never
          * lists a directory without its entries. The walk leaves out:
          *
          * - a file whose name a manifest cannot hold
@@ -557,6 +594,18 @@ enum uapi16_add_flag_t
          * Any other error still fails the walk, such as EIO, or a file that was
          * removed while the walk read its directory. So does an error at the root
          * of the walk, which is never left out.
+         *
+         * In a manifest that lists no directory but the root, see
+         * uapi16_manifest_options_set_complete(), the walk reads nothing of a
+         * directory below its root but its status and its entries, so it leaves
+         * out neither an automount point nor a directory whose extended
+         * attributes, inode flags or DOS attributes it may not read.
+         *
+         * A manifest that the walk left files out of still declares what
+         * uapi16_manifest_options_set_complete() set, by default that it lists
+         * every file. A caller that needs a complete manifest must refuse one
+         * from which the walk left out files, see
+         * uapi16_manifest_report_entries_omitted().
          */
         UAPI16_ADD_GRACEFUL = (1 << 1),
         /**
@@ -674,8 +723,9 @@ enum uapi16_error_kind_t
          */
         UAPI16_ERROR_LOOP = 10,
         /**
-         * Files were added below a directory that was not added itself, and the
-         * features of the manifest need its file object. The errno is ENOENT.
+         * Files were added below a directory that was not added itself, the
+         * manifest is complete, and the features of the manifest need its file
+         * object. The errno is ENOENT.
          */
         UAPI16_ERROR_MISSING_PARENT = 11,
         /**
@@ -902,8 +952,11 @@ enum uapi16_manifest_problem_t
          */
         UAPI16_MANIFEST_PROBLEM_DUPLICATE_NAME = 18,
         /**
-         * A file object is out of place: its directory is not listed, or the
-         * entries of its directory ended before it ("misplaced").
+         * A file object is out of place: it is below one that is not a
+         * directory, or, in a complete manifest, its directory is not listed or
+         * the entries of its directory ended before it. In a manifest that is
+         * not complete, see uapi16_file_object_complete(), it comes after file
+         * objects below it ("misplaced").
          */
         UAPI16_MANIFEST_PROBLEM_MISPLACED = 19,
         /**
@@ -959,6 +1012,12 @@ enum uapi16_manifest_problem_t
          * The field `extendedAttributes` is malformed ("extendedAttributes").
          */
         UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,
+        /**
+         * A file object is a directory in a manifest that lists no directory
+         * but the root, as its root declares with UAPI16_COMPLETE_NO_DIR
+         * ("directoryNotPermitted").
+         */
+        UAPI16_MANIFEST_PROBLEM_DIRECTORY_NOT_PERMITTED = 31,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -1041,8 +1100,8 @@ enum uapi16_read_t
 #endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
  {
         /**
-         * The reader has read and checked the trailer, and the input ended
-         * after it. The manifest is complete, and the callbacks of the reader
+         * The reader has read and checked the trailer, and the input ended after
+         * it. So the manifest is not truncated, and the callbacks of the reader
          * have received the whole signed part. If the reader has a verifier, the
          * verifier accepted the manifest, see uapi16_reader_set_verifier().
          * Every later call returns UAPI16_READ_END again.
@@ -1568,12 +1627,12 @@ typedef struct uapi16_error uapi16_error;
  *
  * The root is the file object with the empty name. It is a directory.
  * Besides its own attributes, the root holds the features that the
- * manifest records and the order of its file objects, see
- * uapi16_file_object_set_features(3), the label, UUID and volume serial
- * number of the file system, see uapi16_file_object_set_fs_label(3), and
- * the disk UUID of a GPT partition table. It has no size, no hash, no
- * target, no device numbers, no inode token, no DOS attributes and no
- * partition fields.
+ * manifest records, the order of its file objects and which files of its
+ * tree it lists, see uapi16_file_object_set_features(3), the label, UUID
+ * and volume serial number of the file system, see
+ * uapi16_file_object_set_fs_label(3), and the disk UUID of a GPT partition
+ * table. It has no size, no hash, no target, no device numbers, no inode
+ * token, no DOS attributes and no partition fields.
  *
  * A setter stores what it is given, and checks only its arguments. A
  * writer checks the whole object when it writes it. A reader also fills in
@@ -1611,8 +1670,9 @@ typedef struct uapi16_file_object uapi16_file_object;
  * Summary: create and set the options of a manifest writer
  *
  * A uapi16_manifest_options holds the options of a manifest writer: the
- * features that the manifest records, and whether the writer syncs a new
- * file. uapi16_manifest_options_new() creates options, and
+ * features that the manifest records, which files of its tree it lists,
+ * and whether the writer syncs a new file. uapi16_manifest_options_new()
+ * creates options, and
  * uapi16_manifest_options_free() frees them. A writer copies the options
  * that it is created with.
  *
@@ -1748,11 +1808,11 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * returning them.
  *
  * The library does not verify signatures itself. Until a read returns
- * UAPI16_READ_END, the manifest may be incomplete. A caller that needs a
+ * UAPI16_READ_END, the manifest may be truncated. A caller that needs a
  * signed manifest must set a verifier with uapi16_reader_set_verifier().
- * With a verifier, UAPI16_READ_END means that the manifest is complete and
- * that the verifier accepted it. Without one, it means only that the
- * manifest is complete, and a manifest that ends without
+ * With a verifier, UAPI16_READ_END means that the manifest is not
+ * truncated and that the verifier accepted it. Without one, it means only
+ * that the manifest is not truncated, and a manifest that ends without
  * UAPI16_READ_SIGNATURES_BEGIN has no signature objects.
  *
  * As the reader reads the signed part of the manifest, the bytes that its
@@ -1804,7 +1864,7 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  *
  * The following program prints the number of regular files that a
  * manifest lists, and the sum of the sizes that the manifest records for
- * them. It sets no verifier, so it reads any complete manifest, signed or
+ * them. It sets no verifier, so it reads any valid manifest, signed or
  * not.
  *
  * ```c
@@ -2445,8 +2505,9 @@ extern "C" {
 #endif // __cplusplus
 
 /**
- * uapi16_manifest_options_new() creates options with the default features
- * and with syncing off, and stores them in `*ret_options`. The default
+ * uapi16_manifest_options_new() creates options with the default features,
+ * for a manifest that lists every file of its tree and with syncing off,
+ * and stores them in `*ret_options`. The default
  * features are those of a manifest that lists none: UAPI16_FEATURE_MODE,
  * UAPI16_FEATURE_UID, UAPI16_FEATURE_GID, UAPI16_FEATURE_SIZE,
  * UAPI16_FEATURE_SHA256, UAPI16_FEATURE_SYMLINK, UAPI16_FEATURE_DEVICE and
@@ -2511,6 +2572,31 @@ int uapi16_manifest_options_add_feature(uapi16_manifest_options *options,
 UAPI16_NODISCARD
 int uapi16_manifest_options_remove_feature(uapi16_manifest_options *options,
                                            uapi16_feature_t feature);
+
+/**
+ * uapi16_manifest_options_set_complete() sets the completeness of the
+ * manifest to `complete`, see uapi16_complete_t. By default the manifest
+ * lists every file of its tree, UAPI16_COMPLETE_YES. The writer declares
+ * it in the root that it writes, whatever the root that
+ * uapi16_manifest_writer_add_object() adds declares, as it declares the
+ * code point order. With UAPI16_COMPLETE_NO, a directory that files were
+ * added below, and that was not added itself, is left out instead of made
+ * up, and uapi16_manifest_writer_finish() does not fail with ENOENT for it.
+ * With UAPI16_COMPLETE_NO_DIR, the manifest lists no directory but the
+ * root: uapi16_manifest_writer_add_tree() adds what is in the directories
+ * that it walks, but not the directories, and
+ * uapi16_manifest_writer_add_object() refuses a directory with EBADMSG.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EOPNOTSUPP: `complete` is a value that this version of the library
+ *   does not define.
+ */
+UAPI16_NODISCARD
+int uapi16_manifest_options_set_complete(uapi16_manifest_options *options,
+                                         uapi16_complete_t complete);
 
 /**
  * uapi16_manifest_options_set_sync() sets whether
@@ -2590,8 +2676,8 @@ int uapi16_manifest_writer_create_at(const uapi16_manifest_options *options,
  * uapi16_manifest_writer_finish_signed_part(),
  * uapi16_manifest_writer_finish() or
  * uapi16_manifest_writer_finish_unsigned(), and never removes what it has
- * written. The manifest is complete once uapi16_manifest_writer_finish()
- * returns 0.
+ * written. The whole manifest is written once
+ * uapi16_manifest_writer_finish() returns 0.
  *
  * The writer uses `fd` until uapi16_manifest_writer_free() returns, and
  * never closes it. The caller must keep `fd` open until then. The options
@@ -2622,12 +2708,13 @@ int uapi16_manifest_writer_open(const uapi16_manifest_options *options,
  * The file object with the empty name is the root. It describes the root
  * directory and its file system, and when the manifest may be used: the
  * window of validity of the root applies to the whole manifest. The
- * manifest records the features of the options, and declares the code
- * point order, whatever order the root declares. The writer refuses a root
- * whose features are neither those of the options nor the default ones (a
- * root that lists no features has the default ones), and a root with a GPT
- * disk UUID. So the root of a reader can be added unchanged if the options
- * record its features.
+ * manifest records the features of the options, declares the code point
+ * order and lists the files that the options say, see
+ * uapi16_manifest_options_set_complete(), whatever the root declares of
+ * them. The writer refuses a root whose features are neither those of the
+ * options nor the default ones (a root that lists no features has the
+ * default ones), and a root with a GPT disk UUID. So the root of a reader
+ * can be added unchanged if the options record its features.
  *
  * When a directory is added more than once, the first file object
  * describes it, except for the window of validity and the extension
@@ -2691,7 +2778,14 @@ int uapi16_manifest_writer_add_object(uapi16_manifest_writer *writer,
  * needs O_EMPTYPATH or a mounted /proc. The walk reads the extended
  * attributes of some files through /proc, which must be the proc file
  * system of the kernel. The walk skips the files that the writer itself
- * created.
+ * created. If the options declare UAPI16_COMPLETE_NO_DIR, see
+ * uapi16_manifest_options_set_complete(), the walk adds no directory below
+ * `top`, and reads nothing of one but its status and its entries: not its
+ * extended attributes, its inode flags, its DOS attributes or the names of
+ * its owners. So the walk does not fail, and a walk with
+ * UAPI16_ADD_GRACEFUL does not leave the directory out, where it cannot
+ * read those, and no field of the directory counts in
+ * uapi16_manifest_report_fields_omitted().
  *
  * A walk that fails ends the writer, unlike any other add, since a walk
  * cannot be undone. The writer removes its temporary file and the new file
@@ -2786,9 +2880,9 @@ int uapi16_manifest_writer_set_signed_part_fn(uapi16_manifest_writer *writer,
  * uapi16_manifest_writer_finish(), and stores a report of what the
  * manifest lists in `*ret_report`, unless `ret_report` is NULL. The report
  * is the one that uapi16_manifest_writer_finish() stores. A caller can
- * refuse an incomplete manifest by its counts before it signs it, for
- * example one from which a walk with UAPI16_ADD_GRACEFUL left files out,
- * see uapi16_manifest_report_entries_omitted().
+ * refuse a manifest by its counts before it signs it, for example one
+ * from which a walk with UAPI16_ADD_GRACEFUL left files out, see
+ * uapi16_manifest_report_entries_omitted().
  *
  * The writer passes the signed part to the callback of
  * uapi16_manifest_writer_set_signed_part_fn() and to its verifier as it
@@ -2815,8 +2909,8 @@ int uapi16_manifest_writer_set_signed_part_fn(uapi16_manifest_writer *writer,
  *   the same name, or two file objects of a directory differ in their
  *   windows of validity or their extension fields.
  * - ENOENT (UAPI16_ERROR_MISSING_PARENT): Files were added below a
- *   directory that was not added itself, and the features of the manifest
- *   need its file object.
+ *   directory that was not added itself, the manifest is complete, and the
+ *   features of the manifest need its file object.
  * - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): Files were added below a file
  *   that is not a directory.
  * - EBADMSG (UAPI16_ERROR_MANIFEST): A file object is out of place in the
@@ -2961,8 +3055,8 @@ int uapi16_manifest_writer_set_max_signatures(uapi16_manifest_writer *writer,
  * - EEXIST (UAPI16_ERROR_EXISTS): Another file with the name given to
  *   uapi16_manifest_writer_create_at() was created in the meantime.
  * - ENOENT (UAPI16_ERROR_MISSING_PARENT): Files were added below a
- *   directory that was not added itself, and the features of the manifest
- *   need its file object.
+ *   directory that was not added itself, the manifest is complete, and the
+ *   features of the manifest need its file object.
  * - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): Files were added below a file
  *   that is not a directory.
  * - EBADMSG (UAPI16_ERROR_MANIFEST): A file object is out of place in the
@@ -3003,8 +3097,8 @@ int uapi16_manifest_writer_finish(uapi16_manifest_writer *writer,
  * - EEXIST (UAPI16_ERROR_EXISTS): Another file with the name given to
  *   uapi16_manifest_writer_create_at() was created in the meantime.
  * - ENOENT (UAPI16_ERROR_MISSING_PARENT): Files were added below a
- *   directory that was not added itself, and the features of the manifest
- *   need its file object.
+ *   directory that was not added itself, the manifest is complete, and the
+ *   features of the manifest need its file object.
  * - ENOTDIR (UAPI16_ERROR_NOT_DIRECTORY): Files were added below a file
  *   that is not a directory.
  * - EBADMSG (UAPI16_ERROR_MANIFEST): A file object is out of place in the
@@ -3076,7 +3170,9 @@ int uapi16_manifest_report_bytes(const uapi16_manifest_report *report,
  * `*ret_entries_omitted` the number of files that the walk of
  * uapi16_manifest_writer_add_tree() left out because of
  * UAPI16_ADD_GRACEFUL, see uapi16_add_flag_t. An omitted directory counts
- * once, whatever it contains.
+ * once, whatever it contains. The manifest still declares what
+ * uapi16_manifest_options_set_complete() set, so a caller that needs a
+ * complete manifest must refuse one for which this is not 0.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  */
@@ -3449,6 +3545,27 @@ int uapi16_reader_root(const uapi16_reader *reader,
  * so a caller that builds a tree from the file objects must detect them
  * itself, or refuse a manifest whose root declares no order, see
  * uapi16_file_object_order().
+ *
+ * A manifest whose root declares that it is not complete, see
+ * uapi16_file_object_complete(), may leave out the file objects of
+ * directories, and lists the file objects below such a directory
+ * together. The reader takes a file object that is not in a directory
+ * whose entries it is reading as one in a directory that the manifest
+ * leaves out. It still fails with EBADMSG for a file object below one that
+ * is not a directory and that comes right before it, for one that comes
+ * right after file objects below it, and, if the root declares
+ * UAPI16_COMPLETE_NO_DIR, for a directory. In a manifest that declares an
+ * order, it also detects those where other file objects come between, and
+ * the file objects of a directory that are not together, such as `a/y`
+ * after `a/x` and `b`. In a manifest that declares no order, it detects
+ * neither, just as it does not detect every duplicate name. A file object
+ * below a directory that the manifest lists, but not among the file
+ * objects that follow it right away, then does not inherit the window of
+ * validity or the revocation of that directory, see
+ * uapi16_file_object_check_validity(). A caller that needs the file
+ * objects of a directory together, or that relies on the windows or the
+ * revocations of directories, must refuse such a manifest if its root
+ * declares no order.
  */
 UAPI16_NODISCARD
 int uapi16_reader_next(uapi16_reader *reader,
@@ -3579,14 +3696,15 @@ int uapi16_writer_set_signed_part_fn(uapi16_writer *writer,
 /**
  * uapi16_writer_begin() starts the manifest with the root `root`, and
  * writes its record. `root` is a file object with the empty name. It
- * states what the manifest records and the order in which it lists its
- * file objects, see uapi16_file_object_has_feature() and
- * uapi16_file_object_order(). If `root` is NULL, the writer writes the
- * root that uapi16_file_object_new() creates for the empty name, which
- * records the default features and declares the code point order. With the
- * root of a reader, the new manifest records the same features and
- * declares the same order as the one that was read. A root that the writer
- * refuses is not written, and the writer is not changed.
+ * states what the manifest records, the order in which it lists its file
+ * objects and which files it lists, see uapi16_file_object_has_feature(),
+ * uapi16_file_object_order() and uapi16_file_object_complete(). If `root`
+ * is NULL, the writer writes the root that uapi16_file_object_new() creates
+ * for the empty name, which records the default features and declares the
+ * code point order. With the root of a reader, the new manifest records the
+ * same features and declares the same order and the same completeness as
+ * the one that was read. A root that the writer refuses is not written,
+ * and the writer is not changed.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  *
@@ -3641,13 +3759,16 @@ int uapi16_writer_begin_signatures(uapi16_writer *writer,
  * checks it as a reader does: it has no field of a feature that the
  * manifest does not record, it follows its directory with nothing from
  * outside that directory in between, and it is in the order that the
- * manifest declares. A refused object is not written, and the writer is
- * not changed.
+ * manifest declares. A manifest that is not complete may leave out the
+ * directory, see uapi16_reader_next(). A refused object is not written,
+ * and the writer is not changed.
  *
  * In a manifest that declares no order, the writer does not check the
  * order of the names. It still refuses a name that repeats the name
  * directly before it, or the name of the directory whose entries it
- * follows, but no other duplicate.
+ * follows, but no other duplicate. In a manifest that is not complete, it
+ * does not detect the file objects of a directory that are not together
+ * either.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  *
@@ -5193,11 +5314,13 @@ int uapi16_file_object_gpt_disk_uuid(const uapi16_file_object *object,
                                      uapi16_uuid_t *ret_gpt_disk_uuid);
 
 /**
- * Summary: get and set the features and the order of a manifest's root
+ * Summary: get and set the features, the order and the completeness of a
+ * manifest
  *
- * Page: These functions get and set the features that a manifest records
- * and the order of its file objects. The root of the manifest, the
- * uapi16_file_object(3) with the empty name, holds them.
+ * Page: These functions get and set the features that a manifest records,
+ * the order of its file objects and which files of its tree it lists. The
+ * root of the manifest, the uapi16_file_object(3) with the empty name,
+ * holds them.
  *
  * uapi16_file_object_set_features() sets the features that the manifest
  * records to the `n_features` features at `features`, and no others. If
@@ -5308,6 +5431,40 @@ UAPI16_NODISCARD int uapi16_file_object_set_order(uapi16_file_object *object, ua
 UAPI16_NODISCARD
 int uapi16_file_object_order(const uapi16_file_object *object,
                              uapi16_order_t *ret_order);
+
+/**
+ * uapi16_file_object_set_complete() sets the completeness of the manifest
+ * to `complete`, see uapi16_complete_t. UAPI16_COMPLETE_YES removes the
+ * field. Only the root has the field. The setter accepts it on any object,
+ * but a writer refuses any object other than the root that has it.
+ * uapi16_writer_begin() writes it unchanged, and a manifest writer declares
+ * what its options say instead, see uapi16_manifest_options_set_complete().
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ *
+ * Errors:
+ *
+ * - EOPNOTSUPP: `complete` is a value that this version of the library
+ *   does not define.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_set_complete(uapi16_file_object *object,
+                                    uapi16_complete_t complete);
+
+/**
+ * uapi16_file_object_complete() stores the completeness of the manifest in
+ * `*ret_complete`. For an object without the field, the function stores
+ * UAPI16_COMPLETE_YES. A reader checks the file objects against what the
+ * root declares, see uapi16_reader_next(). A consumer that builds a file
+ * system from a manifest should refuse one that is not complete, as the
+ * specification recommends, rather than make up the directories that the
+ * manifest leaves out.
+ *
+ * Return value: 0 on success, or a negative errno value on failure.
+ */
+UAPI16_NODISCARD
+int uapi16_file_object_complete(const uapi16_file_object *object,
+                                uapi16_complete_t *ret_complete);
 
 /**
  * uapi16_file_object_has_stated_feature() returns whether the object has a
@@ -5447,6 +5604,13 @@ int uapi16_file_object_validity(const uapi16_file_object *object,
  * it returns. An object created with uapi16_file_object_new() inherits
  * none, and neither does one that uapi16_file_object_set_name() moves to
  * another directory.
+ *
+ * In a manifest that is not complete and declares no order, a file object
+ * below a directory that the manifest lists, but not among the file
+ * objects that follow it right away, does not inherit the window or the
+ * revocation of that directory, see uapi16_reader_next(). A caller that
+ * relies on the windows or the revocations of directories must refuse
+ * such a manifest if its root declares no order.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  *

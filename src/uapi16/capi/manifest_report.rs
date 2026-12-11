@@ -90,7 +90,9 @@ unsafe extern "C" fn uapi16_manifest_report_bytes(report: *const uapi16_manifest
 /// `*ret_entries_omitted` the number of files that the walk of
 /// uapi16_manifest_writer_add_tree() left out because of
 /// UAPI16_ADD_GRACEFUL, see uapi16_add_flag_t. An omitted directory counts
-/// once, whatever it contains.
+/// once, whatever it contains. The manifest still declares what
+/// uapi16_manifest_options_set_complete() set, so a caller that needs a
+/// complete manifest must refuse one for which this is not 0.
 ///
 /// Return value: 0 on success, or a negative errno value on failure.
 #[no_mangle]

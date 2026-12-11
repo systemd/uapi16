@@ -16,7 +16,7 @@ use crate::extension::{ExtensionName, ExtensionValue, Extensions};
 use crate::hex::Hex;
 use crate::record_decoder::{ContentsChecked, SizeAndHash, Vacant};
 use crate::wipe::WipedString;
-use crate::{Features, FilePath, FilePathBuf, Name, NameBuf, Order, Sha256, STRING_RULES};
+use crate::{Complete, Features, FilePath, FilePathBuf, Name, NameBuf, Order, Sha256, STRING_RULES};
 
 /// The inode type of a file object, its `type` field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -3092,6 +3092,13 @@ impl FileObject {
     /// reader notes those windows in each object it hands out, and a copy
     /// keeps them. An object made by hand inherits nothing, and neither does
     /// one that [`FileObject::set_name`] moves to another directory.
+    ///
+    /// In a manifest that is not complete and declares no order, an object
+    /// below a directory that the manifest lists, but not among the objects
+    /// that follow it right away, inherits neither the window nor the
+    /// revocation of that directory, see [`Reader`](crate::Reader). A
+    /// consumer that relies on the windows or the revocation of directories
+    /// requires the code point order in such a manifest.
     pub fn check_validity(&self, now_usec: u64) -> Result<(), Error> {
         let name = self.name.as_str();
         let (own, inherited) = (&self.validity_window, self.inherited_window);
@@ -3157,10 +3164,10 @@ impl FileObject {
 /// directory, so neither is a field here. Like a [`FileObject`] it has the
 /// inode attributes of its directory and a validity window, which is that
 /// of the whole manifest. The other fields only the root file object has:
-/// what the manifest records and the order it lists its file objects in,
-/// and the identity of the file system or of the partition table the file
-/// objects are placed in. A new one, [`RootObject::default`], declares the
-/// code point order.
+/// what the manifest records, the order it lists its file objects in and
+/// which files it lists, and the identity of the file system or of the
+/// partition table the file objects are placed in. A new one,
+/// [`RootObject::default`], declares the code point order.
 ///
 /// `==` compares which values a reader filled in as well, see
 /// [`FilledIn`]. [`RootObject::eq_ignore_filled_in`] compares the values
@@ -3176,6 +3183,7 @@ pub struct RootObject {
     pub(crate) file_system: FileSystemIdentity,
     pub(crate) gpt_disk_uuid: Option<Uuid>,
     pub(crate) order: Option<Order>,
+    pub(crate) complete: Complete,
     pub(crate) features: Features,
     pub(crate) validity_window: ValidityWindow,
     pub(crate) extensions: Extensions,
@@ -3187,13 +3195,15 @@ impl Default for RootObject {
     /// code point order. A writer then refuses a name that comes after one
     /// it sorts before, and so one that comes twice. A caller that writes
     /// them in an order of its own takes the order away with
-    /// [`RootObject::set_order`].
+    /// [`RootObject::set_order`]. It declares the manifest complete, as a
+    /// root file object without `complete` does.
     fn default() -> RootObject {
         RootObject {
             inode: InodeAttributes::default(),
             file_system: FileSystemIdentity::default(),
             gpt_disk_uuid: None,
             order: Some(Order::Codepoint),
+            complete: Complete::Yes,
             features: Features::DEFAULT,
             validity_window: ValidityWindow::default(),
             extensions: Extensions::default(),
@@ -3259,6 +3269,22 @@ impl RootObject {
         self.order = order;
     }
 
+    /// `complete`: which files of its tree the manifest lists,
+    /// [`Complete::Yes`] for a root file object without the field. A reader
+    /// checks the file objects against it, see [`Reader`](crate::Reader). A
+    /// consumer that builds a file system from a manifest should refuse one
+    /// that is not complete, as the specification recommends, rather than
+    /// make up the directories that the manifest leaves out.
+    pub fn complete(&self) -> Complete {
+        self.complete
+    }
+
+    /// Sets `complete`. A writer leaves out the field where it is
+    /// [`Complete::Yes`].
+    pub fn set_complete(&mut self, complete: Complete) {
+        self.complete = complete;
+    }
+
     /// `features`: what the manifest records, [`Features::DEFAULT`] where
     /// the root file object lists none.
     pub fn features(&self) -> Features {
@@ -3319,6 +3345,7 @@ impl RootObject {
             file_system,
             gpt_disk_uuid,
             order,
+            complete,
             features,
             validity_window,
             extensions,
@@ -3327,6 +3354,7 @@ impl RootObject {
             && file_system.eq_ignore_filled_in(&other.file_system)
             && *gpt_disk_uuid == other.gpt_disk_uuid
             && *order == other.order
+            && *complete == other.complete
             && *features == other.features
             && *validity_window == other.validity_window
             && *extensions == other.extensions
@@ -3391,8 +3419,9 @@ impl RootObject {
     /// sets all it knows of the root directory and its file system, and
     /// keeps what its manifest records, as [`Writer::begin`] and
     /// [`ManifestWriter::add_root`] refuse a root with a field of a feature
-    /// the manifest does not record. The features and the order the root
-    /// declares stay, and so do its window and its extension fields.
+    /// the manifest does not record. The features, the order and the
+    /// `complete` the root declares stay, and so do its window and its
+    /// extension fields.
     ///
     /// ```
     /// use uapi16::{RootObject, Writer};
@@ -5258,6 +5287,7 @@ mod tests {
             file_system: FileSystemIdentity::default(),
             gpt_disk_uuid: None,
             order: None,
+            complete: Complete::Yes,
             features: Features::DEFAULT,
             validity_window: ValidityWindow::default(),
             extensions: Extensions::default(),
@@ -5326,6 +5356,7 @@ mod tests {
                 |r| r.file_system.label = Some("ESP".into()),
                 |r| r.gpt_disk_uuid = Some(Uuid::new([1; Uuid::SIZE])),
                 |r| r.order = Some(Order::Codepoint),
+                |r| r.complete = Complete::No,
                 |r| r.features = Features::ALL,
                 |r| r.validity_window.valid_until_usec = Some(1),
                 |r| {

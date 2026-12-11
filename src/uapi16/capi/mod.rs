@@ -118,8 +118,8 @@ use crate::verify::{Gate, WriterVerifier};
 use crate::wipe::{WipedCString, WipedString};
 use crate::Object as ReadObject;
 use crate::{
-    Accept, AddFlags, ContentsLocation, ContentsObject, ExtensionName, ExtensionValue, ExtensionValueError, FatSerial,
-    Features, Fed, FileObject, FilePath, FilePathBuf, FileSystemIdentity, FinishUnsignedError, GptPartition,
+    Accept, AddFlags, Complete, ContentsLocation, ContentsObject, ExtensionName, ExtensionValue, ExtensionValueError,
+    FatSerial, Features, Fed, FileObject, FilePath, FilePathBuf, FileSystemIdentity, FinishUnsignedError, GptPartition,
     InodeAttributes, InodeType, ManifestOptions, ManifestReport, ManifestWriter, Mode, Name, NameBuf, NameProblem,
     Order, Reader, Refused, RootObject, Sha256, Sha256Context, SignatureObject, SignatureVerified,
     SignedManifestWriter, Source, SourceLocation, Uuid, Validity, ValidityWindow, Verdict, VerifyFlags, Writer,

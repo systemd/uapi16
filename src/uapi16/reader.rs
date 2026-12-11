@@ -46,10 +46,11 @@ pub enum Object {
 /// slice of bytes as well, and never keeps the whole manifest. It checks
 /// every object against the rules of the specification, and the order of
 /// the objects: the file objects in tree order, each right after the
-/// object of its directory, then signature objects, then the trailer, and
-/// nothing behind it. A file object has no field of a feature the manifest
-/// does not record, and the reader fills in what the features say about
-/// the fields it does not have, see
+/// object of its directory, or with the other objects below a directory
+/// that the manifest leaves out, see below, then signature objects, then
+/// the trailer, and nothing behind it. A file object has no field of a
+/// feature the manifest does not record, and the reader fills in what the
+/// features say about the fields it does not have, see
 /// [`Features`](crate::Features) and [`FilledIn`](crate::FilledIn): a flag
 /// the manifest records is cleared, a file is not read-only and has no
 /// extended attributes, a regular file has the flags of its partition
@@ -68,6 +69,27 @@ pub enum Object {
 /// that builds a tree from the file objects finds such a name itself, or
 /// requires an order. Where a directory comes again so, its later record
 /// gives the window of validity that the entries that follow it inherit.
+///
+/// A manifest that is not complete, see [`RootObject::complete`], may leave
+/// out the objects of directories, and lists the objects below such a
+/// directory together. The reader takes an object that is not in a
+/// directory whose entries it is reading as one in a directory that the
+/// manifest leaves out, and the object inherits the windows of the
+/// directories it is in that the manifest lists. It refuses an object below
+/// a file that is not a directory and that comes right before it, one that
+/// comes right after objects below it, and a directory where `complete` is
+/// `no-dir`. In a manifest that declares an order, the names have to
+/// increase, so the reader also finds those where other objects come
+/// between, and the objects of a directory that do not come together. In
+/// one that declares none, it finds neither, as it does not find a name
+/// that comes again later: it hands out `a/y` in `a/x, b, a/y`. An object
+/// below a directory that the manifest lists, but not among the objects
+/// that follow it right away, inherits neither the window nor the
+/// revocation of that directory then, as `a/y` where the manifest listed
+/// `a` before `a/x`. A consumer that needs the objects of a directory
+/// together, or that relies on the windows or the revocation of
+/// directories, requires the code point order in a manifest that is not
+/// complete.
 ///
 /// The reader doesn't compare the file objects that share an inode token,
 /// see [`FileObject::inode_token`](crate::FileObject::inode_token): each
@@ -89,9 +111,9 @@ pub enum Object {
 /// So the reader returns None after the trailer object, and also after an
 /// error. A loop that stops at the first error, such as `while let
 /// Some(Ok(object)) = reader.next()`, or that passes over errors, as
-/// `.flatten()` does, ends the same way for a manifest that is complete and
-/// for one that is cut short or broken. [`Reader::is_complete`] tells them
-/// apart.
+/// `.flatten()` does, ends the same way for a manifest that it read to its
+/// end and for one that is truncated or broken. [`Reader::is_at_end`] tells
+/// them apart.
 ///
 /// A manifest comes from outside and may be anything. No record is larger
 /// than [`MAX_RECORD_SIZE`] with its record separator, and reading takes
@@ -142,8 +164,8 @@ pub struct Reader<R, T = io::Sink> {
     /// one of the kind WouldBlock of the input, which ends nothing.
     failed: Option<FailedRead>,
     /// Whether the reader read the trailer object, see
-    /// [`Reader::is_complete`].
-    complete: bool,
+    /// [`Reader::is_at_end`].
+    at_end: bool,
     /// What the reader counts of the signature objects, and the verdicts
     /// of its verifier, see [`Reader::open_with_verifier`].
     gate: Gate,
@@ -329,8 +351,8 @@ impl<T: Write> Reader<Fed, T> {
     }
 
     /// Says that the input ended: the reader reads what it has to its end,
-    /// and takes nothing more. A record that is cut there is one of a
-    /// manifest that is not complete.
+    /// and takes nothing more. Where the input ends before the trailer, the
+    /// manifest is truncated, and the reader refuses it.
     pub fn feed_end(&mut self) {
         self.input.get_mut().ended = true;
     }
@@ -354,7 +376,7 @@ impl<R: Read, T: Write + SignatureVerifier> Reader<R, T> {
     /// object got [`Verdict::Verified`]: otherwise its last item is an error
     /// of the kind [`ErrorKind::NotVerified`], or [`ErrorKind::Unsigned`]
     /// where none of the verifier's mechanisms came, which ends the reading.
-    /// So a reader with a verifier is complete, see [`Reader::is_complete`],
+    /// So a reader with a verifier is at the end, see [`Reader::is_at_end`],
     /// only where its verdict held as well.
     ///
     /// The verifier gets each signature object of its mechanisms before the
@@ -473,7 +495,7 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// [`Reader::open_with_verifier`] does, which counts the verdicts as
     /// well. What the objects say counts only once a signature checked out
     /// and the reader returned None after the trailer, see
-    /// [`Reader::is_complete`]: the reader can still refuse the manifest
+    /// [`Reader::is_at_end`]: the reader can still refuse the manifest
     /// after the first signature object, such as for a trailer that is none.
     /// A manifest that ends without a signature object is not signed.
     ///
@@ -511,9 +533,9 @@ impl<R: Read, T: Write> Reader<R, T> {
     ///         signatures.push(signature);
     ///     }
     /// }
-    /// // The reader returned None after the trailer: the manifest is
-    /// // complete, and the tee had all that the signatures sign.
-    /// assert!(reader.is_complete());
+    /// // The reader returned None after the trailer: it read the manifest
+    /// // to its end, and the tee had all that the signatures sign.
+    /// assert!(reader.is_at_end());
     /// let (_, teed) = reader.into_parts();
     /// assert_eq!(teed, signed.as_bytes());
     /// let stand_in = format!("{} bytes", teed.len());
@@ -543,7 +565,7 @@ impl<R: Read, T: Write> Reader<R, T> {
             number: verify::reader_number(),
             root: None,
             failed: None,
-            complete: false,
+            at_end: false,
             gate: Gate::new(),
             judge: None,
             refused: None,
@@ -567,7 +589,7 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// returned None after the trailer object and the verdicts of the
     /// verifier held, see [`Reader::open_with_verifier`]. It takes the
     /// objects the reader handed out from their [`Unverified`]. As
-    /// [`Reader::is_complete`], it asks: it works after a loop that read to
+    /// [`Reader::is_at_end`], it asks: it works after a loop that read to
     /// the end, also on a reader that its caller feeds, and leaves the
     /// verifier in the reader.
     ///
@@ -583,7 +605,7 @@ impl<R: Read, T: Write> Reader<R, T> {
             let message = "the reader has no verifier, and verified nothing".to_string();
             return Err(Error::new(ErrorKind::NotVerified, message));
         }
-        if !self.complete {
+        if !self.at_end {
             let message = "the reader did not read the manifest to its end yet".to_string();
             return Err(Error::new(ErrorKind::InvalidArgument, message));
         }
@@ -627,11 +649,11 @@ impl<R: Read, T: Write> Reader<R, T> {
         self.decoder.record_number()
     }
 
-    /// Whether the reader read the whole manifest: true once
+    /// Whether the reader read the manifest to its end: true once
     /// [`Reader::next`] returned None after the trailer object, and false
-    /// before that and after an error, which ended the reading. A manifest
-    /// that is cut short, as by a download that stopped, has no trailer, so
-    /// a reader of it is never complete.
+    /// before that and after an error, which ended the reading. A truncated
+    /// manifest, as from a download that stopped, has no trailer, so a
+    /// reader of it never gets to its end.
     ///
     /// A reader with a verifier returns None only once its verdict held, see
     /// [`Reader::open_with_verifier`], so for it this says that as well.
@@ -642,7 +664,7 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// ```
     /// use uapi16::{Object, Reader};
     ///
-    /// // Cut short: the trailer object is missing.
+    /// // Truncated: the trailer object is missing.
     /// let manifest = concat!(
     ///     "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
     ///     "\x1e{\"name\":\"a\",\"size\":3}\n",
@@ -655,10 +677,10 @@ impl<R: Read, T: Write> Reader<R, T> {
     ///     }
     /// }
     /// assert_eq!(names, ["a"]);
-    /// assert!(!reader.is_complete());
+    /// assert!(!reader.is_at_end());
     /// ```
-    pub fn is_complete(&self) -> bool {
-        self.complete
+    pub fn is_at_end(&self) -> bool {
+        self.at_end
     }
 
     /// Sets how many signature objects the reader takes at most,
@@ -823,8 +845,8 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
     /// Reads the next object of the manifest. Returns None after the trailer
     /// object, and also once an error ended the reading, after which it
     /// returns nothing more. A loop that stops at the first error can't
-    /// tell a manifest that is complete from one that is cut short or
-    /// broken by what this returns: [`Reader::is_complete`] says it.
+    /// tell a manifest that it read to its end from one that is truncated
+    /// or broken by what this returns: [`Reader::is_at_end`] says it.
     fn next(&mut self) -> Option<Result<Object, Error>> {
         self.gate.start_reading();
         if self.failed.is_some() {
@@ -848,7 +870,7 @@ impl<R: Read, T: Write> Iterator for Reader<R, T> {
             // The verdicts are in: every signature object was handed out.
             Ok(Step::End) => match self.gate.end(self.decoder.trailer_record_number()) {
                 Ok(()) => {
-                    self.complete = true;
+                    self.at_end = true;
                     None
                 }
                 Err(e) => Some(Err(self.fail(e))),
@@ -948,18 +970,18 @@ mod tests {
         assert!(reader.next().is_none());
     }
 
-    /// A reader is complete once it returned None after the trailer, and
+    /// A reader is at the end once it returned None after the trailer, and
     /// only then. It returns None after an error as well, so a loop that
     /// stops at the first error, or passes over errors, ends the same way
-    /// for a manifest that is complete, one that is cut short and one that
-    /// is broken: is_complete() tells them apart. A fed reader is complete
-    /// once its input ended right behind the trailer.
+    /// for a manifest that it read to its end, one that is truncated and
+    /// one that is broken: is_at_end() tells them apart. A fed reader is at
+    /// the end once its input ended right behind the trailer.
     #[test]
-    fn complete_manifests() {
-        let complete = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#, r#"{"name":"c"}"#]);
+    fn reads_to_the_end() {
+        let all = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#, r#"{"name":"c"}"#]);
         // Cut inside the record of c: the trailer is missing.
-        let at = complete.windows(3).position(|window| window == br#""c""#).unwrap();
-        let cut = &complete[..at];
+        let at = all.windows(3).position(|window| window == br#""c""#).unwrap();
+        let cut = &all[..at];
         let broken = manifest(&[r#"{"name":"a"}"#, r#"{"name":"b"}"#, r#"{"name":"c","size":"x"}"#]);
         // The names of the file objects that come before the first error.
         let names = |reader: &mut Reader<&[u8]>| -> Vec<String> {
@@ -968,25 +990,25 @@ mod tests {
                 if let Object::File(object) = object {
                     names.push(object.unverified().name().to_string());
                 }
-                assert!(!reader.is_complete());
+                assert!(!reader.is_at_end());
             }
             names
         };
         for (bytes, read, whole) in [
-            (&complete[..], vec!["a", "b", "c"], true),
+            (&all[..], vec!["a", "b", "c"], true),
             (cut, vec!["a", "b"], false),
             (&broken[..], vec!["a", "b"], false),
         ] {
             let mut reader = Reader::open(bytes);
-            assert!(!reader.is_complete());
+            assert!(!reader.is_at_end());
             assert_eq!(names(&mut reader), read);
-            assert_eq!(reader.is_complete(), whole);
+            assert_eq!(reader.is_at_end(), whole);
             assert!(reader.next().is_none());
-            assert_eq!(reader.is_complete(), whole);
+            assert_eq!(reader.is_at_end(), whole);
             // The same where the loop passes over errors.
             let mut reader = Reader::open(bytes);
             assert_eq!(reader.by_ref().flatten().count(), read.len() + 1);
-            assert_eq!(reader.is_complete(), whole);
+            assert_eq!(reader.is_at_end(), whole);
             // A fed reader of the same bytes.
             let mut reader = Reader::new();
             let mut rest = bytes;
@@ -994,7 +1016,7 @@ mod tests {
                 match reader.next() {
                     Some(Ok(_)) => {}
                     Some(Err(e)) if e.io_error().map(io::Error::kind) == Some(io::ErrorKind::WouldBlock) => {
-                        assert!(!reader.is_complete());
+                        assert!(!reader.is_at_end());
                         if rest.is_empty() {
                             reader.feed_end();
                         } else {
@@ -1005,7 +1027,7 @@ mod tests {
                     Some(Err(_)) | None => break,
                 }
             }
-            assert_eq!(reader.is_complete(), whole);
+            assert_eq!(reader.is_at_end(), whole);
         }
     }
 
@@ -1028,8 +1050,8 @@ mod tests {
                 Some(Err(_)) | None => break,
             }
         }
-        let complete = reader.is_complete();
-        (reader.into_parts().1, complete)
+        let at_end = reader.is_at_end();
+        (reader.into_parts().1, at_end)
     }
 
     /// A record of nothing but whitespace, or of nothing at all, right in
@@ -1051,7 +1073,7 @@ mod tests {
                 let bytes = [&signed[..], &behind].concat();
                 let mut reader = Reader::open_with_tee(&bytes[..], Vec::new());
                 let read = reader.by_ref().collect::<Result<Vec<Object>, Error>>().unwrap();
-                assert!(read.len() == objects && reader.is_complete(), "{:?}", blank);
+                assert!(read.len() == objects && reader.is_at_end(), "{:?}", blank);
                 assert_eq!(reader.into_parts().1, signed, "{:?}", blank);
                 for piece in 1..=bytes.len() {
                     assert_eq!(
@@ -1307,7 +1329,7 @@ mod tests {
     /// It takes bytes up to the end of the record it reads, and none after
     /// that until it needs more. It ends the manifest only after its input
     /// ended, and takes nothing after that. A manifest whose input ends
-    /// inside a record is not complete, and nothing may follow its trailer.
+    /// inside a record is truncated, and nothing may follow its trailer.
     /// A reader whose read failed takes nothing more either, and says what
     /// the read failed with, about its record and its file.
     #[test]
@@ -1436,19 +1458,19 @@ mod tests {
                 Ok(Object::Signature(_)) => read += 1,
                 Ok(_) => {}
                 Err(e) => {
-                    assert!(reader.next().is_none() && !reader.is_complete());
+                    assert!(reader.next().is_none() && !reader.is_at_end());
                     return (read, Some(e));
                 }
             }
         }
-        assert!(reader.is_complete());
+        assert!(reader.is_at_end());
         (read, None)
     }
 
     /// A reader takes 16 signature objects unless it is told otherwise, of
     /// any mechanism, also of one that the specification doesn't have. The
     /// read of one more ends the reading, with an error about its record,
-    /// and the reader is not complete. 0 takes none, and u64::MAX any
+    /// and the reader is not at the end. 0 takes none, and u64::MAX any
     /// number.
     #[test]
     fn signature_objects_past_the_most() {

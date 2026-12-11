@@ -62,7 +62,8 @@
 //!   wherever a walk comes to one, see [`OwnFiles`]: the scratch file of
 //!   the listing, which a file system can show in its directory although
 //!   it has no name, and the manifest where it has a name of its own until
-//!   it is complete. A file is one of them by its inode and by its status.
+//!   all of it is written. A file is one of them by its inode and by its
+//!   status.
 //!   A file system can give two files one inode number, and a file of the
 //!   tree that only has the number of one of them is listed like any
 //!   other. The scratch file is not closed while the walker is there, also
@@ -72,6 +73,9 @@
 //!   own file object goes to the listing, and its file system is asked for
 //!   the DOS attributes before that where it is the root, which has none
 //!   of its own.
+//! - Of a directory below the root of a manifest that lists no directory
+//!   but the root, nothing is read but its status and its entries: the
+//!   manifest writes nothing of it, see [`Walker::reading`].
 //! - An add that fails is over, and the walker keeps no note of it. A file
 //!   object of a caller goes to the listing with the last turn of its add,
 //!   so its add added nothing where it failed. The add of a tree that
@@ -113,7 +117,7 @@ use crate::listing::{Listing, Writing};
 use crate::object::{ContentsLocation, ContentsObject, FileObject, InodeAttributes, InodeType, RootObject};
 use crate::sys::{DataHash, Entries, Listed, Readable, DATA_BUFFER_SIZE};
 use crate::tree::{Entry, Failure, InodeId, Location, MountId, Status, TreeSubject};
-use crate::{Features, Name, NameBuf, NameProblem, Sha256};
+use crate::{Complete, Features, Name, NameBuf, NameProblem, Sha256};
 
 /// How much a step of an add does: bytes of data hashed, and [`OPEN`] for
 /// every file that is opened. It is about one read of the data of a file.
@@ -169,8 +173,8 @@ impl AddFlags {
     ///   lists it as an empty directory otherwise;
     /// - a file the walk may not open or take the status of, which fails
     ///   with EACCES or EPERM, and a directory it may not list, such as
-    ///   `lost+found` of ext4 for anybody but root: a directory is never
-    ///   listed without what is in it;
+    ///   `lost+found` of ext4 for anybody but root: the walk never lists a
+    ///   directory without what is in it;
     /// - a file whose extended attributes, inode flags or DOS attributes
     ///   the walk may not read, where the manifest records them. Its object
     ///   without them would say that it has none, or that its flags are
@@ -186,6 +190,20 @@ impl AddFlags {
     /// Any other error fails the walk still, such as EIO or a file that
     /// was removed while the walk read its directory. So does one at the
     /// root of the walk, which is never left out.
+    ///
+    /// In a manifest that lists no directory but the root, see
+    /// [`ManifestOptions::complete`](crate::ManifestOptions::complete), the
+    /// walk reads nothing of a directory below the root but its status and
+    /// its entries, so neither an automount point nor a directory whose
+    /// extended attributes, inode flags or DOS attributes it may not read is
+    /// left out there.
+    ///
+    /// A manifest that a graceful walk left files out of still declares what
+    /// [`ManifestOptions::complete`](crate::ManifestOptions::complete) says,
+    /// by default that it lists every file. A caller that needs a complete
+    /// manifest refuses one from which the walk left out files, which
+    /// [`ManifestReport::entries_omitted`](crate::ManifestReport::entries_omitted)
+    /// counts.
     pub const GRACEFUL: AddFlags = AddFlags(1 << 1);
     /// Record only the features the file systems of the walk provide.
     /// Without the flag a feature that was asked for and that a file system
@@ -766,6 +784,13 @@ impl Walker {
     /// that follow, see [`Walker::hashes`]. Returns nothing for an entry
     /// that a walk with the flags `flags` leaves out, see
     /// [`AddFlags::GRACEFUL`].
+    ///
+    /// Of a directory below the root of a manifest that lists no directory
+    /// but the root, nothing is read but what its status says, and nothing
+    /// more is opened of it than its listing takes. The manifest writes
+    /// nothing of it, so the walk reads none of its optional features, and
+    /// none of them can fail the walk or have a graceful one leave out the
+    /// directory. None of its fields counts as left out either.
     fn reading<'a>(
         &mut self,
         entry: Entry<'a>,
@@ -787,7 +812,9 @@ impl Walker {
         // A feature that a file system can't provide is dropped, and what
         // was read of the file is read again without it.
         let only_available = flags.contains(AddFlags::ONLY_AVAILABLE_FEATURES);
-        let xattrs = features.contains(Features::USER_XATTR) && status.file_type != FileType::Symlink;
+        let unread =
+            status.file_type == FileType::Directory && !name.is_root() && self.listing.complete() == Complete::NoDir;
+        let xattrs = !unread && features.contains(Features::USER_XATTR) && status.file_type != FileType::Symlink;
         // A directory that is walked into is opened for its listing before
         // anything else is read of it, and so before its object goes to the
         // listing. A regular file that is hashed is opened for that before
@@ -836,6 +863,10 @@ impl Walker {
                 }
             };
             (EntryObject::Root(Box::new(root)), omitted + left_out)
+        } else if unread {
+            let mut object = FileObject::new(name);
+            object.set_inode_type(InodeType::Directory);
+            (EntryObject::File(Box::new(object)), 0)
         } else {
             let (mut object, omitted) = FileObject::from_status(name, &status, features)?;
             let names = loop {
@@ -1172,12 +1203,18 @@ mod tests {
     impl Build {
         /// A manifest that records `features`.
         fn new(features: Features) -> Build {
+            Build::listing(features, Complete::Yes)
+        }
+
+        /// A manifest that records `features` and lists the files that
+        /// `complete` says.
+        fn listing(features: Features, complete: Complete) -> Build {
             // The tests run next to each other, each with directories of
             // its own.
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let scratch = TempDir::new(&format!("walk-scratch-{}", NEXT.fetch_add(1, Ordering::Relaxed)));
             let directory = Scratch::beside(ScratchFile::open_directory(&scratch.0).unwrap().into());
-            let listing = Listing::new(features, Order::Codepoint, directory);
+            let listing = Listing::new(features, Order::Codepoint, complete, directory);
             Build {
                 walker: Walker::new(features, listing),
                 _scratch: scratch,
@@ -1566,6 +1603,127 @@ mod tests {
         assert_eq!(names(&whole), ["plain"]);
         assert_eq!((omitted.entries, omitted.features_dropped), (1, Features::NONE));
         assert_eq!(whole.root.features(), features);
+    }
+
+    /// The manifest of `dir` for `features`, which lists the files that
+    /// `complete` says, walked with `flags`, with the root `root` added
+    /// before the walk where there is one.
+    fn walked_with(
+        dir: &Path,
+        features: Features,
+        complete: Complete,
+        root: Option<&RootObject>,
+        flags: AddFlags,
+    ) -> Result<(Whole, Totals, Omitted), Error> {
+        let mut build = Build::listing(features, complete);
+        if let Some(root) = root {
+            build.run(Add::Root(root))?;
+        }
+        build.add_all(open_path(dir).as_fd(), flags)?;
+        build.finish()
+    }
+
+    /// A manifest that lists no directory but the root writes nothing of a
+    /// directory, so the walk reads nothing of one but its status and its
+    /// entries. A directory with an extended attribute whose name a
+    /// manifest can't hold goes through then, with the file in it, where
+    /// any other manifest fails the walk at it, and a graceful walk leaves
+    /// it out with everything in it. A root that says `no-dir` changes
+    /// nothing of that: what the options of the manifest say counts. It is
+    /// skipped where the temporary directory takes no such name.
+    #[test]
+    fn what_is_read_of_directories_not_listed() {
+        let tmp = TempDir::new("walk-not-listed");
+        let dir = &tmp.0;
+        fs::create_dir(dir.join("odd")).unwrap();
+        fs::write(dir.join("odd/file"), b"data").unwrap();
+        fs::write(dir.join("plain"), b"").unwrap();
+        let set = rustix::fs::setxattr(dir.join("odd"), c"user.\xff", b"", XattrFlags::empty());
+        if let Err(e) = set {
+            eprintln!("skipping: the temporary directory takes no such name: {}", e);
+            return;
+        }
+        let features = Features::DEFAULT | Features::USER_XATTR;
+        let mut no_dir = RootObject::default();
+        no_dir.set_complete(Complete::NoDir);
+        for (complete, root) in [
+            (Complete::Yes, None),
+            (Complete::No, None),
+            (Complete::Yes, Some(&no_dir)),
+        ] {
+            let walked = |flags| walked_with(dir, features, complete, root, flags);
+            let e = walked(AddFlags::NONE).unwrap_err();
+            assert_eq!(
+                (e.kind(), e.name(), e.feature()),
+                (ErrorKind::FeatureUnavailable, Some("odd"), Some(Features::USER_XATTR)),
+                "{:?} {}",
+                complete,
+                e
+            );
+            let (whole, _, omitted) = walked(AddFlags::GRACEFUL).unwrap();
+            assert_eq!(names(&whole), ["plain"], "{:?}", complete);
+            assert_eq!((omitted.entries, omitted.fields), (1, 0), "{:?}", complete);
+        }
+        for flags in [AddFlags::NONE, AddFlags::GRACEFUL] {
+            let (whole, totals, omitted) = walked_with(dir, features, Complete::NoDir, None, flags).unwrap();
+            assert_eq!(names(&whole), ["odd/file", "plain"]);
+            assert_eq!(whole.root.complete(), Complete::NoDir);
+            assert_eq!((totals.files, totals.directories), (2, 1));
+            assert_eq!((omitted.entries, omitted.fields), (0, 0));
+        }
+    }
+
+    /// Nothing of a directory that a manifest doesn't list counts as left
+    /// out of it: a directory modified before 1970, whose time
+    /// `mTimeNSec` can't express, is counted where the manifest lists it,
+    /// and not where it lists no directory. A directory that may not be
+    /// listed fails the walk all the same, and a graceful walk leaves it out
+    /// with everything in it, as it can't list what is in it. That part is
+    /// skipped where the tests may read any file.
+    #[test]
+    fn directories_not_listed_are_still_walked() {
+        let tmp = TempDir::new("walk-not-listed-walked");
+        let dir = &tmp.0;
+        fs::create_dir(dir.join("old")).unwrap();
+        fs::write(dir.join("old/file"), b"").unwrap();
+        let old = UNIX_EPOCH - Duration::from_secs(86400);
+        File::open(dir.join("old")).unwrap().set_modified(old).unwrap();
+        let features = Features::DEFAULT | Features::MTIME;
+        for (complete, names_listed, left_out) in [
+            (Complete::Yes, &["old", "old/file"][..], 1),
+            (Complete::No, &["old", "old/file"], 1),
+            (Complete::NoDir, &["old/file"], 0),
+        ] {
+            let (whole, _, omitted) = walked_with(dir, features, complete, None, AddFlags::NONE).unwrap();
+            assert_eq!(names(&whole), names_listed, "{:?}", complete);
+            assert_eq!(omitted.fields, left_out, "{:?}", complete);
+        }
+        let denied = dir.join("denied");
+        fs::create_dir(&denied).unwrap();
+        fs::write(denied.join("file"), b"").unwrap();
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o311)).unwrap();
+        let listable = fs::read_dir(&denied).is_ok();
+        let walks = (!listable).then(|| {
+            (
+                walked_with(dir, features, Complete::NoDir, None, AddFlags::NONE),
+                walked_with(dir, features, Complete::NoDir, None, AddFlags::GRACEFUL),
+            )
+        });
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o755)).unwrap();
+        let Some((strict, graceful)) = walks else {
+            eprintln!("skipping: the tests may read any file");
+            return;
+        };
+        let e = strict.unwrap_err();
+        assert_eq!(
+            (e.io_error().map(io::Error::kind), e.name()),
+            (Some(io::ErrorKind::PermissionDenied), Some("denied")),
+            "{}",
+            e
+        );
+        let (whole, _, omitted) = graceful.unwrap();
+        assert_eq!(names(&whole), ["old/file"]);
+        assert_eq!((omitted.entries, omitted.fields), (1, 0));
     }
 
     /// What the file system of the temporary directory can't provide fails
@@ -2171,7 +2329,7 @@ mod tests {
         let mut scratch = Scratch::beside(ScratchFile::open_directory(&scratch_dir.0).unwrap().into());
         let own = scratch.own_files_mut();
         own.keep(inode_of("below/scratch"), open("below/scratch"));
-        let listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
+        let listing = Listing::new(Features::DEFAULT, Order::Codepoint, Complete::Yes, scratch);
         let mut build = Build {
             walker: Walker::new(Features::DEFAULT, listing),
             _scratch: scratch_dir,

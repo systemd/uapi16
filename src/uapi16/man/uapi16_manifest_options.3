@@ -5,7 +5,7 @@
 .ds AD l
 .nr HY 0
 .SH NAME
-uapi16_manifest_options, uapi16_manifest_options_new, uapi16_manifest_options_set_features, uapi16_manifest_options_add_feature, uapi16_manifest_options_remove_feature, uapi16_manifest_options_set_sync, uapi16_manifest_options_free, uapi16_manifest_options_freep \- create and set the options of a manifest writer
+uapi16_manifest_options, uapi16_manifest_options_new, uapi16_manifest_options_set_features, uapi16_manifest_options_add_feature, uapi16_manifest_options_remove_feature, uapi16_manifest_options_set_complete, uapi16_manifest_options_set_sync, uapi16_manifest_options_free, uapi16_manifest_options_freep \- create and set the options of a manifest writer
 .SH LIBRARY
 UAPI.16 file manifest library
 .RI ( libuapi16 ,\~ \-luapi16 )
@@ -28,6 +28,9 @@ UAPI.16 file manifest library
 .B "int uapi16_manifest_options_remove_feature("
 .BI "        uapi16_manifest_options *" options ", uapi16_feature_t " feature );
 .P
+.B "int uapi16_manifest_options_set_complete("
+.BI "        uapi16_manifest_options *" options ", uapi16_complete_t " complete );
+.P
 .BI "int uapi16_manifest_options_set_sync(uapi16_manifest_options *" options ,
 .BI "                                     bool " sync );
 .P
@@ -40,7 +43,8 @@ UAPI.16 file manifest library
 A
 .I uapi16_manifest_options
 holds the options of a manifest writer: the features that the manifest
-records, and whether the writer syncs a new file.
+records, which files of its tree it lists, and whether the writer syncs a
+new file.
 .BR uapi16_manifest_options_new ()
 creates options, and
 .BR uapi16_manifest_options_free ()
@@ -48,8 +52,8 @@ frees them.
 A writer copies the options that it is created with.
 .SS uapi16_manifest_options_new()
 .BR uapi16_manifest_options_new ()
-creates options with the default features and with syncing off, and stores
-them in
+creates options with the default features, for a manifest that lists every
+file of its tree and with syncing off, and stores them in
 .IR *ret_options .
 The default features are those of a manifest that lists none:
 .BR UAPI16_FEATURE_MODE ,
@@ -94,6 +98,33 @@ removes the feature
 from the features that the manifest records.
 A feature that this version of the library does not define cannot be
 recorded, so removing it has no effect.
+.SS uapi16_manifest_options_set_complete()
+.BR uapi16_manifest_options_set_complete ()
+sets the completeness of the manifest to
+.IR complete ,
+see
+.IR uapi16_complete_t .
+By default the manifest lists every file of its tree,
+.BR UAPI16_COMPLETE_YES .
+The writer declares it in the root that it writes, whatever the root that
+.BR uapi16_manifest_writer_add_object (3)
+adds declares, as it declares the code point order.
+With
+.BR UAPI16_COMPLETE_NO ,
+a directory that files were added below, and that was not added itself, is
+left out instead of made up, and
+.BR uapi16_manifest_writer_finish (3)
+does not fail with
+.B ENOENT
+for it.
+With
+.BR UAPI16_COMPLETE_NO_DIR ,
+the manifest lists no directory but the root:
+.BR uapi16_manifest_writer_add_tree (3)
+adds what is in the directories that it walks, but not the directories, and
+.BR uapi16_manifest_writer_add_object (3)
+refuses a directory with
+.BR EBADMSG .
 .SS uapi16_manifest_options_set_sync()
 .BR uapi16_manifest_options_set_sync ()
 sets whether
@@ -171,8 +202,14 @@ define, and no value that fails with
 .RB ( uapi16_manifest_options_add_feature ())
 .I feature
 is a feature that this version of the library does not define.
+.TP
+.B EOPNOTSUPP
+.RB ( uapi16_manifest_options_set_complete ())
+.I complete
+is a value that this version of the library does not define.
 .SH "SEE ALSO"
 .BR fork (2),
 .BR libuapi16 (3),
 .BR uapi16_feature_name (3),
+.BR uapi16_file_object_set_features (3),
 .BR uapi16_manifest_writer (3)

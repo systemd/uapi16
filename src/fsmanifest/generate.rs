@@ -68,7 +68,8 @@ impl FromStr for FeatureRequest {
 pub(crate) enum Output {
     /// To standard output.
     Stdout,
-    /// Into a new file, which gets its name once the manifest is complete.
+    /// Into a new file, which gets its name once the whole manifest is
+    /// written.
     File(PathBuf),
 }
 
@@ -132,8 +133,8 @@ Writes the manifest of the directory DIR and everything below it to the
 new file MANIFEST. Without MANIFEST, or with - for it, the manifest goes
 to standard output.
 
-MANIFEST appears once the manifest is complete. A MANIFEST that exists
-already is an error. A MANIFEST inside DIR is not listed in the
+MANIFEST appears once the whole manifest is written. A MANIFEST that
+exists already is an error. A MANIFEST inside DIR is not listed in the
 manifest. A file inside DIR that standard output is redirected to is
 listed, so give MANIFEST instead.
 

@@ -38,7 +38,7 @@ or with
 for it, the manifest goes to standard output.
 .PP
 .I MANIFEST
-appears once the manifest is complete.
+appears once the whole manifest is written.
 A
 .I MANIFEST
 that exists already is an error.
@@ -145,6 +145,12 @@ the manifest declares one, and the features the manifest records.
 So a name that comes twice is only sure to be found where the manifest
 declares an order, and file objects that share an inode token are not
 compared with each other.
+A manifest whose root says that it is not complete may leave out
+directories.
+In such a manifest, a file object that comes back to a directory after
+other file objects is only sure to be found where the manifest declares an
+order, and so is one that is below a file object that is not a directory or
+comes after file objects below it, unless it comes right after them.
 The manifest also has to be one that may be used now: its root file
 object is not revoked, and the time is inside its validity window.
 .PP
@@ -256,7 +262,7 @@ fails for a manifest that has too many signature objects for the new
 ones.
 .PP
 .I OUT
-appears once the manifest is complete and signed.
+appears once the whole manifest is written and signed.
 An
 .I OUT
 that exists already is an error.
