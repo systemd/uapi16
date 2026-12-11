@@ -2051,7 +2051,10 @@ typedef int (*uapi16_signed_part_fn_t)(const void *data, size_t size, void *user
  * `signature` is valid only during the call. The callback may read it with
  * the getters of uapi16_signature_object(3), but must not change or free
  * it. Its strings are as in the manifest and can contain control
- * characters, so a callback that prints one must escape it.
+ * characters, so a callback that prints one must escape it. A callback
+ * for "openpgp" must only accept a signature of a binary document,
+ * signature type 0x00, as the specification requires, and store
+ * UAPI16_VERDICT_BAD for one of any other type.
  *
  * Return value: The callback returns 0, or another nonnegative number, on
  * success, or a negative errno value on failure. A failure ends the reader
@@ -3926,7 +3929,9 @@ int uapi16_signature_object_set_data(uapi16_signature_object *signature,
 /**
  * uapi16_signature_object_data() stores a pointer to the signature itself
  * in `*ret_data`, and its size in `*ret_size`. The data is not
- * null-terminated.
+ * null-terminated. For the mechanism "openpgp" it is an OpenPGP signature
+ * of a binary document, signature type 0x00, without ASCII armor. For
+ * "pkcs7" it is a signature in DER.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  *

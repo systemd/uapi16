@@ -298,7 +298,9 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_data(
 
 /// uapi16_signature_object_data() stores a pointer to the signature itself
 /// in `*ret_data`, and its size in `*ret_size`. The data is not
-/// null-terminated.
+/// null-terminated. For the mechanism "openpgp" it is an OpenPGP signature
+/// of a binary document, signature type 0x00, without ASCII armor. For
+/// "pkcs7" it is a signature in DER.
 ///
 /// Return value: 0 on success, or a negative errno value on failure.
 ///

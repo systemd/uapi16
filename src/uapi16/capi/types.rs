@@ -882,7 +882,10 @@ pub(super) type uapi16_signed_part_fn_t =
 /// `signature` is valid only during the call. The callback may read it with
 /// the getters of uapi16_signature_object(3), but must not change or free
 /// it. Its strings are as in the manifest and can contain control
-/// characters, so a callback that prints one must escape it.
+/// characters, so a callback that prints one must escape it. A callback
+/// for "openpgp" must only accept a signature of a binary document,
+/// signature type 0x00, as the specification requires, and store
+/// UAPI16_VERDICT_BAD for one of any other type.
 ///
 /// Return value: The callback returns 0, or another nonnegative number, on
 /// success, or a negative errno value on failure. A failure ends the reader

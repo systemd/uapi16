@@ -87,6 +87,10 @@ impl SignatureVerified {
 /// against is the one it took, next to its keys, as sequoia's
 /// VerificationHelper has it.
 ///
+/// A verifier of `openpgp` takes only a signature of a binary document,
+/// signature type 0x00, as the specification requires, and judges one of
+/// any other type [`Verdict::Bad`].
+///
 /// [`Verdict::Verified`] says that the verifier needs no other signature:
 /// once a signature object of a mechanism got it, no later one of that
 /// mechanism reaches the verifier, and without

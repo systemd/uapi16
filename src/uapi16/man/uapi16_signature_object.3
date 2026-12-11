@@ -146,6 +146,9 @@ stores a pointer to the signature itself in
 and its size in
 .IR *ret_size .
 The data is not null-terminated.
+For the mechanism "openpgp" it is an OpenPGP signature of a binary
+document, signature type 0x00, without ASCII armor.
+For "pkcs7" it is a signature in DER.
 .SS uapi16_signature_object_set_extensions()
 .BR uapi16_signature_object_set_extensions ()
 replaces the extension fields of the signature object with the

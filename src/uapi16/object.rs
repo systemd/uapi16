@@ -3507,7 +3507,9 @@ impl SignatureObject {
         self.key = key;
     }
 
-    /// `data`: the signature.
+    /// `data`: the signature. For `openpgp` it is an OpenPGP signature of a
+    /// binary document, signature type 0x00, without ASCII armor. For
+    /// `pkcs7` it is a signature in DER.
     pub fn data(&self) -> Option<&[u8]> {
         self.data.as_deref()
     }
