@@ -132,6 +132,11 @@ Without one, it means only that the manifest is complete, and a manifest
 that ends without
 .B UAPI16_READ_SIGNATURES_BEGIN
 has no signature objects.
+A manifest that the verifier accepted need not be current: an older
+manifest signed with the same key is accepted as well.
+What makes a manifest expire is the validity window of its root, which
+.BR uapi16_file_object_check_validity (3)
+checks.
 .P
 As the reader reads the signed part of the manifest, the bytes that its
 signatures cover, it passes them to the callback of
@@ -897,6 +902,7 @@ main(int argc, char *argv[])
 .BR libuapi16 (3),
 .BR uapi16_error (3),
 .BR uapi16_file_object (3),
+.BR uapi16_file_object_check_validity (3),
 .BR uapi16_file_object_set_features (3),
 .BR uapi16_manifest_writer (3),
 .BR uapi16_signature_object (3),

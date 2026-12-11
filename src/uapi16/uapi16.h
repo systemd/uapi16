@@ -1772,7 +1772,11 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * With a verifier, UAPI16_READ_END means that the manifest is complete and
  * that the verifier accepted it. Without one, it means only that the
  * manifest is complete, and a manifest that ends without
- * UAPI16_READ_SIGNATURES_BEGIN has no signature objects.
+ * UAPI16_READ_SIGNATURES_BEGIN has no signature objects. A manifest that
+ * the verifier accepted need not be current: an older manifest signed
+ * with the same key is accepted as well. What makes a manifest expire is
+ * the validity window of its root, which
+ * uapi16_file_object_check_validity() checks.
  *
  * As the reader reads the signed part of the manifest, the bytes that its
  * signatures cover, it passes them to the callback of

@@ -182,6 +182,11 @@ impl<V: SignatureVerifier + ?Sized> SignatureVerifier for Box<V> {
 /// the reader that made it, see [`Unverified::into_verified`]. The crate
 /// took the verifier's word for it, see [`SignatureVerified::assertion`].
 ///
+/// A verified manifest need not be current: an older manifest signed with
+/// the same key verifies as well. What makes a manifest expire is the
+/// validity window of its root, which [`RootObject::check_validity`]
+/// checks.
+///
 /// ```compile_fail
 /// let proof = uapi16::ManifestVerified { reader: 0 };
 /// ```
@@ -192,6 +197,7 @@ impl<V: SignatureVerifier + ?Sized> SignatureVerifier for Box<V> {
 ///
 /// [`Reader::open_with_verifier`]: crate::Reader::open_with_verifier
 /// [`Reader::verified`]: crate::Reader::verified
+/// [`RootObject::check_validity`]: crate::RootObject::check_validity
 #[derive(Debug)]
 pub struct ManifestVerified {
     /// The reader that made it, see [`Unverified`].
