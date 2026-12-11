@@ -47,9 +47,10 @@ pub enum Object {
 /// every object against the rules of the specification, and the order of
 /// the objects: the file objects in tree order, each right after the
 /// object of its directory, then signature objects, then the trailer, and
-/// nothing behind it. A file object has no field of a feature the manifest
-/// does not record, and the reader fills in what the features say about
-/// the fields it does not have, see
+/// nothing behind it. It refuses an empty record, one of nothing but
+/// whitespace or of nothing at all. A file object has no field of a
+/// feature the manifest does not record, and the reader fills in what
+/// the features say about the fields it does not have, see
 /// [`Features`](crate::Features) and [`FilledIn`](crate::FilledIn): a flag
 /// the manifest records is cleared, a file is not read-only and has no
 /// extended attributes, a regular file has the flags of its partition
@@ -459,21 +460,20 @@ impl<R: Read, T: Write> Reader<R, T> {
     /// that comes before the record separator of the first of them, or in
     /// a manifest without one all that comes before the record separator
     /// of the trailer object. That is the bytes as they are, from the first
-    /// one on: the record separators, empty records and whitespace, and
-    /// the objects of other media types that the reader passes over.
+    /// one on: the record separators and whitespace, and the objects of
+    /// other media types that the reader passes over.
     ///
     /// The tee gets them in order, each byte once, in pieces that are never
     /// empty and never larger than [`MAX_RECORD_SIZE`]. It gets each piece
-    /// once the reader took what it belongs to, a record or what is between
-    /// records, from the reader's own buffer, and never more than the
-    /// signed part. Once [`Reader::next`] returned the first signature
-    /// object, or None in a manifest without one, the tee has had all of
-    /// it. So a caller that verifies a signature has its verifier take what
-    /// its tee gets, and checks the signature objects with it, as
-    /// [`Reader::open_with_verifier`] does, which counts the verdicts as
-    /// well. What the objects say counts only once a signature checked out
-    /// and the reader returned None after the trailer, see
-    /// [`Reader::is_complete`]: the reader can still refuse the manifest
+    /// once the reader took the record it belongs to, from the reader's own
+    /// buffer, and never more than the signed part. Once [`Reader::next`]
+    /// returned the first signature object, or None in a manifest without
+    /// one, the tee has had all of it. So a caller that verifies a signature
+    /// has its verifier take what its tee gets, and checks the signature
+    /// objects with it, as [`Reader::open_with_verifier`] does, which counts
+    /// the verdicts as well. What the objects say counts only once a
+    /// signature checked out and the reader returned None after the trailer,
+    /// see [`Reader::is_complete`]: the reader can still refuse the manifest
     /// after the first signature object, such as for a trailer that is none.
     /// A manifest that ends without a signature object is not signed.
     ///
@@ -621,8 +621,7 @@ impl<R: Read, T: Write> Reader<R, T> {
     }
 
     /// The number of the record the object returned last came from. The
-    /// record of the root file object is number 0. Records that are empty
-    /// do not count.
+    /// record of the root file object is number 0.
     pub fn record_number(&self) -> u64 {
         self.decoder.record_number()
     }
@@ -894,10 +893,8 @@ mod tests {
     fn the_reader_as_an_iterator() {
         let bytes = sequence(&[
             ROOT,
-            " ",
-            r#"{"name":"a","size":0}"#,
-            "\n\n",
-            r#"{"mediaType":"application/x-other"}"#,
+            r#" {"name":"a","size":0}"#,
+            "\n\n{\"mediaType\":\"application/x-other\"}",
             r#"{"name":"b","type":"dir"}"#,
             SIGNATURE,
             TRAILER,
@@ -910,8 +907,7 @@ mod tests {
         assert_eq!(reader.root().map(|root| &**root.unverified()), Some(&unordered_root()));
         assert_eq!(reader.record_number(), 0);
         assert_eq!(*reader.tee_mut(), sequence(&[ROOT]));
-        // Records of whitespace do not count, objects that are passed over
-        // do.
+        // Objects that are passed over count.
         assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.unverified().name() == "a"));
         assert_eq!(reader.record_number(), 1);
         assert!(matches!(reader.next(), Some(Ok(Object::File(object))) if object.unverified().name() == "b"));
@@ -926,10 +922,8 @@ mod tests {
         // What is signed ends in front of the first signature object.
         let signed = sequence(&[
             ROOT,
-            " ",
-            r#"{"name":"a","size":0}"#,
-            "\n\n",
-            r#"{"mediaType":"application/x-other"}"#,
+            r#" {"name":"a","size":0}"#,
+            "\n\n{\"mediaType\":\"application/x-other\"}",
             r#"{"name":"b","type":"dir"}"#,
         ]);
         let (_, teed) = reader.into_parts();
@@ -1032,31 +1026,33 @@ mod tests {
         (reader.into_parts().1, complete)
     }
 
-    /// A record of nothing but whitespace, or of nothing at all, right in
-    /// front of the first signature object is in the signed part, as the
-    /// specification has it: all the bytes up to the record separator of
-    /// that object. So the tee has it, from a reader of all of the
-    /// manifest and from one that is fed it in pieces of any size, as it
-    /// has such a record in front of the trailer of a manifest that is not
-    /// signed. That is a record separator followed by a newline or by other
-    /// whitespace, and a record separator right in front of another one.
-    /// systemd leaves such a record in front of the first signature object
-    /// out of what it verifies.
+    /// A record of nothing but whitespace, or of nothing at all, holds no
+    /// object, and the reader refuses it right in front of the first
+    /// signature object as anywhere else, and in front of the trailer of a
+    /// manifest that is not signed: a reader of all of the manifest and one
+    /// that is fed it in pieces of any size. That is a record separator
+    /// followed by a newline or by other whitespace, and a record separator
+    /// right in front of another one. The tee has the records in front of
+    /// it, and nothing more.
     #[test]
-    fn blank_records_in_front_of_the_first_signature() {
+    fn empty_records_in_front_of_the_first_signature() {
         let head = sequence(&[ROOT, r#"{"name":"a"}"#]);
         for blank in [&b"\x1e\n"[..], b"\x1e \n", b"\x1e \t\r\n", b"\x1e"] {
-            let signed = [&head[..], blank].concat();
-            for (behind, objects) in [(sequence(&[SIGNATURE, TRAILER]), 3), (sequence(&[TRAILER]), 2)] {
-                let bytes = [&signed[..], &behind].concat();
+            for behind in [sequence(&[SIGNATURE, TRAILER]), sequence(&[TRAILER])] {
+                let bytes = [&head[..], blank, &behind].concat();
                 let mut reader = Reader::open_with_tee(&bytes[..], Vec::new());
-                let read = reader.by_ref().collect::<Result<Vec<Object>, Error>>().unwrap();
-                assert!(read.len() == objects && reader.is_complete(), "{:?}", blank);
-                assert_eq!(reader.into_parts().1, signed, "{:?}", blank);
+                let e = reader.by_ref().collect::<Result<Vec<Object>, Error>>().unwrap_err();
+                assert_eq!(
+                    (e.kind(), e.record_number(), reader.is_complete()),
+                    (ErrorKind::Manifest(ManifestProblem::EmptyRecord), Some(2), false),
+                    "{:?}",
+                    blank
+                );
+                assert_eq!(reader.into_parts().1, head, "{:?}", blank);
                 for piece in 1..=bytes.len() {
                     assert_eq!(
                         fed_in_pieces(&bytes, piece),
-                        (signed.clone(), true),
+                        (head.clone(), false),
                         "{:?} {}",
                         blank,
                         piece
@@ -1315,13 +1311,7 @@ mod tests {
         assert_eq!(Reader::new().buffer_capacity(), 0);
         assert_eq!(Reader::open(&b""[..]).buffer_capacity(), READ_SIZE);
         let long = format!(r#"{{"name":"long","size":0,"pad":"{}"}}"#, "p".repeat(3 * READ_SIZE));
-        let signed = sequence(&[
-            ROOT,
-            " ",
-            r#"{"name":"a","size":0}"#,
-            &long,
-            r#"{"name":"b","type":"dir"}"#,
-        ]);
+        let signed = sequence(&[ROOT, r#" {"name":"a","size":0}"#, &long, r#"{"name":"b","type":"dir"}"#]);
         let bytes = [&signed[..], &sequence(&[SIGNATURE, TRAILER])].concat();
         let whole = read_whole(&bytes).unwrap();
         for size in PIECES.into_iter().chain([bytes.len()]) {

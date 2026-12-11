@@ -1186,7 +1186,7 @@ fn manifest_problems() {
 /// field, and says the same. The signature objects are read with
 /// uapi16_reader_next_signature(). This test needs no file system, so it
 /// runs under Miri as well, with the manifests that have a key that only
-/// differs from a field by case or that is not ASCII.
+/// differs from a field by case or that is not ASCII, or an empty record.
 #[test]
 fn refused_manifests_in_c() {
     use uapi16_read_t::*;
@@ -1194,7 +1194,7 @@ fn refused_manifests_in_c() {
     let mut refused = 0;
     for line in vectors.lines() {
         if cfg!(miri)
-            && ![r#""fieldCase""#, r#""keyNotAscii""#]
+            && ![r#""fieldCase""#, r#""keyNotAscii""#, r#""emptyRecord""#]
                 .iter()
                 .any(|problem| line.contains(problem))
         {
@@ -4361,8 +4361,7 @@ unsafe extern "C-unwind" fn take(data: *const c_void, size: usize, userdata: *mu
 fn signed_part_callbacks() {
     use uapi16_read_t::*;
     let signed = concat!(
-        "\x1e\x1e \n",
-        "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+        "\x1e \n{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
         "\x1e{\"name\":\"a\"}\n",
         "\x1e{\"mediaType\":\"application/x-other\"}\n",
         "\x1e{\"name\":\"b\"}\n",
@@ -4407,11 +4406,10 @@ fn signed_part_callbacks() {
             drop(Box::from_raw(taken));
         }
 
-        // The empty record before the root takes call 1, the one of
-        // whitespace 2 and 3, the root 4 and 5, "a" 6 and 7, the object
-        // of another media type 8 and 9, and "b" 10 and 11.
+        // The root takes the calls 1 and 2, "a" 3 and 4, the object of
+        // another media type 5 and 6, and "b" 7 and 8.
         let manifest = &manifests[0];
-        for (fail_at, before) in [(1, 0), (5, 0), (6, 1), (11, 2)] {
+        for (fail_at, before) in [(1, 0), (2, 0), (3, 1), (8, 2)] {
             for (returns, errno) in [
                 (-libc::EPERM, libc::EPERM),
                 (-libc::EAGAIN, libc::EIO),
@@ -7316,8 +7314,7 @@ fn fed_readers() {
     use uapi16_read_t::*;
     let signed = concat!(
         "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
-        "\x1e \n",
-        "\x1e{\"name\":\"a\"}\n",
+        "\x1e \n{\"name\":\"a\"}\n",
     );
     let manifest = format!("{}\x1e{{\"mediaType\":\"application/vnd.uapi.16.trailer\"}}\n", signed);
     let x: *const c_void = c"x\x1e".as_ptr().cast();

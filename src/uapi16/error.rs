@@ -101,6 +101,9 @@ pub enum ManifestProblem {
     /// contents object, the object of `extendedAttributes` and the value of
     /// an extended attribute.
     KeyNotAscii,
+    /// A record is empty: its record separator is followed by nothing but
+    /// whitespace up to the next one, or directly by the next one.
+    EmptyRecord,
 }
 
 impl ManifestProblem {
@@ -139,6 +142,7 @@ impl ManifestProblem {
         ManifestProblem::InvalidExtendedAttributes,
         ManifestProblem::FieldCase,
         ManifestProblem::KeyNotAscii,
+        ManifestProblem::EmptyRecord,
     ];
 
     /// The name of the problem, such as `noTrailer`, for a caller that
@@ -179,6 +183,7 @@ impl ManifestProblem {
             ManifestProblem::InvalidExtendedAttributes => "extendedAttributes",
             ManifestProblem::FieldCase => "fieldCase",
             ManifestProblem::KeyNotAscii => "keyNotAscii",
+            ManifestProblem::EmptyRecord => "emptyRecord",
         }
     }
 }
@@ -1376,6 +1381,7 @@ mod tests {
             }
             ManifestProblem::FieldCase => const { position_in_all(ManifestProblem::FieldCase) },
             ManifestProblem::KeyNotAscii => const { position_in_all(ManifestProblem::KeyNotAscii) },
+            ManifestProblem::EmptyRecord => const { position_in_all(ManifestProblem::EmptyRecord) },
         };
         for (i, &problem) in ManifestProblem::ALL.iter().enumerate() {
             assert_eq!((position(problem), problem as usize), (i, i), "{:?}", problem);

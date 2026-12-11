@@ -44,14 +44,12 @@ enum NextRecord<'a> {
 
 /// Hands the record `record` of the signed part of a manifest to `tee`: its
 /// record separator, which `record` does not have, and its bytes as they
-/// are, with the whitespace around its text. A record of whitespace alone
-/// is its separator and that whitespace, and an empty one its separator.
+/// are, with the whitespace around its text. A record of whitespace alone,
+/// which a manifest that is cut short can end in, is its separator and
+/// that whitespace.
 fn tee_record(tee: &mut impl Write, record: &[u8]) -> Result<(), Error> {
     tee.write_all(&[RECORD_SEPARATOR]).map_err(Error::callback)?;
-    if !record.is_empty() {
-        tee.write_all(record).map_err(Error::callback)?;
-    }
-    Ok(())
+    tee.write_all(record).map_err(Error::callback)
 }
 
 /// Splits the input into the records of a JSON text sequence as it is
@@ -157,10 +155,12 @@ impl RecordSplitter {
         self.end == Some(RecordEnd::Input) && newline.is_none_or(|at| at + 1 == behind.len())
     }
 
-    /// The next record that is more than whitespace, once it was read up to
-    /// its end. Its text stays as it is until the next call. The records of
-    /// whitespace it passes over go to `tee` where `in_signed_part` says that
-    /// they are in the signed part.
+    /// The next record, which is more than whitespace, once it was read up
+    /// to its end. Its text stays as it is until the next call. A record of
+    /// nothing but whitespace that a record separator follows is empty,
+    /// which the specification forbids. One that the input ends in is the
+    /// end of a manifest that is cut short, and goes to `tee` where
+    /// `in_signed_part` says that it is in the signed part.
     #[inline]
     fn next_record(&mut self, in_signed_part: bool, tee: &mut impl Write) -> Result<NextRecord<'_>, Error> {
         self.advance();
@@ -202,8 +202,7 @@ impl RecordSplitter {
                     "the record contains a NUL byte".into(),
                 ));
             }
-            // Empty records are skipped, as RFC 7464 suggests. Only JSON's
-            // whitespace counts as empty.
+            // Only JSON's whitespace counts as empty.
             if !self.record.iter().all(|&b| is_whitespace(b)) {
                 self.handed_out = true;
                 return match std::str::from_utf8(&self.record) {
@@ -214,7 +213,15 @@ impl RecordSplitter {
                     )),
                 };
             }
-            // The bytes of an empty record are signed all the same.
+            if end == RecordEnd::Separator {
+                return Err(Error::manifest(
+                    ManifestProblem::EmptyRecord,
+                    "the record is empty".into(),
+                ));
+            }
+            // The input ends in whitespace behind a record separator, as a
+            // manifest that is cut short can. Its bytes go to the tee up to
+            // the end all the same.
             if in_signed_part {
                 tee_record(tee, &self.record)?;
             }
@@ -282,9 +289,8 @@ pub(crate) enum Step {
 ///
 /// [`Decoder::process`] hands the signed part of the manifest to the tee it
 /// is given, see [`Reader::open_with_tee`]: each record of it once it took
-/// the record, with its record separator, the empty ones and the objects of
-/// other media types as well. The tee gets none of it twice, and nothing
-/// after it.
+/// the record, with its record separator, those of objects of other media
+/// types as well. The tee gets none of it twice, and nothing after it.
 ///
 /// A record ends where the next one starts, so an object comes once the
 /// separator of the record after it was fed, or [`Decoder::feed_end`] was
@@ -420,8 +426,7 @@ impl Decoder {
     }
 
     /// The number of the record the object handed out last came from. The
-    /// record of the root file object is number 0. Records that are empty
-    /// do not count.
+    /// record of the root file object is number 0.
     pub(crate) fn record_number(&self) -> u64 {
         self.last_record_number
     }
@@ -853,16 +858,27 @@ mod tests {
         let files = [r#"{"name":"a","size":0}"#, r#"{"name":"b","type":"dir"}"#];
         let plain = manifest(&files);
         assert_eq!(read(&plain).unwrap(), (vec!["a".to_string(), "b".to_string()], 0));
-        // Records of nothing but whitespace are passed over, up to the
-        // trailer. A newline at the end of a record is not needed.
-        let mut spaced = vec![RECORD_SEPARATOR, RECORD_SEPARATOR, b' ', RECORD_SEPARATOR, b'\n', b'\t'];
-        spaced.extend(sequence(&[ROOT]));
-        spaced.extend([RECORD_SEPARATOR, b'\r', b'\n', RECORD_SEPARATOR, b'\t']);
-        spaced.extend(sequence(&files));
-        spaced.extend([RECORD_SEPARATOR, b' ', RECORD_SEPARATOR]);
-        spaced.push(RECORD_SEPARATOR);
-        spaced.extend(TRAILER.as_bytes());
-        assert_eq!(read(&spaced).unwrap(), read(&plain).unwrap());
+        // A newline at the end of a record is not needed.
+        let mut unended = sequence(&[&[ROOT][..], &files].concat());
+        unended.push(RECORD_SEPARATOR);
+        unended.extend(TRAILER.as_bytes());
+        assert_eq!(read(&unended).unwrap(), read(&plain).unwrap());
+        // A record of nothing but whitespace, or of nothing at all, holds no
+        // object, and is refused wherever it is, as the record that the next
+        // object would have been.
+        let records = [ROOT, files[0], files[1], TRAILER];
+        for empty in [&b"\x1e"[..], b"\x1e ", b"\x1e\n\t", b"\x1e\r\n"] {
+            for at in 0..records.len() {
+                let bytes = [&sequence(&records[..at])[..], empty, &sequence(&records[at..])].concat();
+                assert_eq!(
+                    problem(&bytes),
+                    (ManifestProblem::EmptyRecord, Some(at as u64)),
+                    "{:?} {}",
+                    empty,
+                    at
+                );
+            }
+        }
         // Behind the trailer object there is the newline that ends its
         // record, and nothing else: no empty record and no whitespace.
         for behind in [&b" "[..], b"\r", b" \r\n", b"\t\n"] {
@@ -909,9 +925,15 @@ mod tests {
     #[test]
     fn what_is_no_sequence_of_records() {
         assert_eq!(problem(b""), (ManifestProblem::NoObjects, None));
+        // A record separator with nothing but whitespace behind it up to the
+        // end holds no object either, and no record separator follows that
+        // would make it an empty record.
+        for nothing in [&b"\x1e"[..], b"\x1e\n", b"\x1e \r\n"] {
+            assert_eq!(problem(nothing), (ManifestProblem::NoObjects, None), "{:?}", nothing);
+        }
         assert_eq!(
             problem(&[RECORD_SEPARATOR, b'\n', RECORD_SEPARATOR]),
-            (ManifestProblem::NoObjects, None)
+            (ManifestProblem::EmptyRecord, Some(0))
         );
         // Every record starts with a record separator.
         assert_eq!(problem(ROOT.as_bytes()), (ManifestProblem::NoRecordSeparator, Some(0)));
@@ -1133,11 +1155,9 @@ mod tests {
         let long = format!(r#"{{"name":"long","size":0,"pad":"{}"}}"#, "p".repeat(3 * READ_SIZE));
         let signed = sequence(&[
             ROOT,
-            " ",
-            r#"{"name":"a","size":0}"#,
+            r#" {"name":"a","size":0}"#,
             &long,
-            "\n\n",
-            r#"{"mediaType":"application/x-other"}"#,
+            "\n\n{\"mediaType\":\"application/x-other\"}",
             r#"{"name":"é","type":"dir"}"#,
         ]);
         let mut bytes = signed.clone();
@@ -1145,8 +1165,7 @@ mod tests {
         let (whole, numbers, teed) = decode(&bytes, bytes.len()).unwrap();
         assert_eq!(whole, read_whole(&bytes).unwrap());
         assert_eq!((whole.objects.len(), whole.signatures.len()), (3, 2));
-        // Records of whitespace do not count, objects that are passed over
-        // do.
+        // Objects that are passed over count.
         assert_eq!(numbers, [1, 2, 4, 5, 6]);
         assert_eq!(teed, signed);
         let decoded = (whole, numbers, teed);
@@ -1174,30 +1193,25 @@ mod tests {
 
     /// The signed part is all that comes before the record of the first
     /// signature object, up to its record separator, or before the record
-    /// of the trailer object where there is none: records of whitespace,
-    /// also before the root file object, objects that are passed over, and
-    /// the whitespace around the text of a record. The tee gets all of it,
-    /// each byte once, in whatever pieces the manifest comes, and nothing
-    /// behind it. So its hash is the same in every case, and the same as
-    /// that of the bytes: what a UUID that is derived from it needs.
+    /// of the trailer object where there is none: objects that are passed
+    /// over, and the whitespace around the text of a record, the root's
+    /// too. The tee gets all of it, each byte once, in whatever pieces the
+    /// manifest comes, and nothing behind it. So its hash is the same in
+    /// every case, and the same as that of the bytes: what a UUID that is
+    /// derived from it needs.
     #[test]
     fn the_signed_part_in_pieces() {
         let long = format!(r#"{{"name":"long","size":0,"pad":"{}"}}"#, "p".repeat(3 * READ_SIZE));
         let other = r#"{"mediaType":"application/x-other"}"#;
-        // An empty record and one of whitespace come first.
-        let mut signed = vec![RECORD_SEPARATOR, RECORD_SEPARATOR, b'\t'];
-        signed.extend(sequence(&[
-            ROOT,
-            " ",
+        let signed = sequence(&[
+            &format!("\t{}", ROOT),
             "{\"name\":\"a\",\"size\":0} \r",
             &long,
-            "\n\n",
-            other,
-            "{\"name\":\"\u{e9}\",\"type\":\"dir\"}",
-            " ",
-        ]));
+            &format!("\n\n{}", other),
+            "{\"name\":\"\u{e9}\",\"type\":\"dir\"} ",
+        ]);
         let hash = Sha256::digest(&signed);
-        for behind in [&[SIGNATURE, " ", other, SIGNATURE, TRAILER][..], &[TRAILER]] {
+        for behind in [&[SIGNATURE, other, SIGNATURE, TRAILER][..], &[TRAILER]] {
             let bytes = [&signed[..], &sequence(behind)].concat();
             for size in PIECES.into_iter().chain([bytes.len()]) {
                 let (.., teed) = decode(&bytes, size).unwrap();
@@ -1253,12 +1267,11 @@ mod tests {
     /// say that nothing was lost, as an input that would block does.
     #[test]
     fn a_tee_that_fails() {
-        // Each record is its separator and its bytes, two writes, the empty
-        // one's newline as well. The root takes the writes 1 and 2, the
-        // file object "a" 3 and 4, and the empty record and "b", which are
-        // record 2, 5 to 8. The trailer takes none.
-        let bytes = sequence(&[ROOT, r#"{"name":"a"}"#, "", r#"{"name":"b"}"#, TRAILER]);
-        for (fail_at, record) in [(1, 0), (2, 0), (4, 1), (5, 2), (8, 2)] {
+        // Each record is its separator and its bytes, two writes. The root
+        // takes the writes 1 and 2, the file object "a" 3 and 4, and "b",
+        // which is record 2, 5 and 6. The trailer takes none.
+        let bytes = sequence(&[ROOT, r#"{"name":"a"}"#, r#"{"name":"b"}"#, TRAILER]);
+        for (fail_at, record) in [(1, 0), (2, 0), (4, 1), (5, 2), (6, 2)] {
             for kind in [
                 io::ErrorKind::Other,
                 io::ErrorKind::WouldBlock,
@@ -1285,7 +1298,7 @@ mod tests {
                 // of it before. So the tee gets every piece once.
                 if kind == io::ErrorKind::Interrupted {
                     assert!(decoded.is_ok(), "{}", fail_at);
-                    assert_eq!(tee.writes, 9, "{}", fail_at);
+                    assert_eq!(tee.writes, 7, "{}", fail_at);
                     continue;
                 }
                 let e = decoded.unwrap_err();
@@ -1359,9 +1372,18 @@ mod tests {
         let mut junk = sequence(&[ROOT]);
         junk.extend(b"junk");
         junk.extend(sequence(&[TRAILER]));
+        let empty = [
+            &sequence(&[ROOT, r#"{"name":"a"}"#])[..],
+            b"\x1e",
+            &sequence(&[TRAILER]),
+        ]
+        .concat();
         let cases = [
             Vec::new(),
             vec![RECORD_SEPARATOR, b'\n', RECORD_SEPARATOR],
+            vec![RECORD_SEPARATOR, b'\n'],
+            empty,
+            sequence(&[ROOT, " ", TRAILER]),
             ROOT.as_bytes().to_vec(),
             unseparated,
             bom,

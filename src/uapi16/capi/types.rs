@@ -399,6 +399,10 @@ pub(super) enum uapi16_manifest_problem_t {
     /// object, the object of `extendedAttributes` and the value of an
     /// extended attribute ("keyNotAscii").
     UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII = 32,
+    /// A record is empty: its record separator is followed by nothing but
+    /// whitespace up to the next record separator, or directly by it
+    /// ("emptyRecord").
+    UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD = 33,
 }
 
 /// The read-only state of a file object, see
@@ -1569,6 +1573,7 @@ impl From<ManifestProblem> for uapi16_manifest_problem_t {
             ManifestProblem::InvalidExtendedAttributes => UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES,
             ManifestProblem::FieldCase => UAPI16_MANIFEST_PROBLEM_FIELD_CASE,
             ManifestProblem::KeyNotAscii => UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII,
+            ManifestProblem::EmptyRecord => UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD,
         }
     }
 }

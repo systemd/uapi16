@@ -85,6 +85,7 @@ UAPI.16 file manifest library
 .B "        UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,"
 .B "        UAPI16_MANIFEST_PROBLEM_FIELD_CASE = 31,"
 .B "        UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII = 32,"
+.B "        UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD = 33,"
 .B };
 .B "typedef uint64_t uapi16_manifest_problem_t;  /* enum in C23 and C++ */"
 .P
@@ -652,6 +653,11 @@ ASCII: the object of a record, whatever its media type, a contents object,
 the object of
 .I extendedAttributes
 and the value of an extended attribute ("keyNotAscii").
+.TP
+.B UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD
+A record is empty: its record separator is followed by nothing but
+whitespace up to the next record separator, or directly by it
+("emptyRecord").
 .SH "RETURN VALUE"
 .BR uapi16_error_kind ()
 returns the kind, or 0 if

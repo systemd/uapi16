@@ -1792,39 +1792,30 @@ fn sign_refuses_too_many_signature_objects() {
     assert_eq!(tmp.entries(), ["in"]);
 }
 
-/// A record of nothing but whitespace, or of nothing at all, at the end of
-/// the signed part of IN is a part of what sign signs, as the
-/// specification has it, and goes to OUT byte for byte, right in front of
-/// the new signature object, which check verifies. That is a record
-/// separator followed by a newline or by blanks, and a record separator
-/// right in front of another one. The same holds for IN with a signature
-/// object behind such a record, which sign keeps in front of the new one.
+/// A record of nothing but whitespace, or of nothing at all, holds no
+/// object, and the specification forbids it. So sign refuses IN with one
+/// at the end of its signed part, as check does, also in front of a
+/// signature object that IN has, and nothing is left of OUT. That is a
+/// record separator followed by a newline or by other whitespace, and a
+/// record separator right in front of another one.
 #[test]
-fn sign_keeps_blank_records_in_front_of_the_signatures() {
-    if !has_libcrypto("sign_keeps_blank_records_in_front_of_the_signatures") {
+fn sign_refuses_empty_records() {
+    if !has_libcrypto("sign_refuses_empty_records") {
         return;
     }
-    let tmp = TempDir::new("sign-blank");
+    let tmp = TempDir::new("sign-empty");
     let (ec_key, ec_crt) = (key("ec.key"), key("ec.crt"));
     let (input, out) = (tmp.path("in"), tmp.path("out"));
     let sign = || Run::new(&["sign", "--private-key", &ec_key, "--certificate", &ec_crt, &input, &out]);
+    let head = sequence(&[ORDERED_ROOT, r#"{"name":"a","size":0}"#]);
     for blank in [&b"\x1e\n"[..], b"\x1e \n", b"\x1e \t\r\n", b"\x1e"] {
-        let signed = [&sequence(&[ORDERED_ROOT, r#"{"name":"a","size":0}"#])[..], blank].concat();
-        fs::write(&input, [&signed[..], &sequence(&[TRAILER])].concat()).unwrap();
-        sign().silent();
-        let bytes = fs::read(&out).unwrap();
-        assert!(bytes.starts_with(&signed), "{:?}", blank);
-        let (part, objects) = signatures(&bytes);
-        assert_eq!((part, objects.len()), (signed.clone(), 1), "{:?}", blank);
-        Run::new(&["check", "--verify", &ec_crt, &out]).silent();
-        // OUT has the record in front of its first signature object now,
-        // and keeps it when it is signed once more.
-        fs::rename(&out, &input).unwrap();
-        sign().silent();
-        let (part, objects) = signatures(&fs::read(&out).unwrap());
-        assert_eq!((part, objects.len()), (signed, 2), "{:?}", blank);
-        Run::new(&["check", "--verify", &ec_crt, &out]).silent();
-        fs::remove_file(&out).unwrap();
+        for behind in [&[TRAILER][..], &[SIGNATURE, TRAILER]] {
+            fs::write(&input, [&head[..], blank, &sequence(behind)].concat()).unwrap();
+            let refused = format!("{}: manifest record 2: the record is empty", input);
+            assert_eq!(sign().failure(), refused, "{:?}", blank);
+            assert_eq!(Run::new(&["check", &input]).failure(), refused, "{:?}", blank);
+            assert_eq!(tmp.entries(), ["in"], "{:?}", blank);
+        }
     }
 }
 
