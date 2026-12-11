@@ -373,8 +373,9 @@ unsafe extern "C" fn uapi16_error_raw_name(error: *const uapi16_error, ret_size:
 /// - UAPI16_ERROR_MANIFEST with UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS
 ///   about the field "file", for the file that a contents object names.
 /// - UAPI16_ERROR_INVALID_ARGUMENT, for a name or a path that a function
-///   was given and refused. For the name of an extension field, the rule is
-///   UAPI16_NAME_PROBLEM_NOT_UTF8 or UAPI16_NAME_PROBLEM_NONCHARACTER.
+///   was given and refused. For the name of an extension field, it is
+///   UAPI16_NAME_PROBLEM_NOT_UTF8 for a name that is not UTF-8, and 0 for
+///   any other.
 ///
 /// Return value: the rule, or 0 for any other error, or if `error` is
 /// NULL.

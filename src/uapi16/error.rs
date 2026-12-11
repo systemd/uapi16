@@ -96,6 +96,11 @@ pub enum ManifestProblem {
     /// defines for it, but equals one when ASCII letters are compared
     /// without regard to case, such as `Size` for `size`.
     FieldCase,
+    /// An object that the specification defines keys for has a key that is
+    /// not ASCII: the object of a record, whatever its media type, a
+    /// contents object, the object of `extendedAttributes` and the value of
+    /// an extended attribute.
+    KeyNotAscii,
 }
 
 impl ManifestProblem {
@@ -133,6 +138,7 @@ impl ManifestProblem {
         ManifestProblem::InvalidSignature,
         ManifestProblem::InvalidExtendedAttributes,
         ManifestProblem::FieldCase,
+        ManifestProblem::KeyNotAscii,
     ];
 
     /// The name of the problem, such as `noTrailer`, for a caller that
@@ -172,6 +178,7 @@ impl ManifestProblem {
             ManifestProblem::InvalidSignature => "signature",
             ManifestProblem::InvalidExtendedAttributes => "extendedAttributes",
             ManifestProblem::FieldCase => "fieldCase",
+            ManifestProblem::KeyNotAscii => "keyNotAscii",
         }
     }
 }
@@ -1368,6 +1375,7 @@ mod tests {
                 const { position_in_all(ManifestProblem::InvalidExtendedAttributes) }
             }
             ManifestProblem::FieldCase => const { position_in_all(ManifestProblem::FieldCase) },
+            ManifestProblem::KeyNotAscii => const { position_in_all(ManifestProblem::KeyNotAscii) },
         };
         for (i, &problem) in ManifestProblem::ALL.iter().enumerate() {
             assert_eq!((position(problem), problem as usize), (i, i), "{:?}", problem);

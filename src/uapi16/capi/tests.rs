@@ -501,7 +501,6 @@ impl<O> ExtensionCalls<O> {
             CString::new(text).unwrap()
         };
         let not_utf8 = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NOT_UTF8 as u64;
-        let noncharacter = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NONCHARACTER as u64;
         let (json, twice, string, record) = (
             UAPI16_MANIFEST_PROBLEM_NOT_JSON as u64,
             UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY as u64,
@@ -510,19 +509,22 @@ impl<O> ExtensionCalls<O> {
         );
         // Each name and value, the field a list names in its error, the name
         // problem and the manifest problem of the error, and what it says.
-        let refused: [(&CStr, &CStr, &str, u64, u64, &str); 10] = [
+        let refused: [(&CStr, &CStr, &str, u64, u64, &str); 11] = [
             (c"xa", c"1", "1", 0, 0, "'xa' is not an extension name"),
             // A key that only differs from a field by case, which a reader
             // refuses, is no name either: a name has an x and a capital
             // letter in front, and no field starts with an x.
             (c"Size", c"1", "1", 0, 0, "'Size' is not an extension name"),
+            // A name is ASCII, as every key of an object that the
+            // specification defines keys for.
+            (c"xA\xc3\xa9", c"1", "1", 0, 0, "'xA\u{e9}' is not an extension name"),
             (
                 c"xA\xef\xbf\xbf",
                 c"1",
                 "1",
-                noncharacter,
                 0,
-                "'xA\\u{ffff}' is not an extension name: name contains a noncharacter",
+                0,
+                "'xA\\u{ffff}' is not an extension name",
             ),
             (
                 c"xA\xff",
@@ -1184,14 +1186,18 @@ fn manifest_problems() {
 /// field, and says the same. The signature objects are read with
 /// uapi16_reader_next_signature(). This test needs no file system, so it
 /// runs under Miri as well, with the manifests that have a key that only
-/// differs from a field by case.
+/// differs from a field by case or that is not ASCII.
 #[test]
 fn refused_manifests_in_c() {
     use uapi16_read_t::*;
     let vectors = include_str!("../tests/refused.jsonl");
     let mut refused = 0;
     for line in vectors.lines() {
-        if cfg!(miri) && !line.contains(r#""fieldCase""#) {
+        if cfg!(miri)
+            && ![r#""fieldCase""#, r#""keyNotAscii""#]
+                .iter()
+                .any(|problem| line.contains(problem))
+        {
             continue;
         }
         let vector: serde_json::Value = serde_json::from_str(line).unwrap();

@@ -7877,9 +7877,11 @@ static size_t extension_count(const struct extension_calls *calls, const void *o
 static void check_extension_calls(const struct extension_calls *calls, void *object) {
         /* In the order of their bytes, which is the order of the names. */
         static const char *const names[] = {
-                "xA", "xACME.Field", "xAmutableQuarry", "xA\xc3\xa9", "xVendor-Foo", "xVendor_Foo",
+                "xA", "xACME.Field", "xAmutableQuarry", "xA\x7f", "xVendor-Foo", "xVendor_Foo",
         };
-        static const char *const not_names[] = { "x", "xa", "x_A", "x1", "", "XA", "yA", "xA\xef\xbf\xbf" };
+        static const char *const not_names[] = {
+                "x", "xa", "x_A", "x1", "", "XA", "yA", "xA\xc3\xa9", "xA\xef\xbf\xbf",
+        };
         static const struct {
                 const char *given, *kept;
         } values[] = {
@@ -8036,8 +8038,10 @@ static void check_extension_errors(const struct extension_calls *calls, void *ob
                  * capital letter in front, and no field starts with an x. */
                 { "Size", "1", "1", 0, 0, "'Size' is not an extension name" },
                 { "xA\xff", "1", "1", UAPI16_NAME_PROBLEM_NOT_UTF8, 0, "not an extension name: name is not UTF-8" },
-                { "xA\xef\xbf\xbf", "1", "1", UAPI16_NAME_PROBLEM_NONCHARACTER, 0,
-                  "'xA\\u{ffff}' is not an extension name: name contains a noncharacter" },
+                /* A name is ASCII, as every key of an object that the
+                 * specification defines keys for. */
+                { "xA\xc3\xa9", "1", "1", 0, 0, "'xA\xc3\xa9' is not an extension name" },
+                { "xA\xef\xbf\xbf", "1", "1", 0, 0, "'xA\\u{ffff}' is not an extension name" },
                 { "xA", "null", "xA", 0, 0, "the value is null, which no extension field has" },
                 { "xA", " [1,\xff]", "xA", 0, UAPI16_MANIFEST_PROBLEM_NOT_UTF8, "the value is not UTF-8 at byte 4" },
                 { "xA", "[1,]", "xA", 0, UAPI16_MANIFEST_PROBLEM_NOT_JSON,
@@ -11202,6 +11206,56 @@ static void test_case_variants(void) {
         check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_SIGNATURES_BEGIN);
         check_eq(uapi16_reader_next_signature(reader, &signature, NULL), UAPI16_READ_SIGNATURE);
         check_eq(uapi16_reader_next_signature(reader, &signature, NULL), UAPI16_READ_END);
+}
+
+/*
+ * A key that is not ASCII is refused in an object that the specification
+ * defines keys for: in the object of a record whatever the record holds, a
+ * trailer too, and in a contents object, where the error names the field
+ * "contents". The last manifest has the key in its trailer, so it needs no
+ * other. Where keys are data, as the names of extended attributes and the
+ * keys in the value of an extension field, such a key is taken.
+ */
+static void test_keys_beyond_ascii(void) {
+        static const struct {
+                const char *text, *path, *field, *message;
+        } refused[] = {
+                { ROOT RS "{\"name\":\"a\",\"\\u017fize\":5}\n" TRAILER, NULL, NULL,
+                  "manifest record 1: key '\xc5\xbfize' is not ASCII" },
+                { ROOT RS "{\"contents\":[{\"f\xc3\xafle\":\"b\"}],\"name\":\"a\"}\n" TRAILER, "a", "contents",
+                  "manifest record 1 (a): key 'f\xc3\xafle' is not ASCII" },
+                { ROOT RS "{\"mediaType\":\"" UAPI16_TRAILER_MEDIA_TYPE "\",\"\xc3\xa9\":1}\n", NULL, NULL,
+                  "manifest record 1: key '\xc3\xa9' is not ASCII" },
+        };
+        static const char taken[] = RS "{\"features\":[\"user-xattr\"],\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n"
+                RS "{\"extendedAttributes\":{\"user\":{\"\xc3\xa9\":{\"text\":\"c\"}}},\"name\":\"a\",\"xA\":{\"\xc5\xbfize\":7}}\n"
+                TRAILER;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        uapi16_xattr_t xattr;
+        const char *value = NULL;
+        int r;
+
+        for (size_t i = 0; i < ELEMENTSOF(refused); i++) {
+                check_eq(uapi16_reader_open_memory(refused[i].text, strlen(refused[i].text), &reader, NULL), 0);
+                while ((r = uapi16_reader_next(reader, &file, &e)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
+                        ;
+                check_eq(uapi16_error_manifest_problem(e), UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII);
+                check_str(uapi16_error_message(e), refused[i].message);
+                check_record(e, 1);
+                check_refused(r, &e, "keyNotAscii", refused[i].path, refused[i].field);
+                reader = uapi16_reader_free(reader);
+        }
+
+        check_eq(uapi16_reader_open_memory(taken, strlen(taken), &reader, NULL), 0);
+        read_root(reader);
+        check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_FILE);
+        check_eq(uapi16_file_object_user_xattr(file, 0, &xattr), 0);
+        check_str(xattr.name, "\xc3\xa9");
+        check_eq(uapi16_file_object_extension_value(file, "xA", &value), 0);
+        check_str(value, "{\"\xc5\xbfize\":7}");
+        check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_END);
 }
 
 /*
@@ -17683,6 +17737,7 @@ static void test_numbers(void) {
         check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE, 29);
         check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES, 30);
         check_eq(UAPI16_MANIFEST_PROBLEM_FIELD_CASE, 31);
+        check_eq(UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII, 32);
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_NOT_JSON), "notJson");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR), "recordSeparator");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE), "recordTooLarge");
@@ -17690,8 +17745,9 @@ static void test_numbers(void) {
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES),
                   "extendedAttributes");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_FIELD_CASE), "fieldCase");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII), "keyNotAscii");
         check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 0));
-        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 32));
+        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 33));
         check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) UINT64_MAX));
 
         /* uapi16_read_only_t. */
@@ -17890,6 +17946,7 @@ int main(int argc, char *argv[]) {
                 { "copies", test_copies },
                 { "reading", test_reading },
                 { "case variants", test_case_variants },
+                { "keys beyond ASCII", test_keys_beyond_ascii },
                 { "memory", test_memory },
                 { "no blocking", test_no_blocking },
                 { "failed writes", test_failed_writes },

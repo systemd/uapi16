@@ -68,7 +68,7 @@ with the JSON text
 as its value, or sets the value if the object already has the field.
 The object keeps the value without the whitespace between its tokens.
 The name of an extension field has the form x<Vendor>Foobar: an x, an ASCII
-uppercase letter, and then anything that a string may hold.
+capital letter, and then any ASCII characters.
 The value is one JSON value that a reader accepts, other than null.
 To remove a field, call
 .BR uapi16_file_object_set_extensions ()
@@ -160,9 +160,7 @@ is not the name of an extension field.
 .BR uapi16_error_name_problem (3)
 returns
 .B UAPI16_NAME_PROBLEM_NOT_UTF8
-for a name that is not UTF\-8, and
-.B UAPI16_NAME_PROBLEM_NONCHARACTER
-for a name of the right form that contains a Unicode noncharacter.
+for a name that is not UTF\-8, and 0 for any other.
 .TP
 .BR EINVAL " (" UAPI16_ERROR_INVALID_ARGUMENT )
 .RB ( uapi16_file_object_add_extension ())

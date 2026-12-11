@@ -356,9 +356,12 @@ impl Strict<'_> {
 pub(crate) struct FieldTable(&'static [Field]);
 
 impl FieldTable {
-    /// The table of an object whose keys are names and none of them a
-    /// field, such as the names of extended attributes and of HTTP header
-    /// fields.
+    /// The table of an object without fields: one whose keys are names,
+    /// such as the names of extended attributes and of HTTP header fields,
+    /// and one that a reader passes over. Their keys are data, which can be
+    /// anything a key can hold. The object of `extendedAttributes` has this
+    /// table as well, and XattrNamespaces holds its keys to the rules
+    /// itself.
     pub(crate) const NONE: FieldTable = FieldTable::new(&[]);
 
     /// The table of `fields`.
@@ -388,8 +391,13 @@ impl FieldTable {
     }
 
     /// The key `name`, which names none of the fields, as a reader takes it
-    /// in an object of the table, see [`Key`].
+    /// in an object of the table, see [`Key`]. An object of a table with
+    /// fields is one that the specification defines keys for, so a key
+    /// beyond ASCII is [`Key::NotAscii`] there.
     fn other_key<'de>(&self, name: Cow<'de, str>) -> Key<'de> {
+        if !self.is_empty() && !name.is_ascii() {
+            return Key::NotAscii(name);
+        }
         match self.find_ignoring_ascii_case(&name) {
             Some(field) => Key::CaseVariant(field, name),
             None => Key::Other(name),
@@ -424,13 +432,18 @@ impl FieldSet {
     }
 }
 
-/// A key of an object as a reader takes it: one of the fields of the
-/// object, a key that is none of them but equals one when ASCII letters are
-/// compared without regard to case, which the specification forbids, or any
-/// other key, as the text has it.
+/// A key of an object as a reader takes it. One that names no field is
+/// kept as the text has it.
 pub(crate) enum Key<'de> {
+    /// One of the fields of the object.
     Field(Field),
+    /// A key that is not ASCII, in an object that has fields, which the
+    /// specification forbids.
+    NotAscii(Cow<'de, str>),
+    /// A key that is none of the fields, but equals one when ASCII letters
+    /// are compared without regard to case, which the specification forbids.
     CaseVariant(Field, Cow<'de, str>),
+    /// Any other key.
     Other(Cow<'de, str>),
 }
 
@@ -439,7 +452,7 @@ impl<'de> Key<'de> {
     fn into_name(self) -> Cow<'de, str> {
         match self {
             Key::Field(field) => Cow::Borrowed(field.as_str()),
-            Key::CaseVariant(_, name) | Key::Other(name) => name,
+            Key::NotAscii(name) | Key::CaseVariant(_, name) | Key::Other(name) => name,
         }
     }
 }
@@ -647,6 +660,25 @@ mod tests {
                 "{:?}",
                 key
             );
+        }
+    }
+
+    /// A key beyond ASCII is one that the specification forbids in an
+    /// object of a table with fields, before it is compared with them, and
+    /// any other key in an object whose keys are names.
+    #[test]
+    fn keys_beyond_ascii() {
+        const TABLE: FieldTable = FieldTable::new(&[Field::Size]);
+        for key in ["\u{17f}ize", "\u{e9}", "Size\u{80}"] {
+            assert!(matches!(TABLE.other_key(key.into()), Key::NotAscii(_)), "{:?}", key);
+            assert!(
+                matches!(FieldTable::NONE.other_key(key.into()), Key::Other(_)),
+                "{:?}",
+                key
+            );
+        }
+        for key in ["\u{7f}", "\u{1}ize", "xSize"] {
+            assert!(matches!(TABLE.other_key(key.into()), Key::Other(_)), "{:?}", key);
         }
     }
 

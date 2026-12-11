@@ -143,7 +143,9 @@
 //! an object of a media type the reader does not know, are passed over as
 //! well. The reader refuses a key that only differs from one that the
 //! specification defines for its object by the case of ASCII letters, such
-//! as `Size`, see [`ManifestProblem::FieldCase`].
+//! as `Size`, see [`ManifestProblem::FieldCase`]. In an object that the
+//! specification defines keys for, it refuses a key that is not ASCII as
+//! well, see [`ManifestProblem::KeyNotAscii`].
 //!
 //! The reader reads JSON with serde_json. The features of serde_json are
 //! the same for every crate of a build, and uapi16 cannot turn one off that

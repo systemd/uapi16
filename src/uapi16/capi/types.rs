@@ -394,6 +394,11 @@ pub(super) enum uapi16_manifest_problem_t {
     /// defines for it, but equals one when ASCII letters are compared without
     /// regard to case, such as `Size` for `size` ("fieldCase").
     UAPI16_MANIFEST_PROBLEM_FIELD_CASE = 31,
+    /// An object that the specification defines keys for has a key that is
+    /// not ASCII: the object of a record, whatever its media type, a contents
+    /// object, the object of `extendedAttributes` and the value of an
+    /// extended attribute ("keyNotAscii").
+    UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII = 32,
 }
 
 /// The read-only state of a file object, see
@@ -1563,6 +1568,7 @@ impl From<ManifestProblem> for uapi16_manifest_problem_t {
             ManifestProblem::InvalidSignature => UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE,
             ManifestProblem::InvalidExtendedAttributes => UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES,
             ManifestProblem::FieldCase => UAPI16_MANIFEST_PROBLEM_FIELD_CASE,
+            ManifestProblem::KeyNotAscii => UAPI16_MANIFEST_PROBLEM_KEY_NOT_ASCII,
         }
     }
 }
