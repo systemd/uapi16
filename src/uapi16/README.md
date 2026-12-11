@@ -116,7 +116,10 @@ examples/ has eight programs that use it:
 - build.c copies a tree into an image and writes the manifest of the
   image while it does.
 - assemble.c builds an image from a manifest and the files next to it,
-  which it opens and hashes itself, as the sources of each file say.
+  which it opens and hashes itself, as the sources of each file say. As
+  the specification asks of a tool that builds a file system, it refuses
+  a manifest that does not declare the code point order or that is not
+  complete.
 - sorted.c writes a manifest record by record, in the order of the
   manifest.
 - signed.c writes a manifest with a signature object over what the
