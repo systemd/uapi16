@@ -89,6 +89,10 @@ left out because of
 see
 .IR uapi16_add_flag_t .
 An omitted directory counts once, whatever it contains.
+The manifest still declares what
+.BR uapi16_manifest_options_set_complete (3)
+set, so a caller that needs a complete manifest must refuse one for which
+this is not 0.
 .SS uapi16_manifest_report_fields_omitted()
 .BR uapi16_manifest_report_fields_omitted ()
 stores in
@@ -173,4 +177,5 @@ arguments is NULL.
 .BR fork (2),
 .BR libuapi16 (3),
 .BR uapi16_feature_name (3),
+.BR uapi16_manifest_options (3),
 .BR uapi16_manifest_writer (3)

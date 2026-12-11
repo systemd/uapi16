@@ -323,6 +323,18 @@ jobs:
         # manifest gets its name with RENAME_NOREPLACE.
         run: TMPDIR=$UAPI16_TEST_FAT_DIR/tmp cargo test --locked --lib -- --exact manifest::tests::on_fat
 
+      - name: Walk directories that a manifest leaves out on FAT
+        # A manifest that lists no directory but the root reads nothing of
+        # the DOS attributes of the directories it leaves out, so a ramfs
+        # below a root on FAT fails no walk. The test mounts the ramfs in a
+        # user and a mount namespace from unshare(1), which needs the
+        # AppArmor setting of the jobs above, and the job fails here where
+        # unshare can't make them, so that the test doesn't skip for that.
+        run: |
+          sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0
+          unshare -Urm true
+          TMPDIR=$UAPI16_TEST_FAT_DIR/tmp cargo test --locked --lib -- --exact walk::tests::attributes_of_directories_not_listed
+
       - name: Make a btrfs, an ext4 and an exFAT file system
         # Each one the user can walk: a btrfs and an ext4 the user owns, the
         # latter without lost+found, and an exFAT mounted for the user.
