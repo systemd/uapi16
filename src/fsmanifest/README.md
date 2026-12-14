@@ -8,11 +8,11 @@ below it to a new file:
 
     fsmanifest generate /efi esp.manifest
 
-The new file appears once the manifest is complete. A file that exists
-already is an error. Without a file, or with `-` for it, the manifest
-goes to standard output. A new file inside the directory is not listed
-in the manifest. A file there that standard output is redirected to is
-listed, so give the file instead of redirecting.
+The new file appears once the whole manifest is written. A file that
+exists already is an error. Without a file, or with `-` for it, the
+manifest goes to standard output. A new file inside the directory is not
+listed in the manifest. A file there that standard output is redirected
+to is listed, so give the file instead of redirecting.
 
 A manifest of a large tree takes room on disk while it is built, in a
 file without a name next to the new file. Where its file system can't
@@ -51,10 +51,16 @@ with `-`:
 It checks each object on its own and against the one before it. So a
 name that comes twice is only sure to be found where the manifest
 declares an order, and file objects that share an inode token are not
-compared with each other. It also checks that the manifest may be used
-now: that its root file object is not revoked, and that the time is
-inside its validity window. It does not look at the validity of the
-other file objects. It verifies signatures with `--verify`, see below.
+compared with each other. A manifest whose root says that it is not
+complete may leave out directories. In such a manifest, a file object
+that comes back to a directory after other file objects is only sure to
+be found where the manifest declares an order, and so is one that is
+below a file object that is not a directory or comes after file objects
+below it, unless it comes right after them. It also checks that the
+manifest may be used now: that its root file object is not revoked, and
+that the time is inside its validity window. It does not look at the
+validity of the other file objects. It verifies signatures with
+`--verify`, see below.
 
 `fsmanifest generate` signs the manifest it writes with the keys its
 options name. A pkcs7 signature, as systemd makes them, is made with a

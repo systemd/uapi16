@@ -518,6 +518,7 @@ int main(int argc, char *argv[]) {
         const uapi16_file_object *root = NULL;
         struct assembly a = { .refused = UAPI16_REFUSED_NONE };
         uapi16_order_t order;
+        uapi16_complete_t complete;
         struct timespec ts;
         uint64_t now;
         int r;
@@ -552,14 +553,23 @@ int main(int argc, char *argv[]) {
                 fprintf(stderr, "the manifest does not start with its root\n");
                 return 1;
         }
-        /* Two checks are the caller's, and the root answers both. The loop
-         * below relies on the order, so the manifest has to declare it. And
-         * the manifest may be used now. */
+        /* Three checks are the caller's, and the root answers them. The
+         * loop below relies on the order, so the manifest has to declare
+         * it. The image is the whole tree, so the manifest has to list all
+         * of it: otherwise the tool would have to make up the directories
+         * that it leaves out, which the specification says a tool that
+         * builds a file system should not do. And the manifest may be used
+         * now. */
         if (r >= 0)
                 r = uapi16_reader_root(reader, &root);
         if (r >= 0 && (uapi16_file_object_order(root, &order) < 0 ||
                        order != UAPI16_ORDER_CODEPOINT)) {
                 fprintf(stderr, "the manifest declares no code point order\n");
+                return 1;
+        }
+        if (r >= 0 && (uapi16_file_object_complete(root, &complete) < 0 ||
+                       complete != UAPI16_COMPLETE_YES)) {
+                fprintf(stderr, "the manifest is not complete\n");
                 return 1;
         }
         if (r >= 0)
@@ -630,8 +640,8 @@ int main(int argc, char *argv[]) {
                 return 1;
         }
         /* UAPI16_READ_END: the trailer was read and checked, and the
-         * manifest is complete. A later library can return a number that
-         * this program does not know, which is an error here. */
+         * manifest is not truncated. A later library can return a number
+         * that this program does not know, which is an error here. */
         if (r != UAPI16_READ_END) {
                 fprintf(stderr,
                         "uapi16_reader_next() returned %d, which this program "

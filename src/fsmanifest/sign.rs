@@ -116,10 +116,10 @@ one that may not be used now. It doesn't verify the signatures the
 manifest has, which check --verify does. It fails for a manifest that
 has too many signature objects for the new ones.
 
-OUT appears once the manifest is complete and signed. An OUT that exists
-already is an error. Where anything fails before then, nothing is left
-under OUT's name. A run that is killed leaves nothing either, where the
-file system of OUT has O_TMPFILE, and a file named .#uapi16- and a
+OUT appears once the whole manifest is written and signed. An OUT that
+exists already is an error. Where anything fails before then, nothing is
+left under OUT's name. A run that is killed leaves nothing either, where
+the file system of OUT has O_TMPFILE, and a file named .#uapi16- and a
 random number next to OUT where it has none, as FAT has none.
 
 Options:
@@ -176,10 +176,10 @@ Exit status: 0 on success, 2 on failure.
     }
 
     /// Writes the manifest `input` holds, signed, to where it goes. A new
-    /// file has no name until the manifest in it is complete and signed,
-    /// and it gets it only if nothing has it then, see [`NewFile`]. It is
-    /// synced, as generate syncs one. The signers start once the new file
-    /// is made, so that an OUT that exists fails before a passphrase is
+    /// file has no name until all of the manifest in it is written and
+    /// signed, and it gets it only if nothing has it then, see [`NewFile`].
+    /// It is synced, as generate syncs one. The signers start once the new
+    /// file is made, so that an OUT that exists fails before a passphrase is
     /// asked for, and before anything is read.
     fn write(&self, input: impl Read) -> Result<(), Failure> {
         let path = match &self.output {

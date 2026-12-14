@@ -91,14 +91,15 @@ struct verify {
         uapi16_reader *reader;
         uapi16_file_object *object;
         /* How many file objects came, which count only once the manifest
-         * is complete and its signature checked out. */
+         * was read to its end and its signature checked out. */
         size_t files;
 };
 
 /*
  * Reads as far as the bytes the reader was fed go, and goes on where it
  * stopped with the next call. Returns 0 where it needs more, 1 once the
- * manifest is complete and its signature checked out, or a negative errno.
+ * manifest was read to its end and its signature checked out, or a
+ * negative errno.
  */
 static int drive(struct verify *v, uapi16_error **reterr_error) {
         int r;

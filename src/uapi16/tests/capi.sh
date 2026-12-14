@@ -259,7 +259,8 @@ check_build() {
 # source it can take, a pack with another hash, and a file it would reach
 # through a symbolic link. It refuses a later name of a file that says
 # something else about the file than the first name of its token, which
-# it would make a link to the first one.
+# it would make a link to the first one, and a manifest that is not
+# complete, whose missing directories it would have to make up.
 check_assemble() {
 	"$@" "$work/assemble" "$work/build-image" "$work/assemble-image" < "$work/build.manifest" ||
 		fail "assemble exited with $?"
@@ -320,6 +321,21 @@ check_assemble() {
 	if [ -e "$work/token-image/bin/tool" ] || [ -L "$work/token-image/bin/tool" ]; then
 		fail "assemble made token-image/bin/tool"
 	fi
+
+	# A manifest whose root says that it lists no directory, or that it
+	# may leave out any file, and that leaves out bin, which bin/tool is in.
+	for complete in no-dir no; do
+		printf '\036%s\n' \
+			"{\"complete\":\"$complete\",\"mediaType\":\"application/vnd.uapi.16.manifest\",\"order\":\"codepoint\"}" \
+			"{\"name\":\"bin/tool\",\"size\":6,\"sha256\":\"$hello\"}" \
+			'{"mediaType":"application/vnd.uapi.16.trailer"}' > "$work/incomplete.manifest"
+		rm -rf "$work/incomplete-image"
+		rc=0
+		"$@" "$work/assemble" "$work/packed" "$work/incomplete-image" < "$work/incomplete.manifest" \
+			2> "$work/assemble.err" || rc=$?
+		[ "$rc" = 1 ] || fail "assemble exited with $rc for a manifest whose complete is $complete"
+		has_lines "$work/assemble.err" "the manifest is not complete"
+	done
 
 	# A name with control characters of C1, which a name can have, the
 	# ones that start a command to the terminal and end it and the one

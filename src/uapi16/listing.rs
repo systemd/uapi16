@@ -30,6 +30,9 @@
 //!   is made up as a plain one, which says nothing but that it is a
 //!   directory. Where the features of the manifest give a missing field a
 //!   meaning, that would claim what nobody read, and is an error instead.
+//!   A manifest that is not complete leaves out such a directory. One that
+//!   lists no directory but the root passes over the directories of trees,
+//!   and the writer refuses a directory of a caller.
 //! - The names of one inode get their `inodeToken`, a counter in the order
 //!   of the manifest, as the specification asks. The file objects of a
 //!   caller that share a token are numbered with them.
@@ -66,7 +69,7 @@ use crate::scratch::Scratch;
 use crate::sort::{Merge, Sorter, MAX_BODY_SIZE};
 use crate::sys::OwnFiles;
 use crate::tree::{Failure, Status, TreeSubject};
-use crate::{Features, Name, NameBuf, Order, Sha256, MAX_CONTENTS};
+use crate::{Complete, Features, Name, NameBuf, Order, Sha256, MAX_CONTENTS};
 
 /// What separates the components of a name.
 const SEPARATOR: u8 = b'/';
@@ -114,8 +117,9 @@ fn damaged() -> io::Error {
 
 impl RootObject {
     /// The root file object of the manifest of a listing: that of the root
-    /// `root` in a manifest that records `features` in the order `order`.
-    fn listed(root: ListedRoot, features: Features, order: Order) -> RootObject {
+    /// `root` in a manifest that records `features` in the order `order`,
+    /// and lists the files of its tree that `complete` says.
+    fn listed(root: ListedRoot, features: Features, order: Order, complete: Complete) -> RootObject {
         let ListedRoot {
             inode,
             file_system,
@@ -127,6 +131,7 @@ impl RootObject {
             file_system,
             gpt_disk_uuid: None,
             order: Some(order),
+            complete,
             features,
             validity_window: window,
             extensions,
@@ -376,6 +381,8 @@ pub(crate) struct Totals {
 pub(crate) struct Listing {
     features: Features,
     order: Order,
+    /// Which files the manifest lists.
+    complete: Complete,
     scratch: Scratch,
     sorter: Sorter,
     links: HardlinkTable,
@@ -385,23 +392,37 @@ pub(crate) struct Listing {
 }
 
 impl Listing {
-    /// A listing for a manifest that records `features` and lists its file
-    /// objects in `order`, with `scratch` for what does not fit into
-    /// memory.
-    pub(crate) fn new(features: Features, order: Order, scratch: Scratch) -> Listing {
-        Listing::with_parts(features, order, scratch, Sorter::new(), HardlinkTable::new())
+    /// A listing for a manifest that records `features`, lists its file
+    /// objects in `order` and lists the files that `complete` says, with
+    /// `scratch` for what does not fit into memory.
+    pub(crate) fn new(features: Features, order: Order, complete: Complete, scratch: Scratch) -> Listing {
+        Listing::with_parts(features, order, complete, scratch, Sorter::new(), HardlinkTable::new())
     }
 
-    fn with_parts(features: Features, order: Order, scratch: Scratch, sorter: Sorter, links: HardlinkTable) -> Listing {
+    fn with_parts(
+        features: Features,
+        order: Order,
+        complete: Complete,
+        scratch: Scratch,
+        sorter: Sorter,
+        links: HardlinkTable,
+    ) -> Listing {
         Listing {
             features,
             order,
+            complete,
             scratch,
             sorter,
             links,
             key: Vec::new(),
             body: Vec::new(),
         }
+    }
+
+    /// Which files the manifest lists, for whoever walks a tree for the
+    /// manifest and reads nothing of what it doesn't list.
+    pub(crate) fn complete(&self) -> Complete {
+        self.complete
     }
 
     /// The files the manifest made itself and has open, which its scratch
@@ -509,10 +530,10 @@ impl Listing {
 
     /// Adds the root as a caller describes it in `root`: its inode
     /// attributes, the identity of its file system, its window, which is
-    /// that of the manifest, and its extension fields. The features and the
-    /// order are those the listing was made with, whatever the root says of
-    /// them, and a root that says more is refused, see
-    /// [`RootObject::check_tree_root`].
+    /// that of the manifest, and its extension fields. The features, the
+    /// order and which files the manifest lists are those the listing was
+    /// made with, whatever the root says of them, and a root that says more
+    /// is refused, see [`RootObject::check_tree_root`].
     ///
     /// The root is checked as a writer checks the root file object it
     /// begins a manifest with, see [`RootObject::check_alone`], and one
@@ -540,7 +561,7 @@ impl Listing {
             window,
             extensions: root.extensions.clone(),
         };
-        RootObject::listed(listed, self.features, self.order).check_alone()?;
+        RootObject::listed(listed, self.features, self.order, self.complete).check_alone()?;
         self.push(Name::ROOT)
     }
 
@@ -551,7 +572,7 @@ impl Listing {
     /// A file with more names than one that is not a directory is a hard
     /// link, where the manifest records hard links. It is held against the
     /// first name of its inode, and fails if it does not show the same
-    /// file.
+    /// file. A directory is passed over where the manifest lists none.
     pub(crate) fn add_walked(
         &mut self,
         object: &FileObject,
@@ -562,6 +583,9 @@ impl Listing {
         debug_assert!(object.inode_token().is_none(), "the listing hands out the tokens");
         Listing::check(object)?;
         if object.inode_type() == InodeType::Directory {
+            if self.complete == Complete::NoDir {
+                return Ok(());
+            }
             self.fill(name, &TreeSubject(name), 0, |record| object.pack(record))?;
             return self.push(name);
         }
@@ -609,7 +633,7 @@ impl Listing {
         let name = object.name();
         Listing::check(object)?;
         self.fill(name, &Subject::new(object, None), 0, |record| object.pack(record))?;
-        object.check_alone(self.features, self.order)?;
+        object.check_alone(self.features, self.order, self.complete)?;
         if let Some(token) = object
             .inode_token()
             .filter(|_| object.inode_type() != InodeType::Directory)
@@ -647,6 +671,7 @@ impl Listing {
             features: self.features.without(dropped),
             dropped,
             order: self.order,
+            complete: self.complete,
             links: self.links,
             merge: self.sorter.finish(),
             scratch: self.scratch,
@@ -671,6 +696,8 @@ pub(crate) struct Writing {
     /// may have still, see [`Listing::finish`].
     dropped: Features,
     order: Order,
+    /// Which files the manifest lists.
+    complete: Complete,
     links: HardlinkTable,
     merge: Merge,
     /// The scratch space of the listing. It hands out the blocks the passes
@@ -686,10 +713,12 @@ pub(crate) struct Writing {
     /// What was added under the name the merge is at, as far as it came.
     held: Option<Added>,
     /// What was added under the name before that one, all of it. It goes
-    /// out next, behind the directories it is in that were not added.
+    /// out next, behind the directories it is in that were not added, where
+    /// the manifest is complete.
     next: Option<Added>,
     /// The name of the last file object that went out, and whether it is a
-    /// directory. Every directory that name is in went out as one.
+    /// directory. Every directory that name is in and that the manifest
+    /// lists went out as one.
     last: NameBuf,
     last_is_directory: bool,
     totals: Totals,
@@ -819,7 +848,7 @@ impl Writing {
     /// Starts the manifest: appends the root file object of the root
     /// `root`.
     fn start(&mut self, root: ListedRoot, text: &mut String) -> Result<&mut Encoder, Error> {
-        let mut root = RootObject::listed(root, self.features, self.order);
+        let mut root = RootObject::listed(root, self.features, self.order, self.complete);
         if self.dropped != Features::NONE {
             root.retain_features(Features::ALL.without(self.dropped));
         }
@@ -844,11 +873,12 @@ impl Writing {
     }
 
     /// The first of the directories `name` is in that did not go out, if
-    /// there is one. The last file object went out with every directory it
-    /// is in, and `name` comes behind it in the order of the manifest. So
-    /// the directories of `name` that went out are those the two names
-    /// share, and the last file object itself if `name` is in it. It has
-    /// to be a directory then.
+    /// there is one, and the manifest is complete. The last file object
+    /// went out with every directory it is in that the manifest lists, and
+    /// `name` comes behind it in the order of the manifest. So the
+    /// directories of `name` that went out are those the two names share,
+    /// and the last file object itself if `name` is in it. It has to be a
+    /// directory then, also where the manifest is not complete.
     fn missing_parent(&self, name: &Name) -> Result<Option<NameBuf>, Error> {
         let (bytes, last) = (name.as_str().as_bytes(), self.last.as_str().as_bytes());
         let common = iter::zip(bytes, last).take_while(|(one, other)| one == other).count();
@@ -859,6 +889,10 @@ impl Writing {
                 TreeSubject(&self.last)
             );
             return Err(Error::new(ErrorKind::NotDirectory, message).named(self.last.as_str()));
+        }
+        // A manifest that is not complete leaves out what was not added.
+        if self.complete != Complete::Yes {
+            return Ok(None);
         }
         // Where the name goes on behind what went out, and where the next
         // directory it is in ends from there.
@@ -891,7 +925,8 @@ impl Writing {
     /// Appends what was added under one name, with its `inodeToken` if it
     /// is a hard link. If a directory it is in was not added, the first
     /// such directory is appended instead, as a plain one, and the turn of
-    /// what was added comes again.
+    /// what was added comes again. A manifest that is not complete leaves
+    /// out such a directory instead of making it up.
     fn write(&mut self, added: Added, text: &mut String) -> Result<(), Error> {
         let (mut object, walked) = match added {
             Added::Root(root) => {
@@ -977,6 +1012,7 @@ mod tests {
     #[derive(Clone, Debug)]
     enum Add {
         WalkedRoot(Box<RootObject>),
+        GivenRoot(Box<RootObject>),
         Walked(Box<FileObject>, Status, Option<Sha256>),
         Given(Box<FileObject>),
     }
@@ -995,6 +1031,11 @@ mod tests {
     /// A listing for `features` that keeps what it is given as `memory`
     /// says, with its scratch file in `tmp`.
     fn listing(features: Features, memory: Memory, tmp: &TempDir) -> Listing {
+        listing_with(features, Complete::Yes, memory, tmp)
+    }
+
+    /// The same for a manifest that lists the files that `complete` says.
+    fn listing_with(features: Features, complete: Complete, memory: Memory, tmp: &TempDir) -> Listing {
         let scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let (scratch, sorter, links) = match memory {
             Memory::All => (scratch, Sorter::new(), HardlinkTable::new()),
@@ -1013,13 +1054,14 @@ mod tests {
                 }),
             ),
         };
-        Listing::with_parts(features, Order::Codepoint, scratch, sorter, links)
+        Listing::with_parts(features, Order::Codepoint, complete, scratch, sorter, links)
     }
 
     /// Adds `add` to `listing`.
     fn add(listing: &mut Listing, add: &Add) -> Result<(), Error> {
         match add {
             Add::WalkedRoot(root) => listing.add_walked_root(&root.inode, &root.file_system),
+            Add::GivenRoot(root) => listing.add_given_root(root),
             Add::Walked(object, status, data) => listing.add_walked(object, status, *data),
             Add::Given(object) => listing.add_given(object),
         }
@@ -1052,11 +1094,21 @@ mod tests {
 
     /// The manifest of `adds` for `features`, and what it lists.
     fn manifest(features: Features, adds: &[Add], memory: Memory) -> Result<(String, Totals), Error> {
+        manifest_with(features, Complete::Yes, adds, memory)
+    }
+
+    /// The same for a manifest that lists the files that `complete` says.
+    fn manifest_with(
+        features: Features,
+        complete: Complete,
+        adds: &[Add],
+        memory: Memory,
+    ) -> Result<(String, Totals), Error> {
         // The tests run next to each other, each with directories of its
         // own.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let tmp = TempDir::new(&format!("listing-{}", NEXT.fetch_add(1, Relaxed)));
-        let mut listing = listing(features, memory, &tmp);
+        let mut listing = listing_with(features, complete, memory, &tmp);
         for one in adds {
             add(&mut listing, one)?;
         }
@@ -1136,6 +1188,13 @@ mod tests {
         object.set_size(Some(3));
         object.set_inode_token(NonZeroU64::new(token));
         Add::Given(Box::new(object))
+    }
+
+    /// A root of a caller that declares `complete`, and nothing else.
+    fn declaring(complete: Complete) -> Add {
+        let mut root = RootObject::default();
+        root.set_complete(complete);
+        Add::GivenRoot(Box::new(root))
     }
 
     /// The root of a tree with the mode `mode`.
@@ -1447,7 +1506,7 @@ mod tests {
             cached_pages: 1,
         });
         let features = Features::DEFAULT;
-        let mut listing = Listing::with_parts(features, Order::Codepoint, scratch, Sorter::new(), table);
+        let mut listing = Listing::with_parts(features, Order::Codepoint, Complete::Yes, scratch, Sorter::new(), table);
         // Hard links are added until the table owes a split for the next
         // one that it does not make with this budget. The sort has room.
         let mut adds = Vec::new();
@@ -1507,7 +1566,8 @@ mod tests {
             } else {
                 HardlinkTable::new()
             };
-            let mut listing = Listing::with_parts(features, Order::Codepoint, scratch, Sorter::new(), table);
+            let mut listing =
+                Listing::with_parts(features, Order::Codepoint, Complete::Yes, scratch, Sorter::new(), table);
             for one in &adds {
                 add(&mut listing, one).unwrap();
             }
@@ -1710,7 +1770,7 @@ mod tests {
         let tmp = TempDir::new("listing-options");
         let scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let features = Features::DEFAULT | Features::MTIME;
-        let listing = Listing::new(features, Order::Codepoint, scratch);
+        let listing = Listing::new(features, Order::Codepoint, Complete::Yes, scratch);
         let (text, _, _, _) = write(listing, u64::MAX).unwrap();
         let whole = read_whole(text.as_bytes()).unwrap();
         assert_eq!(whole.root.features(), features);
@@ -2167,6 +2227,69 @@ mod tests {
         }
     }
 
+    /// A listing for a manifest that is not complete declares that in the
+    /// root it writes, whatever a root that was added says. With `no`, a
+    /// directory that files were added below and that was not added itself
+    /// is left out instead of made up, so features that give a missing field
+    /// a meaning don't fail it with MissingParent. With `no-dir`, the
+    /// directories of a tree are passed over too. A reader reads back what
+    /// was written. A complete one makes up what it has to, whatever a root
+    /// says.
+    #[test]
+    fn incomplete_listings() {
+        let features = Features::DEFAULT | Features::USER_XATTR;
+        let tree = [
+            root(0o755),
+            directory("d", 0o750, 10),
+            file("d/e/f", b"data", 11, 1),
+            given("g/h", 0),
+        ];
+        // Complete, these need directories that can't be made up, also
+        // where a root says that the manifest is not complete.
+        for adds in [tree.to_vec(), [&tree[..], &[declaring(Complete::No)]].concat()] {
+            let e = manifest(features, &adds, Memory::All).unwrap_err();
+            assert_eq!((e.kind(), e.name()), (ErrorKind::MissingParent, Some("d/e")));
+        }
+        for (complete, names, directories) in [
+            (Complete::No, &["d", "d/e/f", "g/h"][..], 2),
+            (Complete::NoDir, &["d/e/f", "g/h"], 1),
+        ] {
+            for declared in [Complete::Yes, Complete::No, Complete::NoDir] {
+                let adds = [&tree[..], &[declaring(declared)]].concat();
+                for memory in [Memory::All, Memory::Little] {
+                    let (text, totals) = manifest_with(features, complete, &adds, memory).unwrap();
+                    let whole = read_whole(text.as_bytes()).unwrap();
+                    let listed: Vec<&str> = whole.objects.iter().map(|object| object.name().as_str()).collect();
+                    assert_eq!((whole.root.complete(), listed.as_slice()), (complete, names));
+                    assert_eq!((totals.files, totals.directories), (2, directories));
+                }
+            }
+        }
+    }
+
+    /// A listing for a manifest that lists no directory but the root
+    /// refuses a directory of a caller when it is added, and passes over
+    /// the directories of a tree. The root of a tree is fine.
+    #[test]
+    fn listings_without_directories() {
+        let tmp = TempDir::new("listing-no-directories");
+        let mut listing = listing_with(Features::DEFAULT, Complete::NoDir, Memory::All, &tmp);
+        let e = add(&mut listing, &Add::Given(Box::new(plain("x")))).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::DirectoryNotPermitted));
+        assert_eq!((e.name(), e.field()), (Some("x"), Some(Field::Type)));
+        for adds in [root(0o755), directory("y", 0o755, 20), file("y/z", b"", 21, 1)] {
+            add(&mut listing, &adds).unwrap();
+        }
+        let (text, totals, _, _) = write(listing, u64::MAX).unwrap();
+        let whole = read_whole(text.as_bytes()).unwrap();
+        let listed: Vec<&str> = whole.objects.iter().map(|object| object.name().as_str()).collect();
+        assert_eq!(
+            (whole.root.complete(), listed.as_slice()),
+            (Complete::NoDir, &["y/z"][..])
+        );
+        assert_eq!((totals.files, totals.directories), (1, 1));
+    }
+
     /// A file that is not a directory cannot have files below it,
     /// whether it is a file of a tree or a file object of a caller.
     #[test]
@@ -2436,7 +2559,7 @@ mod tests {
         let tmp = TempDir::new("listing-measure");
         let scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let before = resident();
-        let mut listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
+        let mut listing = Listing::new(Features::DEFAULT, Order::Codepoint, Complete::Yes, scratch);
         let started = Instant::now();
         let hash = Sha256::digest(b"data");
         let mut most = 0;
@@ -2578,7 +2701,7 @@ mod tests {
         let both = OpenFile::made_in(&tmp.0);
         let others: Vec<_> = both.iter().filter(|file| file.inode != made[0].inode).collect();
         assert_eq!(others.len(), 1);
-        let listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
+        let listing = Listing::new(Features::DEFAULT, Order::Codepoint, Complete::Yes, scratch);
         let own = listing.own_files();
         assert!(own.contains(&made[0].status).unwrap() && !own.contains(&others[0].status).unwrap());
         assert!(other.own_files().contains(&others[0].status).unwrap());
@@ -2594,7 +2717,7 @@ mod tests {
         let mut scratch = Scratch::beside(ScratchFile::open_directory(&tmp.0).unwrap().into());
         let block = scratch.take_block().unwrap();
         scratch.give_block(block);
-        let listing = Listing::new(Features::DEFAULT, Order::Codepoint, scratch);
+        let listing = Listing::new(Features::DEFAULT, Order::Codepoint, Complete::Yes, scratch);
         let open = OpenFile::made_in(&tmp.0);
         assert_eq!(open.len(), 1);
         let writing = listing.finish(Features::NONE);
@@ -2708,7 +2831,14 @@ mod tests {
             first_pages: 1,
             cached_pages,
         });
-        let mut faulted = Listing::with_parts(Features::DEFAULT, Order::Codepoint, scratch, Sorter::new(), table);
+        let mut faulted = Listing::with_parts(
+            Features::DEFAULT,
+            Order::Codepoint,
+            Complete::Yes,
+            scratch,
+            Sorter::new(),
+            table,
+        );
         // The same adds without a fault, with everything in memory.
         let mut clean = listing(Features::DEFAULT, Memory::All, &clean_tmp);
         let (mut failed, mut refused) = (0, 0);

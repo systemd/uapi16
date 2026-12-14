@@ -60,8 +60,11 @@ pub enum ManifestProblem {
     InvalidName,
     /// Two objects carry the same name.
     DuplicateName,
-    /// A file object does not come right after the file object of its
-    /// directory: the directory is not listed, or its entries ended.
+    /// A file object is out of place: it is below one that is not a
+    /// directory, or it breaks tree order. In a complete manifest it does
+    /// not come right after the file object of its directory: the directory
+    /// is not listed, or its entries ended. In one that is not, see
+    /// [`Complete`](crate::Complete), it comes after file objects below it.
     Misplaced,
     /// A file object comes after one it sorts before, in the order the
     /// manifest declares.
@@ -104,6 +107,10 @@ pub enum ManifestProblem {
     /// A record is empty: its record separator is followed by nothing but
     /// whitespace up to the next one, or directly by the next one.
     EmptyRecord,
+    /// A file object is a directory in a manifest that lists no directory
+    /// but the root, as its root declares with `complete` set to `no-dir`,
+    /// see [`Complete::NoDir`](crate::Complete::NoDir).
+    DirectoryNotPermitted,
 }
 
 impl ManifestProblem {
@@ -143,6 +150,7 @@ impl ManifestProblem {
         ManifestProblem::FieldCase,
         ManifestProblem::KeyNotPrintable,
         ManifestProblem::EmptyRecord,
+        ManifestProblem::DirectoryNotPermitted,
     ];
 
     /// The name of the problem, such as `noTrailer`, for a caller that
@@ -184,6 +192,7 @@ impl ManifestProblem {
             ManifestProblem::FieldCase => "fieldCase",
             ManifestProblem::KeyNotPrintable => "keyNotPrintable",
             ManifestProblem::EmptyRecord => "emptyRecord",
+            ManifestProblem::DirectoryNotPermitted => "directoryNotPermitted",
         }
     }
 }
@@ -246,11 +255,11 @@ pub enum ErrorKind {
     /// again. That can only happen when the walk crosses mount points.
     /// [`Error::name`] gives the directory below.
     Loop,
-    /// A directory that files were added below was not added itself, and
-    /// the features asked for give a missing field a meaning, as
-    /// [`Features::READ_ONLY`] and [`Features::USER_XATTR`] do. A plain
-    /// directory has none of those fields and would claim that they are
-    /// cleared. [`Error::name`] gives the directory.
+    /// A directory that files were added below was not added itself, the
+    /// manifest is complete, and the features asked for give a missing field
+    /// a meaning, as [`Features::READ_ONLY`] and [`Features::USER_XATTR`]
+    /// do. A plain directory has none of those fields and would claim that
+    /// they are cleared. [`Error::name`] gives the directory.
     MissingParent,
     /// A record is larger than [`MAX_RECORD_SIZE`], its record separator
     /// counted: one that a reader reads, or the one that a writer would
@@ -412,6 +421,8 @@ pub enum Field {
     FsLabel,
     /// `order` of the root file object.
     Order,
+    /// `complete` of the root file object.
+    Complete,
     /// `features` of the root file object.
     Features,
     /// `contents` of a file object.
@@ -494,6 +505,7 @@ impl Field {
             Field::FsUuid => "fsUUID",
             Field::FsLabel => "fsLabel",
             Field::Order => "order",
+            Field::Complete => "complete",
             Field::Features => "features",
             Field::Contents => "contents",
             Field::Sha256 => "sha256",
@@ -1136,12 +1148,12 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::Exists);
         assert_eq!(io::Error::from(e).raw_os_error(), Some(libc::EEXIST));
         // Any other error is carried by an I/O error.
-        let e = Error::manifest(ManifestProblem::NoTrailer, "incomplete".to_string());
+        let e = Error::manifest(ManifestProblem::NoTrailer, "truncated".to_string());
         let io = io::Error::from(e);
         assert_eq!(io.kind(), io::ErrorKind::InvalidData);
         let inner = io.get_ref().and_then(|e| e.downcast_ref::<Error>()).unwrap();
         assert_eq!(inner.kind(), ErrorKind::Manifest(ManifestProblem::NoTrailer));
-        assert_eq!(io.to_string(), "incomplete");
+        assert_eq!(io.to_string(), "truncated");
     }
 
     /// An I/O error that says what it was about is an I/O error of its kind
@@ -1384,6 +1396,7 @@ mod tests {
             ManifestProblem::FieldCase => const { position_in_all(ManifestProblem::FieldCase) },
             ManifestProblem::KeyNotPrintable => const { position_in_all(ManifestProblem::KeyNotPrintable) },
             ManifestProblem::EmptyRecord => const { position_in_all(ManifestProblem::EmptyRecord) },
+            ManifestProblem::DirectoryNotPermitted => const { position_in_all(ManifestProblem::DirectoryNotPermitted) },
         };
         for (i, &problem) in ManifestProblem::ALL.iter().enumerate() {
             assert_eq!((position(problem), problem as usize), (i, i), "{:?}", problem);
