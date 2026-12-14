@@ -541,7 +541,7 @@ mod tests {
     use crate::reader::READ_SIZE;
     use crate::testing::{manifest, sequence, ROOT, SIGNATURE, TRAILER};
     use crate::testing::{read_whole, unordered_root, Whole, HELLO, PIECES};
-    use crate::{Features, InodeType, Object, Order, Reader, RootObject, Sha256};
+    use crate::{Features, GptPartition, InodeType, Object, Order, Reader, RootObject, Sha256};
     use std::collections::BTreeMap;
 
     /// Reads `bytes` to the end and returns the names of the file objects
@@ -798,7 +798,7 @@ mod tests {
         );
         let read_only = format!(
             r#"{{"name":"b","readOnly":true,"gptFlags":{}}}"#,
-            crate::GptPartition::FLAG_READ_ONLY
+            GptPartition::FLAG_READ_ONLY
         );
         let bytes = with(
             root,
@@ -806,6 +806,7 @@ mod tests {
                 r#"{"name":"a","flagHidden":true,"gptLabel":"l"}"#,
                 &read_only,
                 r#"{"name":"c"}"#,
+                r#"{"name":"d","readOnly":true}"#,
                 r#"{"name":"l","type":"lnk"}"#,
             ],
         );
@@ -831,17 +832,50 @@ mod tests {
         assert_eq!(a.inode().read_only(), Some(false));
         assert_eq!(a.inode().user_xattr_map().map(BTreeMap::len), Some(0));
         assert_eq!(m.objects[1].inode().read_only(), Some(true));
-        // A missing gptFlags is 0 where the manifest records it, which a
-        // reader fills in, for a regular file without any gpt field as well.
+        // A missing gptFlags has only those flags set whose fields are true
+        // where the manifest records it, which a reader fills in, for a
+        // regular file without any gpt field as well: 0 where none is, and
+        // the read-only flag for a read-only file.
         assert_eq!(a.gpt().map(|gpt| gpt.flags), Some(Some(0)));
         assert!(a.filled_in().contains(Field::GptFlags));
         assert_eq!(m.objects[2].gpt().map(|gpt| gpt.flags), Some(Some(0)));
+        let d = &m.objects[3];
+        assert_eq!(d.gpt().map(|gpt| gpt.flags), Some(Some(GptPartition::FLAG_READ_ONLY)));
+        assert!(d.filled_in().contains(Field::GptFlags));
         // A symbolic link has no flags.
-        let link = &m.objects[3];
+        let link = &m.objects[4];
         assert_eq!(
             (link.dos_flags(), link.inode().flags()),
             (FlagStates::default(), FlagStates::default())
         );
+        // The same in a manifest that records no more than gpt-flags and
+        // read-only, and in one with the features of the other two fields,
+        // for each of the three alone, all three, and none.
+        let two = r#"{"mediaType":"application/vnd.uapi.16.manifest","features":["gpt-flags","read-only"]}"#;
+        let four = concat!(
+            r#"{"mediaType":"application/vnd.uapi.16.manifest","#,
+            r#""features":["gpt-flag-grow-file-system","gpt-flag-no-auto","gpt-flags","read-only"]}"#
+        );
+        let (no_auto, grow) = (GptPartition::FLAG_NO_AUTO, GptPartition::FLAG_GROW_FILE_SYSTEM);
+        let read_only = GptPartition::FLAG_READ_ONLY;
+        for (root, record, flags) in [
+            (two, r#"{"name":"x","readOnly":true}"#, read_only),
+            (four, r#"{"name":"x"}"#, 0),
+            (four, r#"{"name":"x","gptFlagNoAuto":false,"readOnly":false}"#, 0),
+            (four, r#"{"name":"x","readOnly":true}"#, read_only),
+            (four, r#"{"name":"x","gptFlagNoAuto":true}"#, no_auto),
+            (four, r#"{"name":"x","gptFlagGrowFileSystem":true}"#, grow),
+            (
+                four,
+                r#"{"name":"x","gptFlagGrowFileSystem":true,"gptFlagNoAuto":true,"readOnly":true}"#,
+                no_auto | grow | read_only,
+            ),
+        ] {
+            let x = read_whole(&with(root, &[record])).unwrap().objects.remove(0);
+            assert_eq!(x.gpt().and_then(GptPartition::flags), Some(flags), "{}", record);
+            assert!(x.filled_in().contains(Field::GptFlags), "{}", record);
+            assert!(!x.stated_features().contains(Features::GPT_FLAGS), "{}", record);
+        }
         // Without the features nothing is known about them.
         let m = read_whole(&manifest(&[r#"{"name":"a"}"#])).unwrap();
         let a = &m.objects[0];

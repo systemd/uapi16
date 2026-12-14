@@ -468,8 +468,10 @@ impl Field {
 // and one that is the only statement of the size or the hash goes out.
 // Where a manifest records the feature of a field,
 // which it does where an object has the field, an object without it has a
-// flag cleared, is not read-only, has a `gptFlags` of 0 and no extended
-// attributes. So these go out only where they say more.
+// flag cleared, is not read-only, has a `gptFlags` with only those flags
+// set whose fields `gptFlagNoAuto`, `readOnly` and `gptFlagGrowFileSystem`
+// are true, and no extended attributes. So these go out only where they
+// say more.
 
 impl RootObject {
     /// Checks the root file object as a writer does that begins a manifest
@@ -734,9 +736,10 @@ impl Fields for FileObject {
             Field::GptFlagNoAuto,
             gpt.and_then(|gpt| gpt.flag_no_auto).filter(|&set| set),
         )?;
+        let default_flags = self.default_gpt_flags();
         fields.unsigned(
             Field::GptFlags,
-            gpt.and_then(|gpt| gpt.flags).filter(|&flags| flags != 0),
+            gpt.and_then(|gpt| gpt.flags).filter(|&flags| flags != default_flags),
         )?;
         fields.string(Field::GptLabel, gpt.and_then(|gpt| gpt.label.as_deref()))?;
         fields.display(Field::GptTypeUuid, gpt.and_then(|gpt| gpt.type_uuid))?;
@@ -1219,6 +1222,251 @@ mod tests {
         let mut writer = begun(Vec::new(), &RootObject::default()).unwrap();
         let e = writer.write_file(&object).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Manifest(ManifestProblem::UnlistedFeature));
+    }
+
+    /// Where a manifest records `gpt-flags`, an object without `gptFlags`
+    /// has only those flags set whose fields `gptFlagNoAuto`,
+    /// `gptFlagGrowFileSystem` and `readOnly` are true. The writer leaves
+    /// out a `gptFlags` that has just those, and writes one that has
+    /// others. A reader reads back the same flags, filled in where the
+    /// writer left them out.
+    #[test]
+    fn leaves_out_gpt_flags_that_follow_their_fields() {
+        let (no_auto, grow) = (GptPartition::FLAG_NO_AUTO, GptPartition::FLAG_GROW_FILE_SYSTEM);
+        let read_only = GptPartition::FLAG_READ_ONLY;
+        let (root, _) = recording_all();
+        // The three fields, gptFlags, and whether the writer writes it.
+        for ([no_auto_field, grow_field, read_only_field], flags, writes) in [
+            ([None, None, None], 0, false),
+            ([Some(false), Some(false), Some(false)], 0, false),
+            ([Some(true), None, None], no_auto, false),
+            ([None, Some(true), None], grow, false),
+            ([None, None, Some(true)], read_only, false),
+            ([Some(true), Some(true), Some(true)], no_auto | grow | read_only, false),
+            ([None, None, None], 1, true),
+            ([None, None, Some(true)], read_only | 1, true),
+            ([Some(true), Some(true), Some(false)], no_auto | grow | (1 << 48), true),
+        ] {
+            let mut object = FileObject::new(name("x"));
+            object.set_gpt(Some(GptPartition {
+                flags: Some(flags),
+                flag_no_auto: no_auto_field,
+                flag_grow_file_system: grow_field,
+                ..GptPartition::default()
+            }));
+            object.inode_mut().set_read_only(read_only_field);
+            let text = record(&object);
+            assert_eq!(text.contains(r#""gptFlags""#), writes, "{}", text);
+            let whole = Whole {
+                root: root.clone(),
+                objects: vec![object],
+                signatures: Vec::new(),
+            };
+            let read = read_whole(&write_whole(&whole).unwrap()).unwrap().objects.remove(0);
+            assert_eq!(read.gpt().and_then(GptPartition::flags), Some(flags), "{}", text);
+            assert_eq!(read.filled_in().contains(Field::GptFlags), !writes, "{}", text);
+        }
+        // A gptFlags that a reader filled in has the value one that a
+        // caller sets has, and only `==` tells them apart. Both go out as
+        // the read-only file alone.
+        let root = concat!(
+            r#"{"features":["gpt-flags","read-only"],"#,
+            r#""mediaType":"application/vnd.uapi.16.manifest"}"#
+        );
+        let bytes = sequence(&[root, r#"{"name":"x","readOnly":true}"#, TRAILER]);
+        let m = read_whole(&bytes).unwrap();
+        let mut set = FileObject::new(name("x"));
+        set.inode_mut().set_read_only(Some(true));
+        set.set_gpt(Some(GptPartition {
+            flags: Some(read_only),
+            ..GptPartition::default()
+        }));
+        assert!(set.eq_ignore_filled_in(&m.objects[0]) && set != m.objects[0]);
+        assert_eq!(write_whole(&m).unwrap(), bytes);
+        let whole = Whole {
+            root: m.root.clone(),
+            objects: vec![set],
+            signatures: Vec::new(),
+        };
+        assert_eq!(write_whole(&whole).unwrap(), bytes);
+    }
+
+    /// What a reader makes of `gptFlags` and of the fields of its flags,
+    /// and what a writer writes back: two fields that are true, a field
+    /// that is false, a `gptFlags` of null next to a field that is true,
+    /// and a `gptFlags` with the flag of a field whose feature the manifest
+    /// does not record, which no field gives, so that it goes out.
+    #[test]
+    fn writes_back_gpt_flags_as_read() {
+        let (no_auto, read_only) = (GptPartition::FLAG_NO_AUTO, GptPartition::FLAG_READ_ONLY);
+        let all = concat!(
+            r#"{"features":["gpt-flag-grow-file-system","gpt-flag-no-auto","gpt-flags","read-only"],"#,
+            r#""mediaType":"application/vnd.uapi.16.manifest"}"#
+        );
+        let only = r#"{"features":["gpt-flags"],"mediaType":"application/vnd.uapi.16.manifest"}"#;
+        let both = format!(
+            r#"{{"gptFlagNoAuto":true,"gptFlags":{},"name":"x","readOnly":true}}"#,
+            no_auto | read_only
+        );
+        let read_only_alone = format!(r#"{{"gptFlags":{},"name":"x"}}"#, read_only);
+        // The features, the record, the flags a reader reads, whether it
+        // filled them in, and the record a writer writes back.
+        for (root, record, flags, filled_in, written) in [
+            (
+                all,
+                r#"{"gptFlagNoAuto":true,"name":"x","readOnly":true}"#,
+                no_auto | read_only,
+                true,
+                r#"{"gptFlagNoAuto":true,"name":"x","readOnly":true}"#,
+            ),
+            (
+                all,
+                both.as_str(),
+                no_auto | read_only,
+                false,
+                r#"{"gptFlagNoAuto":true,"name":"x","readOnly":true}"#,
+            ),
+            (
+                all,
+                r#"{"gptFlagGrowFileSystem":false,"gptFlagNoAuto":true,"name":"x"}"#,
+                no_auto,
+                true,
+                r#"{"gptFlagNoAuto":true,"name":"x"}"#,
+            ),
+            (
+                all,
+                r#"{"gptFlags":null,"name":"x","readOnly":true}"#,
+                read_only,
+                true,
+                r#"{"name":"x","readOnly":true}"#,
+            ),
+            (
+                only,
+                read_only_alone.as_str(),
+                read_only,
+                false,
+                read_only_alone.as_str(),
+            ),
+        ] {
+            let m = read_whole(&sequence(&[root, record, TRAILER])).unwrap();
+            let read = &m.objects[0];
+            assert_eq!(read.gpt().and_then(GptPartition::flags), Some(flags), "{}", record);
+            assert_eq!(read.filled_in().contains(Field::GptFlags), filled_in, "{}", record);
+            let bytes = write_whole(&m).unwrap();
+            assert_eq!(bytes, sequence(&[root, written, TRAILER]), "{}", record);
+            let back = read_whole(&bytes).unwrap().objects.remove(0);
+            assert_eq!(back.gpt().and_then(GptPartition::flags), Some(flags), "{}", record);
+            assert!(back.eq_ignore_filled_in(read), "{}", record);
+        }
+    }
+
+    /// retain_features() takes `readOnly`, `gptFlagNoAuto` and
+    /// `gptFlagGrowFileSystem` away with their features. A `gptFlags` that
+    /// a reader filled in keeps the flag of one that goes and is true, and
+    /// is stated from then on. So a manifest that records `gpt-flags` alone
+    /// has the flag, whether the record that was read stated `gptFlags` or
+    /// not, and where the field was set after a reader filled `gptFlags` in
+    /// as well. A field that is false and goes changes nothing, and a
+    /// regular file made a directory has no `gptFlags` to keep.
+    #[test]
+    fn retains_the_flags_of_fields_that_go() {
+        /// Sets the field of a flag of an object.
+        type Set = fn(&mut FileObject);
+        let only = r#"{"features":["gpt-flags"],"mediaType":"application/vnd.uapi.16.manifest"}"#;
+        // An object as a writer of a manifest that records gpt-flags alone
+        // writes it.
+        let alone = |object: &FileObject| {
+            let mut root = unordered_root();
+            root.set_features(Features::GPT_FLAGS);
+            let whole = Whole {
+                root,
+                objects: vec![object.clone()],
+                signatures: Vec::new(),
+            };
+            write_whole(&whole).unwrap()
+        };
+        let cases: [(&str, &str, u64, Set); 3] = [
+            (
+                r#"{"features":["gpt-flags","read-only"],"mediaType":"application/vnd.uapi.16.manifest"}"#,
+                "readOnly",
+                GptPartition::FLAG_READ_ONLY,
+                |o| o.inode_mut().set_read_only(Some(true)),
+            ),
+            (
+                r#"{"features":["gpt-flag-no-auto","gpt-flags"],"mediaType":"application/vnd.uapi.16.manifest"}"#,
+                "gptFlagNoAuto",
+                GptPartition::FLAG_NO_AUTO,
+                |o| o.gpt_mut().unwrap().set_flag_no_auto(Some(true)),
+            ),
+            (
+                concat!(
+                    r#"{"features":["gpt-flag-grow-file-system","gpt-flags"],"#,
+                    r#""mediaType":"application/vnd.uapi.16.manifest"}"#
+                ),
+                "gptFlagGrowFileSystem",
+                GptPartition::FLAG_GROW_FILE_SYSTEM,
+                |o| o.gpt_mut().unwrap().set_flag_grow_file_system(Some(true)),
+            ),
+        ];
+        for (root, field, flag, set_field) in cases {
+            let kept = sequence(&[only, &format!(r#"{{"gptFlags":{},"name":"x"}}"#, flag), TRAILER]);
+            // Read where the record states gptFlags, and where a copy by
+            // this writer left them out, which the next reader fills in.
+            let stated = format!(r#"{{"{}":true,"gptFlags":{},"name":"x"}}"#, field, flag);
+            let first = read_whole(&sequence(&[root, &stated, TRAILER])).unwrap();
+            let second = read_whole(&write_whole(&first).unwrap()).unwrap();
+            assert!(second.objects[0].filled_in().contains(Field::GptFlags), "{}", field);
+            for read in [&first.objects[0], &second.objects[0]] {
+                let mut object = read.clone();
+                object.retain_features(Features::GPT_FLAGS);
+                assert_eq!(object.gpt().and_then(GptPartition::flags), Some(flag), "{}", field);
+                assert!(!object.filled_in().contains(Field::GptFlags), "{}", field);
+                assert_eq!(object.stated_features(), Features::GPT_FLAGS, "{}", field);
+                let bytes = alone(&object);
+                assert_eq!(bytes, kept, "{}", field);
+                assert!(
+                    read_whole(&bytes).unwrap().objects[0].eq_ignore_filled_in(&object),
+                    "{}",
+                    field
+                );
+            }
+            // The field set after a reader filled in gptFlags of 0. With
+            // every feature kept, gptFlags takes its flag and stays filled
+            // in. Without the feature of the field, gptFlags keeps it.
+            let plain = read_whole(&sequence(&[root, r#"{"name":"x"}"#, TRAILER]))
+                .unwrap()
+                .objects
+                .remove(0);
+            let mut set = plain.clone();
+            set_field(&mut set);
+            assert_eq!(set.gpt().and_then(GptPartition::flags), Some(0), "{}", field);
+            let mut all = set.clone();
+            all.retain_features(Features::ALL);
+            assert_eq!(all.gpt().and_then(GptPartition::flags), Some(flag), "{}", field);
+            assert!(all.filled_in().contains(Field::GptFlags), "{}", field);
+            set.retain_features(Features::GPT_FLAGS);
+            assert_eq!(alone(&set), kept, "{}", field);
+            let mut cleared = plain.clone();
+            cleared.retain_features(Features::GPT_FLAGS);
+            assert!(cleared.filled_in().contains(Field::GptFlags), "{}", field);
+            assert_eq!(
+                alone(&cleared),
+                sequence(&[only, r#"{"name":"x"}"#, TRAILER]),
+                "{}",
+                field
+            );
+            let mut directory = second.objects[0].clone();
+            directory.set_inode_type(InodeType::Directory);
+            directory.retain_features(Features::GPT_FLAGS);
+            assert!(directory.filled_in().contains(Field::GptFlags), "{}", field);
+            let bytes = alone(&directory);
+            assert_eq!(
+                bytes,
+                sequence(&[only, r#"{"name":"x","type":"dir"}"#, TRAILER]),
+                "{}",
+                field
+            );
+        }
     }
 
     /// Checks that the keys of every object in `value` are in the order of
@@ -1725,10 +1973,10 @@ mod tests {
     }
 
     /// A reader fills in what the features of partitions and `fs-label`
-    /// say: a regular file has the flags of its partition cleared, and the
-    /// file system of the root has the empty label. They state no feature,
-    /// the writer leaves them out, and a manifest is written back to the
-    /// same bytes. A value a caller sets is stated.
+    /// say: a regular file without fields of its flags has them cleared,
+    /// and the file system of the root has the empty label. They state no
+    /// feature, the writer leaves them out, and a manifest is written back
+    /// to the same bytes. A value a caller sets is stated.
     #[test]
     fn writes_back_partitions_and_labels_a_reader_filled_in() {
         let root = concat!(
@@ -1791,15 +2039,24 @@ mod tests {
         other.set_features(Features::READ_ONLY);
         begun(Vec::new(), &other).unwrap().write_file(&read_only).unwrap();
         // Where the manifest records gptFlags, gptFlags that are not there
-        // are 0, which a read-only file contradicts.
-        let e = begun(Vec::new(), &m.root).unwrap().write_file(&read_only).unwrap_err();
+        // have only those flags set whose fields are true, which a
+        // read-only file does not contradict. The gptFlags of 0 that the
+        // reader filled in stay, and are left out, and the next reader
+        // fills in the read-only flag.
+        assert_eq!(read_only.gpt().and_then(GptPartition::flags), Some(0));
+        let whole = Whole {
+            root: m.root.clone(),
+            objects: vec![read_only],
+            signatures: Vec::new(),
+        };
+        let bytes = write_whole(&whole).unwrap();
+        assert_eq!(bytes, sequence(&[root, r#"{"name":"a","readOnly":true}"#, TRAILER]));
+        let read = read_whole(&bytes).unwrap().objects.remove(0);
         assert_eq!(
-            (e.kind(), e.field()),
-            (
-                ErrorKind::Manifest(ManifestProblem::Contradiction),
-                Some(Field::ReadOnly)
-            )
+            read.gpt().and_then(GptPartition::flags),
+            Some(GptPartition::FLAG_READ_ONLY)
         );
+        assert!(read.filled_in().contains(Field::GptFlags));
     }
 
     /// The flags and the extended attributes a reader filled in are, like
@@ -2658,11 +2915,12 @@ mod tests {
                 ManifestProblem::Contradiction,
                 Some(Field::GptFlags),
             ),
-            // The manifest records gptFlags, so none is 0.
+            // The manifest records readOnly, so an object without it is not
+            // read-only.
             (
-                |o| o.inode_mut().set_read_only(Some(true)),
+                |o| o.set_gpt(partition(GptPartition::FLAG_READ_ONLY)),
                 ManifestProblem::Contradiction,
-                Some(Field::ReadOnly),
+                Some(Field::GptFlags),
             ),
             (
                 |o| {
