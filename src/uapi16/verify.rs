@@ -87,6 +87,10 @@ impl SignatureVerified {
 /// against is the one it took, next to its keys, as sequoia's
 /// VerificationHelper has it.
 ///
+/// A verifier of `openpgp` takes only a signature of a binary document,
+/// signature type 0x00, as the specification requires, and judges one of
+/// any other type [`Verdict::Bad`].
+///
 /// [`Verdict::Verified`] says that the verifier needs no other signature:
 /// once a signature object of a mechanism got it, no later one of that
 /// mechanism reaches the verifier, and without
@@ -144,7 +148,10 @@ pub trait SignatureVerifier {
     /// [`WouldBlock`](io::ErrorKind::WouldBlock) as well, which it has as
     /// the source of one of the kind Other then. The strings of `signature`
     /// are as the manifest has them, and can have control characters, which
-    /// a verifier that prints them escapes.
+    /// a verifier that prints them escapes. No signature covers its
+    /// mechanism, its key and its extension fields, see [`SignatureObject`]:
+    /// they can help to find the key to check the signature with, but the
+    /// verifier must not let them change what a verified manifest means.
     fn verify(&mut self, signature: &SignatureObject) -> io::Result<Verdict>;
 }
 
@@ -175,6 +182,11 @@ impl<V: SignatureVerifier + ?Sized> SignatureVerifier for Box<V> {
 /// the reader that made it, see [`Unverified::into_verified`]. The crate
 /// took the verifier's word for it, see [`SignatureVerified::assertion`].
 ///
+/// A verified manifest need not be current: an older manifest signed with
+/// the same key verifies as well. What makes a manifest expire is the
+/// validity window of its root, which [`RootObject::check_validity`]
+/// checks.
+///
 /// ```compile_fail
 /// let proof = uapi16::ManifestVerified { reader: 0 };
 /// ```
@@ -185,6 +197,7 @@ impl<V: SignatureVerifier + ?Sized> SignatureVerifier for Box<V> {
 ///
 /// [`Reader::open_with_verifier`]: crate::Reader::open_with_verifier
 /// [`Reader::verified`]: crate::Reader::verified
+/// [`RootObject::check_validity`]: crate::RootObject::check_validity
 #[derive(Debug)]
 pub struct ManifestVerified {
     /// The reader that made it, see [`Unverified`].
@@ -1246,6 +1259,33 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::InvalidArgument);
     }
 
+    /// An empty record behind a signature object that the verifier judged
+    /// verified is refused as anywhere else: the reader is not complete,
+    /// and hands out no proof. The verifier took the signed part and no
+    /// more. That is a record separator right in front of another one, and
+    /// one followed by a newline.
+    #[test]
+    fn empty_records_behind_a_verified_signature() {
+        let bytes = signed(&[("pkcs7", "good")]);
+        let trailer = bytes.iter().rposition(|&b| b == b'\x1e').unwrap();
+        for empty in [&b"\x1e"[..], b"\x1e\n"] {
+            let refused = [&bytes[..trailer], empty, &bytes[trailer..]].concat();
+            let (read, script) = verdict(&refused, Script::new(&["pkcs7"]), VerifyFlags::NONE);
+            assert_eq!(
+                failure(read),
+                (
+                    ErrorKind::Manifest(crate::ManifestProblem::EmptyRecord),
+                    Some(3),
+                    "manifest record 3: the record is empty".to_string()
+                ),
+                "{:?}",
+                empty
+            );
+            assert_eq!(script.judged, ["pkcs7:good"], "{:?}", empty);
+            assert_eq!(script.signed, signed_part_of(&bytes), "{:?}", empty);
+        }
+    }
+
     /// The messages of the errors name the mechanisms of the verifier,
     /// which came from the caller, escaped, and never one of the manifest,
     /// which can be anything but a NUL: one whose escape a reader decodes to
@@ -1619,8 +1659,9 @@ mod tests {
                 }
                 assert!(model.judged.starts_with(&script.judged), "{}: {:?}", at, script.judged);
                 // The tee takes the bytes in their order, each once. Where
-                // the cut leaves whitespace behind a record separator, that
-                // is a record of whitespace, which the tee takes as well.
+                // the cut leaves nothing but whitespace behind a record
+                // separator, the tee takes that whitespace as well: no
+                // record separator follows it, so it is no empty record.
                 // Once the text of the first signature object is whole, it
                 // takes the signed part and no more.
                 assert!(input.starts_with(&script.signed), "{}", at);

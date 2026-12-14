@@ -390,6 +390,20 @@ pub(super) enum uapi16_manifest_problem_t {
     UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE = 29,
     /// The field `extendedAttributes` is malformed ("extendedAttributes").
     UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,
+    /// An object has a key that is none of the keys that the specification
+    /// defines for it, but equals one when ASCII letters are compared without
+    /// regard to case, such as `Size` for `size` ("fieldCase").
+    UAPI16_MANIFEST_PROBLEM_FIELD_CASE = 31,
+    /// A key of an object that the specification defines keys for is not
+    /// printable ASCII, 32 to 126. These objects are the object of a record,
+    /// whatever its media type, a contents object, the object of
+    /// `extendedAttributes` and the value of an extended attribute
+    /// ("keyNotPrintable").
+    UAPI16_MANIFEST_PROBLEM_KEY_NOT_PRINTABLE = 32,
+    /// A record is empty: its record separator is followed by nothing but
+    /// whitespace up to the next record separator, or directly by it
+    /// ("emptyRecord").
+    UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD = 33,
 }
 
 /// The read-only state of a file object, see
@@ -728,10 +742,10 @@ pub(super) fn extension_in(name: Text<'_>, value: Text<'_>) -> Result<(Extension
     Ok((name, value))
 }
 
-/// The string `name` as the name of an extension field, which has the form
-/// of one. The error says why it is none, and has the rule of a name it
-/// breaks, as ExtensionName::new() gives them, or NameProblem::NotUtf8 for
-/// a name that is not UTF-8.
+/// The string `name` as the name of an extension field, if it is one. The
+/// error says why it is none, and has the rule of a name it breaks, as
+/// ExtensionName::new() gives it, or NameProblem::NotUtf8 for a name that
+/// is not UTF-8.
 pub(super) fn extension_name_in(name: CString) -> Result<ExtensionName, uapi16_error> {
     let name = name.into_string().map_err(|_| {
         let message = format!("not an extension name: {}", NameProblem::NotUtf8);
@@ -869,7 +883,13 @@ pub(super) type uapi16_signed_part_fn_t =
 /// `signature` is valid only during the call. The callback may read it with
 /// the getters of uapi16_signature_object(3), but must not change or free
 /// it. Its strings are as in the manifest and can contain control
-/// characters, so a callback that prints one must escape it.
+/// characters, so a callback that prints one must escape it. No signature
+/// covers its mechanism, its key and its extension fields: they can help to
+/// find the key to check the signature with, but the callback must not let
+/// them change what a verified manifest means. A callback for "openpgp"
+/// must only accept a signature of a binary document, signature type 0x00,
+/// as the specification requires, and store UAPI16_VERDICT_BAD for one of
+/// any other type.
 ///
 /// Return value: The callback returns 0, or another nonnegative number, on
 /// success, or a negative errno value on failure. A failure ends the reader
@@ -1558,6 +1578,9 @@ impl From<ManifestProblem> for uapi16_manifest_problem_t {
             ManifestProblem::InvalidContents => UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS,
             ManifestProblem::InvalidSignature => UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE,
             ManifestProblem::InvalidExtendedAttributes => UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES,
+            ManifestProblem::FieldCase => UAPI16_MANIFEST_PROBLEM_FIELD_CASE,
+            ManifestProblem::KeyNotPrintable => UAPI16_MANIFEST_PROBLEM_KEY_NOT_PRINTABLE,
+            ManifestProblem::EmptyRecord => UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD,
         }
     }
 }

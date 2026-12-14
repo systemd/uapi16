@@ -107,7 +107,9 @@ pub struct Name(str);
 pub struct NameBuf(String);
 
 /// Why a string or the name of a file is not the name of a file object, see
-/// [`Name`], or a string not a [`FilePath`].
+/// [`Name`], or a string not a [`FilePath`] or the name of an extension
+/// field, see
+/// [`ExtensionNameError::name_problem`](crate::ExtensionNameError::name_problem).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum NameProblem {

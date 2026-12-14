@@ -117,6 +117,13 @@ The callback may read it with the getters of
 but must not change or free it.
 Its strings are as in the manifest and can contain control characters, so a
 callback that prints one must escape it.
+No signature covers its mechanism, its key and its extension fields: they
+can help to find the key to check the signature with, but the callback must
+not let them change what a verified manifest means.
+A callback for "openpgp" must only accept a signature of a binary document,
+signature type 0x00, as the specification requires, and store
+.B UAPI16_VERDICT_BAD
+for one of any other type.
 .SS uapi16_verdict_t
 A
 .I uapi16_verify_fn_t

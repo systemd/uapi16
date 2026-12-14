@@ -959,6 +959,26 @@ enum uapi16_manifest_problem_t
          * The field `extendedAttributes` is malformed ("extendedAttributes").
          */
         UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES = 30,
+        /**
+         * An object has a key that is none of the keys that the specification
+         * defines for it, but equals one when ASCII letters are compared without
+         * regard to case, such as `Size` for `size` ("fieldCase").
+         */
+        UAPI16_MANIFEST_PROBLEM_FIELD_CASE = 31,
+        /**
+         * A key of an object that the specification defines keys for is not
+         * printable ASCII, 32 to 126. These objects are the object of a record,
+         * whatever its media type, a contents object, the object of
+         * `extendedAttributes` and the value of an extended attribute
+         * ("keyNotPrintable").
+         */
+        UAPI16_MANIFEST_PROBLEM_KEY_NOT_PRINTABLE = 32,
+        /**
+         * A record is empty: its record separator is followed by nothing but
+         * whitespace up to the next record separator, or directly by it
+         * ("emptyRecord").
+         */
+        UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD = 33,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -1753,7 +1773,11 @@ typedef struct uapi16_manifest_writer uapi16_manifest_writer;
  * With a verifier, UAPI16_READ_END means that the manifest is complete and
  * that the verifier accepted it. Without one, it means only that the
  * manifest is complete, and a manifest that ends without
- * UAPI16_READ_SIGNATURES_BEGIN has no signature objects.
+ * UAPI16_READ_SIGNATURES_BEGIN has no signature objects. A manifest that
+ * the verifier accepted need not be current: an older manifest signed
+ * with the same key is accepted as well. What makes a manifest expire is
+ * the validity window of its root, which
+ * uapi16_file_object_check_validity() checks.
  *
  * As the reader reads the signed part of the manifest, the bytes that its
  * signatures cover, it passes them to the callback of
@@ -1910,11 +1934,11 @@ typedef struct uapi16_sha256_context uapi16_sha256_context;
  *
  * No signature covers a signature object. Anyone can add, change or remove
  * its mechanism, its key and its extension fields without breaking a
- * signature. The key only helps to pick the certificate to verify a
- * signature with, and the extension fields must not carry anything that a
- * signature is meant to vouch for. Metadata that a signature should cover,
- * such as the purpose of a manifest, belongs in the root, which is signed,
- * see uapi16_file_object_add_extension().
+ * signature, so a caller must not let them change what a verified
+ * manifest means. The mechanism and the key only help to pick the
+ * verifier and the key for a signature. Metadata that a signature should
+ * cover, such as the purpose of a manifest, belongs in the root, which is
+ * signed, see uapi16_file_object_add_extension().
  *
  * A setter stores what it is given, and checks only its arguments. A
  * writer checks the whole object when it writes it.
@@ -1929,11 +1953,11 @@ typedef struct uapi16_sha256_context uapi16_sha256_context;
  * - ECHILD (UAPI16_ERROR_INVALID_ARGUMENT): The function was called in the
  *   child of a fork(2) with an object that the parent created.
  *
- * Notes: A key that signs manifests should sign nothing else. Nothing in a
- * signature of the mechanism "pkcs7" marks it as the signature of a
- * manifest, so a detached CMS signature by the same key over the same
- * bytes for another purpose, such as for a kernel module, verifies as a
- * signature of the manifest.
+ * Notes: A key that signs manifests should not also sign data or digests
+ * that others choose, as a service that signs submitted build artifacts
+ * does. A signature does not say what it was made for, so whoever gets the
+ * key to sign the bytes of a manifest, or their digest, has a valid
+ * signature of that manifest.
  */
 typedef struct uapi16_signature_object uapi16_signature_object;
 
@@ -2032,7 +2056,13 @@ typedef int (*uapi16_signed_part_fn_t)(const void *data, size_t size, void *user
  * `signature` is valid only during the call. The callback may read it with
  * the getters of uapi16_signature_object(3), but must not change or free
  * it. Its strings are as in the manifest and can contain control
- * characters, so a callback that prints one must escape it.
+ * characters, so a callback that prints one must escape it. No signature
+ * covers its mechanism, its key and its extension fields: they can help to
+ * find the key to check the signature with, but the callback must not let
+ * them change what a verified manifest means. A callback for "openpgp"
+ * must only accept a signature of a binary document, signature type 0x00,
+ * as the specification requires, and store UAPI16_VERDICT_BAD for one of
+ * any other type.
  *
  * Return value: The callback returns 0, or another nonnegative number, on
  * success, or a negative errno value on failure. A failure ends the reader
@@ -3199,17 +3229,16 @@ UAPI16_NODISCARD int uapi16_reader_new(uapi16_reader **ret_reader);
  * manifest before the record separator of the first signature object, or
  * before the record separator of the trailer in a manifest without
  * signature objects. These are the raw bytes of the manifest, with its
- * record separators, empty records, whitespace and the objects of other
- * media types, which the reader otherwise skips. A signer signs exactly
- * these bytes.
+ * record separators, whitespace and the objects of other media types,
+ * which the reader otherwise skips. A signer signs exactly these bytes.
  *
  * The reader passes the bytes to `fn` in order, each byte once, in
  * nonempty pieces of at most UAPI16_RECORD_SIZE_MAX bytes. It passes the
- * bytes of a record, and those between two records, once it has read
- * them, and passes nothing after the signed part. A piece is in a buffer
- * of the reader, and is valid only during the call to `fn`. `fn` has
- * received the whole signed part by the time uapi16_reader_next() returns
- * UAPI16_READ_SIGNATURES_BEGIN or UAPI16_READ_END.
+ * bytes of a record once it has read the record, and passes nothing after
+ * the signed part. A piece is in a buffer of the reader, and is valid only
+ * during the call to `fn`. `fn` has received the whole signed part by the
+ * time uapi16_reader_next() returns UAPI16_READ_SIGNATURES_BEGIN or
+ * UAPI16_READ_END.
  *
  * `fn` runs inside uapi16_reader_next(), on the calling thread, and in no
  * other function. It returns and fails as uapi16_signed_part_fn_t(3)
@@ -3908,7 +3937,9 @@ int uapi16_signature_object_set_data(uapi16_signature_object *signature,
 /**
  * uapi16_signature_object_data() stores a pointer to the signature itself
  * in `*ret_data`, and its size in `*ret_size`. The data is not
- * null-terminated.
+ * null-terminated. For the mechanism "openpgp" it is an OpenPGP signature
+ * of a binary document, signature type 0x00, without ASCII armor. For
+ * "pkcs7" it is a signature in DER.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  *
@@ -3954,9 +3985,9 @@ int uapi16_signature_object_set_extensions(uapi16_signature_object *signature,
  *
  * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` or `value` is NULL,
  *   `name` is not the name of an extension field, or `value` is not a JSON
- *   value that a reader accepts, see uapi16_file_object_add_extension().
- *   uapi16_error_name_problem() and uapi16_error_manifest_problem() return
- *   the reason.
+ *   value that a reader accepts. uapi16_error_name_problem() and
+ *   uapi16_error_manifest_problem() return what they return for
+ *   uapi16_file_object_add_extension().
  */
 UAPI16_NODISCARD
 int uapi16_signature_object_add_extension(uapi16_signature_object *signature,
@@ -4495,9 +4526,9 @@ int uapi16_file_object_set_extensions(uapi16_file_object *object,
  * the JSON text `value` as its value, or sets the value if the object
  * already has the field. The object keeps the value without the whitespace
  * between its tokens. The name of an extension field has the form
- * x<Vendor>Foobar: an x, an ASCII uppercase letter, and then anything that
- * a string may hold. The value is one JSON value that a reader accepts,
- * other than null. To remove a field, call
+ * x<Vendor>Foobar: an x, an ASCII capital letter, and then any ASCII
+ * characters. It contains no control character. The value is one JSON
+ * value that a reader accepts, other than null. To remove a field, call
  * uapi16_file_object_set_extensions() without it.
  *
  * Return value: 0 on success, or a negative errno value on failure.
@@ -4507,9 +4538,9 @@ int uapi16_file_object_set_extensions(uapi16_file_object *object,
  * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` or `value` is NULL.
  * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` is not the name of an
  *   extension field. uapi16_error_name_problem() returns
- *   UAPI16_NAME_PROBLEM_NOT_UTF8 for a name that is not UTF-8, and
- *   UAPI16_NAME_PROBLEM_NONCHARACTER for a name of the right form that
- *   contains a Unicode noncharacter.
+ *   UAPI16_NAME_PROBLEM_NOT_UTF8 for a name that is not UTF-8,
+ *   UAPI16_NAME_PROBLEM_CONTROL_CHARACTER for a name of the form that
+ *   contains a control character, and 0 for any other.
  * - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `value` is the JSON literal
  *   null, or is not a single JSON value that a reader accepts.
  *   uapi16_error_manifest_problem() returns the rule that it breaks, and
@@ -6099,8 +6130,11 @@ const void *uapi16_error_raw_name(const uapi16_error *error, size_t *ret_size);
  * - UAPI16_ERROR_MANIFEST with UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS
  *   about the field "file", for the file that a contents object names.
  * - UAPI16_ERROR_INVALID_ARGUMENT, for a name or a path that a function
- *   was given and refused. For the name of an extension field, the rule is
- *   UAPI16_NAME_PROBLEM_NOT_UTF8 or UAPI16_NAME_PROBLEM_NONCHARACTER.
+ *   was given and refused. For the name of an extension field, it is
+ *   UAPI16_NAME_PROBLEM_NOT_UTF8 for a name that is not UTF-8,
+ *   UAPI16_NAME_PROBLEM_CONTROL_CHARACTER for a name of the form that
+ *   contains a control character, and 0 for any other, see
+ *   uapi16_file_object_add_extension().
  *
  * Return value: the rule, or 0 for any other error, or if `error` is
  * NULL.

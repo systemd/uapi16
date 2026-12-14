@@ -132,6 +132,11 @@ Without one, it means only that the manifest is complete, and a manifest
 that ends without
 .B UAPI16_READ_SIGNATURES_BEGIN
 has no signature objects.
+A manifest that the verifier accepted need not be current: an older
+manifest signed with the same key is accepted as well.
+What makes a manifest expire is the validity window of its root, which
+.BR uapi16_file_object_check_validity (3)
+checks.
 .P
 As the reader reads the signed part of the manifest, the bytes that its
 signatures cover, it passes them to the callback of
@@ -233,9 +238,9 @@ The signed part is what the signature objects sign: the bytes of the
 manifest before the record separator of the first signature object, or
 before the record separator of the trailer in a manifest without signature
 objects.
-These are the raw bytes of the manifest, with its record separators, empty
-records, whitespace and the objects of other media types, which the reader
-otherwise skips.
+These are the raw bytes of the manifest, with its record separators,
+whitespace and the objects of other media types, which the reader otherwise
+skips.
 A signer signs exactly these bytes.
 .P
 The reader passes the bytes to
@@ -243,8 +248,8 @@ The reader passes the bytes to
 in order, each byte once, in nonempty pieces of at most
 .B UAPI16_RECORD_SIZE_MAX
 bytes.
-It passes the bytes of a record, and those between two records, once it has
-read them, and passes nothing after the signed part.
+It passes the bytes of a record once it has read the record, and passes
+nothing after the signed part.
 A piece is in a buffer of the reader, and is valid only during the call to
 .IR fn .
 .I fn
@@ -897,6 +902,7 @@ main(int argc, char *argv[])
 .BR libuapi16 (3),
 .BR uapi16_error (3),
 .BR uapi16_file_object (3),
+.BR uapi16_file_object_check_validity (3),
 .BR uapi16_file_object_set_features (3),
 .BR uapi16_manifest_writer (3),
 .BR uapi16_signature_object (3),

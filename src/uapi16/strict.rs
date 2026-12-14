@@ -144,6 +144,12 @@ pub(crate) const fn is_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
+/// Whether `key` holds nothing but printable ASCII, 32 to 126, as every key
+/// of an object that the specification defines keys for does.
+pub(crate) fn is_printable_ascii(key: &str) -> bool {
+    key.bytes().all(|byte| byte.is_ascii_graphic() || byte == b' ')
+}
+
 /// Where and why a record is not JSON as a manifest has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ParseError {
@@ -356,9 +362,12 @@ impl Strict<'_> {
 pub(crate) struct FieldTable(&'static [Field]);
 
 impl FieldTable {
-    /// The table of an object whose keys are names and none of them a
-    /// field, such as the names of extended attributes and of HTTP header
-    /// fields.
+    /// The table of an object without fields: one whose keys are names,
+    /// such as the names of extended attributes and of HTTP header fields,
+    /// and one that a reader passes over. Their keys are data, which can be
+    /// anything a key can hold. The object of `extendedAttributes` has this
+    /// table as well, and XattrNamespaces holds its keys to the rules
+    /// itself.
     pub(crate) const NONE: FieldTable = FieldTable::new(&[]);
 
     /// The table of `fields`.
@@ -376,6 +385,29 @@ impl FieldTable {
             .copied()
             .enumerate()
             .find(|(_, field)| field.as_str() == name)
+    }
+
+    /// The field that the key `name`, which names none, equals when ASCII
+    /// letters are compared without regard to case, such as `size` for
+    /// `Size` and `SIZE`.
+    pub(crate) fn find_ignoring_ascii_case(&self, name: &str) -> Option<Field> {
+        self.iter()
+            .copied()
+            .find(|field| name.eq_ignore_ascii_case(field.as_str()))
+    }
+
+    /// The key `name`, which names none of the fields, as a reader takes it
+    /// in an object of the table, see [`Key`]. An object of a table with
+    /// fields is one that the specification defines keys for, and all its
+    /// keys are printable ASCII, see [`is_printable_ascii`].
+    fn other_key<'de>(&self, name: Cow<'de, str>) -> Key<'de> {
+        if !self.is_empty() && !is_printable_ascii(&name) {
+            return Key::NotPrintable(name);
+        }
+        match self.find_ignoring_ascii_case(&name) {
+            Some(field) => Key::CaseVariant(field, name),
+            None => Key::Other(name),
+        }
     }
 }
 
@@ -406,10 +438,18 @@ impl FieldSet {
     }
 }
 
-/// A key of an object as a reader takes it: one of the fields of the
-/// object, or any other key, as the text has it.
+/// A key of an object as a reader takes it. One that names no field is
+/// kept as the text has it.
 pub(crate) enum Key<'de> {
+    /// One of the fields of the object.
     Field(Field),
+    /// A key that is not printable ASCII, in an object that has fields,
+    /// which the specification forbids.
+    NotPrintable(Cow<'de, str>),
+    /// A key that is none of the fields, but equals one when ASCII letters
+    /// are compared without regard to case, which the specification forbids.
+    CaseVariant(Field, Cow<'de, str>),
+    /// Any other key.
     Other(Cow<'de, str>),
 }
 
@@ -418,7 +458,7 @@ impl<'de> Key<'de> {
     fn into_name(self) -> Cow<'de, str> {
         match self {
             Key::Field(field) => Cow::Borrowed(field.as_str()),
-            Key::Other(name) => name,
+            Key::NotPrintable(name) | Key::CaseVariant(_, name) | Key::Other(name) => name,
         }
     }
 }
@@ -460,7 +500,7 @@ impl<'de, A: MapAccess<'de>> Members<A> {
         // into its set of keys.
         let (key, first) = match self.table.find(&name) {
             Some((place, field)) => (Key::Field(field), self.fields.insert(place)),
-            None => (Key::Other(name.clone()), strict.keys.insert(name)),
+            None => (self.table.other_key(name.clone()), strict.keys.insert(name)),
         };
         if !first {
             return Err(strict.break_rule(ParseErrorKind::DuplicateKey, DUPLICATE_KEY));
@@ -593,6 +633,75 @@ mod tests {
 
     use super::*;
     use crate::testing::MAX_NESTING;
+
+    /// A key that names no field of a table equals one where it differs
+    /// from it only by the case of ASCII letters, and in nothing else: no
+    /// character beyond ASCII is taken for an ASCII letter, such as U+017F
+    /// LATIN SMALL LETTER LONG S for s and U+212A KELVIN SIGN for k.
+    #[test]
+    fn only_the_case_of_ascii_letters_is_ignored() {
+        const TABLE: FieldTable = FieldTable::new(&[Field::Size, Field::MediaType, Field::Key]);
+        for (key, field) in [
+            ("Size", Some(Field::Size)),
+            ("SIZE", Some(Field::Size)),
+            ("sIzE", Some(Field::Size)),
+            ("MEDIATYPE", Some(Field::MediaType)),
+            ("mediatype", Some(Field::MediaType)),
+            ("Key", Some(Field::Key)),
+            ("\u{17f}ize", None),
+            ("\u{212a}ey", None),
+            ("s\u{131}ze", None),
+            ("\u{fb01}le", None),
+            ("sizes", None),
+            ("siz", None),
+            ("", None),
+            ("xSize", None),
+        ] {
+            assert_eq!(
+                (
+                    TABLE.find_ignoring_ascii_case(key),
+                    FieldTable::NONE.find_ignoring_ascii_case(key)
+                ),
+                (field, None),
+                "{:?}",
+                key
+            );
+        }
+    }
+
+    /// In an object of a table with fields, a key that is not printable
+    /// ASCII is refused before it is compared with the fields. In an object
+    /// whose keys are names, it is a key like any other.
+    #[test]
+    fn keys_that_are_not_printable() {
+        const TABLE: FieldTable = FieldTable::new(&[Field::Size]);
+        for key in [
+            "\u{17f}ize",
+            "\u{e9}",
+            "Size\u{80}",
+            "\u{1}ize",
+            "Size\u{1f}",
+            "\t",
+            "a\nb",
+            "\u{7f}",
+        ] {
+            assert!(matches!(TABLE.other_key(key.into()), Key::NotPrintable(_)), "{:?}", key);
+            assert!(
+                matches!(FieldTable::NONE.other_key(key.into()), Key::Other(_)),
+                "{:?}",
+                key
+            );
+        }
+        for key in [" ", "~", "Si ze", "xSize~"] {
+            assert!(matches!(TABLE.other_key(key.into()), Key::Other(_)), "{:?}", key);
+        }
+        // Of the characters up to U+00FF, those from 32 to 126 are printable
+        // ASCII, and no others.
+        let printable: Vec<u8> = (0..=u8::MAX)
+            .filter(|&b| is_printable_ascii(&char::from(b).to_string()))
+            .collect();
+        assert_eq!(printable, (b' '..=b'~').collect::<Vec<u8>>());
+    }
 
     #[test]
     fn whitespace_is_four_bytes() {

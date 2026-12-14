@@ -6,10 +6,13 @@
 //! A record is read once, member by member: serde_json reads it, and the
 //! visitors here take its values as they come. Whether it is JSON at all
 //! is only known at its end, and so is its media type, which says what
-//! kind of object it is. So the first error in a field is noted and
-//! reported when the record is known to be a file object. The rules are
-//! those of the specification, and where it leaves something open those
-//! of systemd's reader, src/shared/uapi16-manifest.c.
+//! kind of object it is. So the first error in a field is kept and
+//! reported once the record is known to hold a file object, or, for an
+//! error of a key, a signature object. A key of the object of the record
+//! that is not printable ASCII, or that only differs from `mediaType` by
+//! case, fails the record whatever it holds. The rules are those of the
+//! specification, and where it leaves something open those of systemd's
+//! reader, src/shared/uapi16-manifest.c.
 //!
 //! The same goes for the extension fields of a file object, of the root, of
 //! a contents object and of a signature object, see [`ExtensionName`]. The
@@ -1281,6 +1284,11 @@ pub(crate) struct RecordDecoder<'a> {
     record_number: u64,
     /// The first error found in a field.
     first_error: Option<Error>,
+    /// The error of the first key of the object of the record that fails
+    /// the record whatever it holds: one that is not printable ASCII, or
+    /// that only differs from `mediaType` by case, see
+    /// [`RecordDecoder::read`].
+    key_error: Option<Error>,
     /// The extension fields of the record as it has them, until its media
     /// type says whose fields they are.
     extensions: Vec<RawExtension<'a>>,
@@ -1485,6 +1493,7 @@ impl<'a> RecordDecoder<'a> {
             json: Strict::default(),
             record_number,
             first_error: None,
+            key_error: None,
             extensions: Vec::new(),
         }
     }
@@ -1519,10 +1528,20 @@ impl<'a> RecordDecoder<'a> {
     fn read(text: &'a str, record_number: u64) -> Result<(MediaType, Candidate), Error> {
         let mut decoder = RecordDecoder::new(text, record_number);
         let (media_type, mut draft) = decoder.object(FileObjectRecord)?;
+        // The object of every record has a mediaType, so the specification
+        // defines keys for it, whatever the record holds. A key of that
+        // object that is not printable ASCII, or that only differs from
+        // mediaType by case, fails the record before its media type says
+        // what it is.
+        if let Some(e) = decoder.key_error {
+            return Err(e.in_record(record_number));
+        }
         // A file object and the root keep their extension fields. A trailer,
         // a signature object, whose record is read once more for it, and an
         // object of another media type pass them over as they pass over any
-        // field they don't know.
+        // field they don't know. The value of one that is too deep fails the
+        // record here: after an error of a key of the object of the record,
+        // and before the first error in a field.
         if matches!(media_type, Some(MediaType::Absent | MediaType::Manifest)) {
             for (contents, name, value) in decoder.extension_fields()? {
                 let object = &mut *draft.object;
@@ -1664,6 +1683,52 @@ impl<'a> RecordDecoder<'a> {
     /// unless an error was noted before.
     fn note_problem(&mut self, problem: ManifestProblem, field: Field, message: impl FnOnce() -> String) {
         self.note(|| Error::manifest(problem, message()).at(field));
+    }
+
+    /// The error of `key`, a key of an object of the record that only
+    /// differs from `defined`, a key the specification defines for the
+    /// object, by the case of ASCII letters, see
+    /// [`FieldTable::find_ignoring_ascii_case`]. The error is about `field`.
+    fn case_variant_error(&self, key: &str, defined: &str, field: Field) -> Error {
+        let message = format!("key '{}' only differs from '{}' by case", key.escape_debug(), defined);
+        Error::manifest(ManifestProblem::FieldCase, self.subject().says(message)).at(field)
+    }
+
+    /// Keeps the error of `key`, a key of an object of the record that only
+    /// differs from the field `field` by the case of ASCII letters. The
+    /// error counts where the record holds that object: in a file object
+    /// once the media type says so, as the error of any field does, and in
+    /// a signature object, whose record [`SignatureObject::decode`] reads
+    /// again with the fields of a signature object. The object of every
+    /// record has `mediaType`, so a key that only differs from it by case
+    /// fails the record whatever it holds, see [`RecordDecoder::read`].
+    fn refuse_case_variant(&mut self, field: Field, key: &str) {
+        if field == Field::MediaType {
+            if self.key_error.is_none() {
+                self.key_error = Some(self.case_variant_error(key, field.as_str(), field));
+            }
+            return;
+        }
+        if self.first_error.is_none() {
+            self.first_error = Some(self.case_variant_error(key, field.as_str(), field));
+        }
+    }
+
+    /// Keeps the error of `key`, a key that is not printable ASCII in an
+    /// object of the record that the specification defines keys for, see
+    /// [`strict::is_printable_ascii`]: the object in the field `holder`, or
+    /// the object of the record for None. A key of the object of the record
+    /// fails the record whatever it holds, see [`RecordDecoder::read`]. The
+    /// error of a key of an object in `holder` counts as the error of any
+    /// field does, and is about `holder`.
+    fn refuse_unprintable_key(&mut self, key: &str, holder: Option<Field>) {
+        let message = format!("key '{}' is not printable ASCII", key.escape_debug());
+        let error = Error::manifest(ManifestProblem::KeyNotPrintable, self.subject().says(message));
+        let Some(field) = holder else {
+            self.key_error.get_or_insert(error);
+            return;
+        };
+        self.first_error.get_or_insert(error.at(field));
     }
 
     /// The value `checked` holds, or None after noting its error, unless an
@@ -1969,6 +2034,16 @@ impl<'a> Part<'a> for FileObjectRecord {
         while let Some(key) = members.next_key(&mut decoder.json)? {
             let field = match key {
                 Key::Field(field) => field,
+                Key::NotPrintable(key) => {
+                    decoder.refuse_unprintable_key(&key, None);
+                    members.skip(&mut decoder.json)?;
+                    continue;
+                }
+                Key::CaseVariant(field, key) => {
+                    decoder.refuse_case_variant(field, &key);
+                    members.skip(&mut decoder.json)?;
+                    continue;
+                }
                 Key::Other(key) => {
                     decoder.other_member(&mut members, &key, None)?;
                     continue;
@@ -2051,7 +2126,8 @@ impl<'a> Part<'a> for FeatureNames {
 /// `extendedAttributes`: namespaces that map the names of extended
 /// attributes to their values. Only the `user` namespace is defined, and
 /// what the part makes of it. Others are passed over, as systemd passes
-/// over them.
+/// over them, except one that is not printable ASCII or that only differs
+/// from `user` by case, which the specification forbids.
 struct XattrNamespaces;
 
 impl<'a> Part<'a> for XattrNamespaces {
@@ -2064,6 +2140,15 @@ impl<'a> Part<'a> for XattrNamespaces {
         let mut members = Members::new(map, &FieldTable::NONE, &mut decoder.json);
         while let Some(namespace) = members.next_name(&mut decoder.json)? {
             if namespace != USER_NAMESPACE {
+                // The specification defines the key user here, so a
+                // namespace that is not printable ASCII, or that only differs
+                // from user by case, is refused.
+                if !strict::is_printable_ascii(&namespace) {
+                    decoder.refuse_unprintable_key(&namespace, Some(field));
+                } else if namespace.eq_ignore_ascii_case(USER_NAMESPACE) {
+                    let error = decoder.case_variant_error(&namespace, USER_NAMESPACE, field);
+                    decoder.first_error.get_or_insert(error);
+                }
                 members.skip(&mut decoder.json)?;
                 continue;
             }
@@ -2093,6 +2178,9 @@ impl<'a> Part<'a> for UserXattrs {
         let mut attributes = BTreeMap::new();
         let mut members = Members::new(map, &FieldTable::NONE, &mut decoder.json);
         while let Some(name) = members.next_name(&mut decoder.json)? {
+            // The value is read before the name is checked. So an error of a
+            // key of the value, such as one that only differs from text by
+            // case, comes before an error of the name.
             let value = members.value(decoder.seed(XattrValue))?;
             // An attribute that is null is not there.
             if matches!(value, Value::Null)
@@ -2168,6 +2256,14 @@ impl<'a> Part<'a> for XattrValue {
             match key {
                 Key::Field(Field::Text) => text = members.value(decoder.seed(Scalar))?.into(),
                 Key::Field(Field::Base64) => base64 = members.value(decoder.seed(Scalar))?.into(),
+                Key::NotPrintable(key) => {
+                    decoder.refuse_unprintable_key(&key, Some(Field::ExtendedAttributes));
+                    members.skip(&mut decoder.json)?;
+                }
+                Key::CaseVariant(field, key) => {
+                    decoder.refuse_case_variant(field, &key);
+                    members.skip(&mut decoder.json)?;
+                }
                 _ => members.skip(&mut decoder.json)?,
             }
         }
@@ -2227,6 +2323,16 @@ impl<'a> Part<'a> for ContentsElement {
         while let Some(key) = members.next_key(&mut decoder.json)? {
             let field = match key {
                 Key::Field(field) => field,
+                Key::NotPrintable(key) => {
+                    decoder.refuse_unprintable_key(&key, Some(Field::Contents));
+                    members.skip(&mut decoder.json)?;
+                    continue;
+                }
+                Key::CaseVariant(field, key) => {
+                    decoder.refuse_case_variant(field, &key);
+                    members.skip(&mut decoder.json)?;
+                    continue;
+                }
                 Key::Other(key) => {
                     decoder.other_member(&mut members, &key, Some(self.0))?;
                     continue;
@@ -2376,6 +2482,16 @@ impl<'a> Part<'a> for SignatureRecord {
                 Key::Field(Field::Mechanism) => &mut signature.mechanism,
                 Key::Field(Field::Key) => &mut signature.key,
                 Key::Field(Field::Data) => &mut signature.data,
+                Key::NotPrintable(key) => {
+                    decoder.refuse_unprintable_key(&key, None);
+                    members.skip(&mut decoder.json)?;
+                    continue;
+                }
+                Key::CaseVariant(field, key) => {
+                    decoder.refuse_case_variant(field, &key);
+                    members.skip(&mut decoder.json)?;
+                    continue;
+                }
                 Key::Other(key) => {
                     decoder.other_member(&mut members, &key, None)?;
                     continue;
@@ -2399,6 +2515,13 @@ impl SignatureObject {
     fn decode(text: &str, record_number: u64) -> Result<SignatureObject, Error> {
         let mut decoder = RecordDecoder::new(text, record_number);
         let members = decoder.object(SignatureRecord)?;
+        // The record is a signature object, so what is wrong with a key of
+        // it counts. That comes before a value of an extension field that is
+        // too deep, and before what is wrong with mechanism, key and data,
+        // wherever they are in the record.
+        if let Some(e) = decoder.key_error.take().or(decoder.first_error.take()) {
+            return Err(e.in_record(record_number));
+        }
         let extensions = decoder.extension_fields()?;
         let mut signature = members.into_signature().map_err(|e| e.in_record(record_number))?;
         for (_, name, value) in extensions {
@@ -2674,7 +2797,7 @@ mod tests {
             r#"{"name":"x","type":null,"size":null,"mode":null,"uid":null,"userName":null,"major":null,"#,
             r#""mTimeNSec":null,"inodeToken":null,"extendedAttributes":null,"gptLabel":null,"gptFlags":null,"#,
             r#""gptDiskUuid":null,"readOnly":null,"contents":null,"sha256":null,"validSinceUSec":null,"#,
-            r#""validUntilUSec":null,"validity":null,"xUnknown":null,"FlagHidden":"x","other":{"a":[{}]}}"#
+            r#""validUntilUSec":null,"validity":null,"xUnknown":null,"flag_hidden":"x","other":{"a":[{}]}}"#
         );
         assert_eq!(object(nulls), o);
         assert_eq!(
@@ -3379,7 +3502,7 @@ mod tests {
         // Nothing is said about the namespace, or it is empty.
         assert_eq!(attributes("{}"), None);
         assert_eq!(attributes(r#"{"user":null}"#), None);
-        assert_eq!(attributes(r#"{"other":{"a":"b"},"USER":5}"#), None);
+        assert_eq!(attributes(r#"{"other":{"a":"b"},"users":5}"#), None);
         assert_eq!(attributes(r#"{"user":{}}"#), Some(BTreeMap::new()));
         assert_eq!(attributes(r#"{"user":{"k":null}}"#), Some(BTreeMap::new()));
         let listed = attributes(concat!(
@@ -4238,7 +4361,7 @@ mod tests {
                 assert_eq!(fields_of(field), &table[..], "{}", field);
                 assert!(names.insert(field.as_str()), "{}", field);
                 assert!(
-                    field.as_str() < "xA" && !ExtensionName::has_form(field.as_str()),
+                    field.as_str() < "xA" && !ExtensionName::is_extension_name(field.as_str()),
                     "{}",
                     field
                 );
@@ -4436,6 +4559,132 @@ mod tests {
         }
     }
 
+    /// A key is refused for its case only where it equals a key that the
+    /// specification defines for its own object when ASCII letters are
+    /// compared without regard to case, see tests/refused.jsonl. Any other
+    /// key is passed over like a key the reader doesn't know: one that
+    /// differs from a field by more than case, one that only differs by
+    /// case from a field of another kind of object, and keys that are data:
+    /// the names of extended attributes and of HTTP header fields, and the
+    /// keys in the value of an extension field and of a namespace other
+    /// than `user`, which is passed over whole.
+    #[test]
+    fn case_variants_of_no_field_of_their_object() {
+        let o = object(concat!(
+            r#"{"name":"x","sizes":3,"si ze":3,"Size~":3,"Encoding":4,"Mechanism":5,"#,
+            r#""contents":[{"Size":6,"url":"https://example.com/x","#,
+            r#""httpHeaders":{"Url":"a","FILE":"b"}}],"#,
+            r#""extendedAttributes":{"user":{"Text":{"text":"c"},"BASE64":{"base64":"AA=="}},"#,
+            r#""security":{"a":{"TEXT":"d","Base64":"AA=="}},"a b":{},"~":{}},"#,
+            r#""xA":{"Size":7,"MediaType":8}}"#
+        ));
+        assert_eq!(o.size(), None);
+        let contents = o.contents();
+        assert_eq!(contents.len(), 1);
+        assert_eq!(contents[0].url(), Some("https://example.com/x"));
+        assert_eq!(
+            contents[0].http_headers().collect::<Vec<_>>(),
+            [("Url", "a"), ("FILE", "b")]
+        );
+        let xattrs: Vec<(&str, &[u8])> = o.inode().user_xattrs().unwrap().collect();
+        assert_eq!(xattrs, [("BASE64", &b"\0"[..]), ("Text", b"c")]);
+        assert_eq!(texts(o.extensions()), [("xA", r#"{"Size":7,"MediaType":8}"#)]);
+        // A signature object has no field of a file object, and a trailer
+        // and an object of another media type have none but their media
+        // type.
+        let signature = r#"{"mediaType":"application/vnd.uapi.16.signature","mechanism":"pkcs7","Size":1,"Name":2}"#;
+        let decoded = RecordDecoder::record(signature, 1);
+        assert!(matches!(decoded, Ok(DecodedObject::Signature(_))), "{}", signature);
+        let trailer = r#"{"mediaType":"application/vnd.uapi.16.trailer","Name":1,"Mechanism":2}"#;
+        assert!(matches!(RecordDecoder::record(trailer, 1), Ok(DecodedObject::Trailer)));
+        let other = r#"{"mediaType":"application/x-other","Name":1,"Data":2}"#;
+        assert!(matches!(RecordDecoder::record(other, 1), Ok(DecodedObject::Other)));
+    }
+
+    /// A writer writes the keys the specification defines as it spells
+    /// them, and an extension name for any other key, which starts with an
+    /// x and an ASCII capital letter. No key the specification defines
+    /// starts with an x in either case, so no extension name differs from
+    /// one by case alone, and no writer writes a key that a reader refuses
+    /// for its case. The tables and `user` together have every key that
+    /// the reader knows.
+    #[test]
+    fn no_extension_name_is_a_case_variant() {
+        let tables = [
+            &FieldTable::FILE_OBJECT,
+            &FieldTable::CONTENTS_OBJECT,
+            &FieldTable::XATTR_VALUE,
+            &FieldTable::SIGNATURE_OBJECT,
+        ];
+        let defined = tables.iter().flat_map(|table| table.iter().map(|field| field.as_str()));
+        for name in defined.chain([USER_NAMESPACE]) {
+            assert!(!name.starts_with(['x', 'X']), "{}", name);
+            let mut capital = name.to_owned();
+            capital[..1].make_ascii_uppercase();
+            for key in [name.to_ascii_uppercase(), capital] {
+                assert!(ExtensionName::new(key.as_str()).is_err(), "{}", key);
+            }
+        }
+    }
+
+    /// A key that is not printable ASCII is refused only in an object that
+    /// the specification defines keys for, see tests/refused.jsonl. Where
+    /// keys are data, it is taken: in the value of an extension field and
+    /// of a key that is passed over, such as a namespace other than `user`,
+    /// and in an object below a signature object, the trailer and an object
+    /// of another media type, none of which has a field whose value is such
+    /// an object. The name of an extended attribute may hold characters
+    /// beyond ASCII. Neither it nor the name of an HTTP header field may
+    /// hold a control character, by rules of their own.
+    #[test]
+    fn unprintable_keys_where_keys_are_data() {
+        let o = object(concat!(
+            r#"{"name":"x","extendedAttributes":{"user":{"\u00e9t\u00e9":{"text":"c"},"\u017fize":{"text":"d"}},"#,
+            r#""security":{"a":{"TEXT":"x","\u00e9":1,"\u0001":2}}},"#,
+            r#""xA":{"\u017fize":7,"\u00e9":{"\u212aey":8},"\u0001":9,"\u001f\u007f":10},"#,
+            r#""yA":{"\u00e9":11,"\u0001":12}}"#
+        ));
+        let xattrs: Vec<(&str, &[u8])> = o.inode().user_xattrs().unwrap().collect();
+        assert_eq!(xattrs, [("\u{e9}t\u{e9}", &b"c"[..]), ("\u{17f}ize", b"d")]);
+        assert_eq!(
+            texts(o.extensions()),
+            [(
+                "xA",
+                r#"{"\u017fize":7,"\u00e9":{"\u212aey":8},"\u0001":9,"\u001f\u007f":10}"#
+            )]
+        );
+        for (record, problem) in [
+            (
+                r#"{"name":"x","extendedAttributes":{"user":{"a\u0001":{"text":"c"}}}}"#,
+                ManifestProblem::InvalidExtendedAttributes,
+            ),
+            (
+                r#"{"name":"x","contents":[{"url":"https://x","httpHeaders":{"A\u007f":"b"}}]}"#,
+                ManifestProblem::InvalidContents,
+            ),
+        ] {
+            assert_eq!(refused(record).kind(), ErrorKind::Manifest(problem), "{}", record);
+        }
+        let below = concat!(
+            r#""contents":[{"\u00e9":1,"\u0001":2}],"extendedAttributes":{"\u00e9":{},"\u007f":{}},"#,
+            r#""yA":{"\u00e9":3,"\u001f":4}"#
+        );
+        for (media_type, read) in [
+            (SIGNATURE_MEDIA_TYPE, "signature"),
+            (TRAILER_MEDIA_TYPE, "trailer"),
+            ("application/x-other", "other"),
+        ] {
+            let record = format!(r#"{{"mediaType":"{}","mechanism":"pkcs7",{}}}"#, media_type, below);
+            let decoded = match RecordDecoder::record(&record, 1) {
+                Ok(DecodedObject::Signature(_)) => "signature",
+                Ok(DecodedObject::Trailer) => "trailer",
+                Ok(DecodedObject::Other) => "other",
+                _ => "refused",
+            };
+            assert_eq!(decoded, read, "{}", record);
+        }
+    }
+
     /// The extension fields of `fields`, by their names, with their text.
     fn texts<'a>(fields: impl Iterator<Item = (&'a ExtensionName, &'a ExtensionValue)>) -> Vec<(&'a str, &'a str)> {
         fields.map(|(name, value)| (name.as_str(), value.as_str())).collect()
@@ -4451,11 +4700,17 @@ mod tests {
     fn keeps_extension_fields() {
         let o = object(concat!(
             r#"{"name":"x","xB": [ 1.0 , "\u00e9" ] ,"other":1,"xA":{"b":null},"xNull":null,"#,
-            r#""x\u0041cme":true,"x_A":1,"xa":2,"X":3}"#
+            r#""x\u0041cme":true,"x_A":1,"xa":2,"X":3,"xA ":4,"xA~":5}"#
         ));
         assert_eq!(
             texts(o.extensions()),
-            [("xA", r#"{"b":null}"#), ("xAcme", "true"), ("xB", r#"[1.0,"\u00e9"]"#)]
+            [
+                ("xA", r#"{"b":null}"#),
+                ("xA ", "4"),
+                ("xAcme", "true"),
+                ("xA~", "5"),
+                ("xB", r#"[1.0,"\u00e9"]"#)
+            ]
         );
         let o = object(concat!(
             r#"{"name":"x","contents":[{"file":"a","xC":{ "d" : 1 }},{"#,

@@ -414,6 +414,13 @@ impl<O> ExtensionCalls<O> {
             assert_eq!((self.value)(object, c"xa".as_ptr(), &mut value), -libc::ENODATA);
             assert!(count == 77 && handed_out.name.is_null() && value.is_null());
 
+            // After its x and its capital letter a name can hold any
+            // printable ASCII character, a space and a tilde too.
+            for name in [c"xA ", c"xA~"] {
+                assert_eq!((self.add)(object, name.as_ptr(), c"1".as_ptr(), ptr::null_mut()), 0);
+            }
+            assert_eq!(self.fields(object).len(), fields.len() + 2);
+
             // NULL takes the fields away, whatever the count is, and so
             // does a count of 0, for which nothing is read.
             assert_eq!((self.set)(object, ptr::null(), 5, ptr::null_mut()), 0);
@@ -501,7 +508,7 @@ impl<O> ExtensionCalls<O> {
             CString::new(text).unwrap()
         };
         let not_utf8 = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NOT_UTF8 as u64;
-        let noncharacter = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_NONCHARACTER as u64;
+        let control = uapi16_name_problem_t::UAPI16_NAME_PROBLEM_CONTROL_CHARACTER as u64;
         let (json, twice, string, record) = (
             UAPI16_MANIFEST_PROBLEM_NOT_JSON as u64,
             UAPI16_MANIFEST_PROBLEM_DUPLICATE_KEY as u64,
@@ -510,15 +517,49 @@ impl<O> ExtensionCalls<O> {
         );
         // Each name and value, the field a list names in its error, the name
         // problem and the manifest problem of the error, and what it says.
-        let refused: [(&CStr, &CStr, &str, u64, u64, &str); 9] = [
+        let refused: [(&CStr, &CStr, &str, u64, u64, &str); 14] = [
             (c"xa", c"1", "1", 0, 0, "'xa' is not an extension name"),
+            // A key that only differs from a field by case, which a reader
+            // refuses, is no name either: a name has an x and a capital
+            // letter in front, and no field starts with an x.
+            (c"Size", c"1", "1", 0, 0, "'Size' is not an extension name"),
+            // A name is printable ASCII, as every key of an object that the
+            // specification defines keys for is. A string of the form, x, a
+            // capital letter and then ASCII, that contains a control
+            // character breaks the rule of a name that the name of a file
+            // object would break.
+            (c"xA\xc3\xa9", c"1", "1", 0, 0, "'xA\u{e9}' is not an extension name"),
+            (
+                c"xA\x01",
+                c"1",
+                "1",
+                control,
+                0,
+                "'xA\\u{1}' is not an extension name: name contains a control character",
+            ),
+            (
+                c"xA\x1f",
+                c"1",
+                "1",
+                control,
+                0,
+                "'xA\\u{1f}' is not an extension name: name contains a control character",
+            ),
+            (
+                c"xA\x7f",
+                c"1",
+                "1",
+                control,
+                0,
+                "'xA\\u{7f}' is not an extension name: name contains a control character",
+            ),
             (
                 c"xA\xef\xbf\xbf",
                 c"1",
                 "1",
-                noncharacter,
                 0,
-                "'xA\\u{ffff}' is not an extension name: name contains a noncharacter",
+                0,
+                "'xA\\u{ffff}' is not an extension name",
             ),
             (
                 c"xA\xff",
@@ -1172,6 +1213,88 @@ fn manifest_problems() {
     for number in [0, after, u64::MAX] {
         assert!(uapi16_manifest_problem_name(number).is_null(), "{}", number);
     }
+}
+
+/// The C reader refuses each manifest of tests/refused.jsonl as the Rust
+/// reader does, see record_decoder.rs: with an error of the kind
+/// UAPI16_ERROR_MANIFEST that names the same rule, record, object and
+/// field, and says the same. The signature objects are read with
+/// uapi16_reader_next_signature(). This test needs no file system, so it
+/// runs under Miri as well, with the manifests that have a key that only
+/// differs from a field by case or that is not printable ASCII, or an
+/// empty record.
+#[test]
+fn refused_manifests_in_c() {
+    use uapi16_read_t::*;
+    let vectors = include_str!("../tests/refused.jsonl");
+    let mut refused = 0;
+    for line in vectors.lines() {
+        if cfg!(miri)
+            && ![r#""fieldCase""#, r#""keyNotPrintable""#, r#""emptyRecord""#]
+                .iter()
+                .any(|problem| line.contains(problem))
+        {
+            continue;
+        }
+        let vector: serde_json::Value = serde_json::from_str(line).unwrap();
+        let [records, problem, record_number, name, field, message] = vector.as_array().unwrap().as_slice() else {
+            panic!("{}", line);
+        };
+        let records: Vec<&str> = records
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| match record.as_str().unwrap() {
+                "@root" => crate::testing::ROOT,
+                "@trailer" => crate::testing::TRAILER,
+                "@signature" => crate::testing::SIGNATURE,
+                record => record,
+            })
+            .collect();
+        let manifest = crate::testing::sequence(&records);
+        // SAFETY: the reader, the objects and the error are made once and
+        // freed once, the manifest stays as it is until the reader is
+        // freed, and the strings of the error are read while it is there.
+        unsafe {
+            let mut reader = ptr::null_mut();
+            let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+            assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
+            let (mut object, mut signature, mut e) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+            let mut read = uapi16_reader_next(reader, &mut object, &mut e);
+            while read == UAPI16_READ_ROOT as c_int || read == UAPI16_READ_FILE as c_int {
+                read = uapi16_reader_next(reader, &mut object, &mut e);
+            }
+            while read == UAPI16_READ_SIGNATURES_BEGIN as c_int || read == UAPI16_READ_SIGNATURE as c_int {
+                read = uapi16_reader_next_signature(reader, &mut signature, &mut e);
+            }
+            assert_eq!(read, -libc::EBADMSG, "{}", line);
+            let text = |s: *const c_char| (!s.is_null()).then(|| CStr::from_ptr(s).to_str().unwrap());
+            assert_eq!(
+                uapi16_error_kind(e),
+                uapi16_error_kind_t::UAPI16_ERROR_MANIFEST as u64,
+                "{}",
+                line
+            );
+            let rule = uapi16_manifest_problem_name(uapi16_error_manifest_problem(e));
+            assert_eq!(text(rule), problem.as_str(), "{}", line);
+            assert_eq!(
+                got(uapi16_error_record_number, e).ok(),
+                record_number.as_u64(),
+                "{}",
+                line
+            );
+            let path = (*e).path.as_deref().map(|path| path.to_str().unwrap());
+            assert_eq!(path, name.as_str(), "{}", line);
+            assert_eq!(text(uapi16_error_field(e)), field.as_str(), "{}", line);
+            assert_eq!(text(uapi16_error_message(e)), message.as_str(), "{}", line);
+            assert!(uapi16_error_free(e).is_null());
+            assert!(uapi16_signature_object_free(signature).is_null());
+            assert!(uapi16_file_object_free(object).is_null());
+            assert!(uapi16_reader_free(reader).is_null());
+        }
+        refused += 1;
+    }
+    assert!(refused > 0);
 }
 
 /// An error says in C what it says in Rust: the names, the feature, the
@@ -4274,8 +4397,7 @@ unsafe extern "C-unwind" fn take(data: *const c_void, size: usize, userdata: *mu
 fn signed_part_callbacks() {
     use uapi16_read_t::*;
     let signed = concat!(
-        "\x1e\x1e \n",
-        "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
+        "\x1e \n{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
         "\x1e{\"name\":\"a\"}\n",
         "\x1e{\"mediaType\":\"application/x-other\"}\n",
         "\x1e{\"name\":\"b\"}\n",
@@ -4320,11 +4442,10 @@ fn signed_part_callbacks() {
             drop(Box::from_raw(taken));
         }
 
-        // The empty record before the root takes call 1, the one of
-        // whitespace 2 and 3, the root 4 and 5, "a" 6 and 7, the object
-        // of another media type 8 and 9, and "b" 10 and 11.
+        // The root takes the calls 1 and 2, "a" 3 and 4, the object of
+        // another media type 5 and 6, and "b" 7 and 8.
         let manifest = &manifests[0];
-        for (fail_at, before) in [(1, 0), (5, 0), (6, 1), (11, 2)] {
+        for (fail_at, before) in [(1, 0), (2, 0), (3, 1), (8, 2)] {
             for (returns, errno) in [
                 (-libc::EPERM, libc::EPERM),
                 (-libc::EAGAIN, libc::EIO),
@@ -7229,8 +7350,7 @@ fn fed_readers() {
     use uapi16_read_t::*;
     let signed = concat!(
         "\x1e{\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n",
-        "\x1e \n",
-        "\x1e{\"name\":\"a\"}\n",
+        "\x1e \n{\"name\":\"a\"}\n",
     );
     let manifest = format!("{}\x1e{{\"mediaType\":\"application/vnd.uapi.16.trailer\"}}\n", signed);
     let x: *const c_void = c"x\x1e".as_ptr().cast();

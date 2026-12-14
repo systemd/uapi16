@@ -18,7 +18,7 @@ use serde_json::value::RawValue;
 
 use crate::error::ManifestProblem;
 use crate::strict::{self, is_whitespace, ParseError, ParseErrorKind};
-use crate::{NameProblem, MAX_RECORD_SIZE, STRING_RULES};
+use crate::{NameProblem, MAX_RECORD_SIZE};
 
 /// The most arrays and objects inside each other that the value of an
 /// extension field has. serde_json reads 127 in a record, the object of the
@@ -29,12 +29,12 @@ use crate::{NameProblem, MAX_RECORD_SIZE, STRING_RULES};
 pub(crate) const MAX_DEPTH: usize = strict::MAX_NESTING - 3;
 
 /// The name of an extension field, such as `xAmutableQuarry`: `x`, then an
-/// ASCII capital letter, then anything a key of a manifest can hold, which
-/// is anything but the NUL character and the noncharacters.
+/// ASCII capital letter, then printable ASCII, the characters 32 to 126.
 ///
 /// The specification has the fields a vendor adds named in the style of
-/// `x<Vendor>Foobar`. So `xVendor_Foo` and `xACME.Field` are names, and `x`,
-/// `xfoo` and `x_Foo` are not. Every field of the specification starts
+/// `x<Vendor>Foobar`, in printable ASCII. So `xVendor_Foo`, `xACME.Field`
+/// and `xA b` are names, and `x`, `xfoo`, `x_Foo`, `xCafé` and a name with
+/// a control character are not. Every field of the specification starts
 /// with a small letter, so no name of a field it has is an extension name.
 ///
 /// ```
@@ -49,23 +49,19 @@ pub(crate) const MAX_DEPTH: usize = strict::MAX_NESTING - 3;
 pub struct ExtensionName(Box<str>);
 
 impl ExtensionName {
-    /// `name` as the name of an extension field. A name that doesn't have
-    /// the form is refused. The error says which rule of a name a name of
-    /// the form breaks, as that of a file object would: a noncharacter or a
-    /// NUL, which is a control character.
+    /// `name` as the name of an extension field. Any other string is
+    /// refused. For a string of the form of a name, `x`, an ASCII capital
+    /// letter and then ASCII, that contains a control character, the error
+    /// says [`NameProblem::ControlCharacter`], as for the name of a file
+    /// object.
     pub fn new(name: impl Into<String>) -> Result<ExtensionName, ExtensionNameError> {
         let name = name.into();
-        if ExtensionName::has_form(&name) {
+        if ExtensionName::is_extension_name(&name) {
             return Ok(ExtensionName(name.into_boxed_str()));
         }
-        // A name of the form that is refused holds a NUL or a noncharacter.
-        let problem = if !ExtensionName::has_prefix(&name) {
-            None
-        } else if name.contains('\0') {
-            Some(NameProblem::ControlCharacter)
-        } else {
-            Some(NameProblem::Noncharacter)
-        };
+        // A string of the form that is refused contains a control character.
+        let form = ExtensionName::has_prefix(&name) && name.is_ascii();
+        let problem = form.then_some(NameProblem::ControlCharacter);
         Err(ExtensionNameError { name, problem })
     }
 
@@ -75,14 +71,16 @@ impl ExtensionName {
     }
 
     /// The key `key` of an object of a record as the name of an extension
-    /// field, if it has the form of one.
+    /// field, if it is one.
     pub(crate) fn from_key(key: &str) -> Option<ExtensionName> {
-        ExtensionName::has_form(key).then(|| ExtensionName(key.into()))
+        ExtensionName::is_extension_name(key).then(|| ExtensionName(key.into()))
     }
 
-    /// Whether `name` has the form of the name of an extension field.
-    pub(crate) fn has_form(name: &str) -> bool {
-        ExtensionName::has_prefix(name) && STRING_RULES.admits(name)
+    /// Whether `name` is the name of an extension field: a string of the
+    /// form, `x`, an ASCII capital letter and then ASCII, without a control
+    /// character.
+    pub(crate) fn is_extension_name(name: &str) -> bool {
+        ExtensionName::has_prefix(name) && strict::is_printable_ascii(name)
     }
 
     /// Whether `name` begins as the name of an extension field does: with
@@ -272,13 +270,14 @@ impl fmt::Display for ExtensionValue {
 /// ```
 /// use uapi16::{ExtensionName, NameProblem};
 ///
-/// let e = ExtensionName::new("xA\u{fffe}").unwrap_err();
-/// assert_eq!(e.name_problem(), Some(NameProblem::Noncharacter));
+/// let e = ExtensionName::new("xA\u{1}").unwrap_err();
+/// assert_eq!(e.name_problem(), Some(NameProblem::ControlCharacter));
 /// assert_eq!(
 ///     e.to_string(),
-///     "'xA\\u{fffe}' is not an extension name: name contains a noncharacter"
+///     "'xA\\u{1}' is not an extension name: name contains a control character"
 /// );
 /// assert_eq!(ExtensionName::new("xa").unwrap_err().name_problem(), None);
+/// assert_eq!(ExtensionName::new("xCafé").unwrap_err().name_problem(), None);
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtensionNameError {
@@ -290,10 +289,10 @@ pub struct ExtensionNameError {
 
 impl ExtensionNameError {
     /// The rule of a name the string breaks, as the name of a file object
-    /// would: [`NameProblem::Noncharacter`] for a noncharacter, and
-    /// [`NameProblem::ControlCharacter`] for a NUL, the one control character
-    /// a key can't hold. None for a string that is not of the form, `x` and
-    /// an ASCII capital letter.
+    /// would: [`NameProblem::ControlCharacter`] for a string of the form of
+    /// a name, `x`, an ASCII capital letter and then ASCII, that contains a
+    /// control character. None for any other string, such as one that is
+    /// not ASCII.
     pub fn name_problem(&self) -> Option<NameProblem> {
         self.problem
     }
@@ -952,10 +951,9 @@ mod tests {
             "xVendor_Foo",
             "xVendor-Foo",
             "xACME.Field",
-            "xA\u{e9}t\u{e9}",
-            "xZ\u{1f600}",
             "xA b",
-            "xA\u{1}",
+            "xA ",
+            "xA~",
         ] {
             let taken = ExtensionName::new(name).unwrap();
             assert_eq!(taken.as_str(), name);
@@ -963,9 +961,14 @@ mod tests {
             let borrowed: &str = taken.borrow();
             assert_eq!(borrowed, name);
         }
-        // A name of the form breaks the rule of a name that a file object's
-        // name would break, and any other string none.
-        let (control, noncharacter) = (Some(NameProblem::ControlCharacter), Some(NameProblem::Noncharacter));
+        // Any other string is none: one that doesn't start with x and a
+        // capital letter, and one with a character after them that is not
+        // printable ASCII, such as NUL, another control character or one
+        // beyond ASCII. A string of the form, x, a capital letter and then
+        // ASCII, that contains a control character breaks the rule of a name
+        // that the name of a file object would break, and any other string
+        // none.
+        let control = Some(NameProblem::ControlCharacter);
         for (name, problem) in [
             ("", None),
             ("x", None),
@@ -978,10 +981,20 @@ mod tests {
             ("\u{e9}A", None),
             ("xa\u{e9}", None),
             ("xa\u{ffff}", None),
+            ("xA\u{e9}t\u{e9}", None),
+            ("xZ\u{1f600}", None),
+            ("xA\u{80}", None),
+            ("xA\u{ffff}", None),
+            ("xA\u{fdd0}", None),
+            ("xA\0\u{ffff}", None),
+            ("xA\u{1}\u{e9}", None),
+            ("xa\u{1}", None),
             ("xA\0", control),
-            ("xA\0\u{ffff}", control),
-            ("xA\u{ffff}", noncharacter),
-            ("xA\u{fdd0}", noncharacter),
+            ("xAb\0c", control),
+            ("xA\u{1}", control),
+            ("xA\u{1f}", control),
+            ("xA\t", control),
+            ("xA\u{7f}", control),
         ] {
             let e = ExtensionName::new(name).unwrap_err();
             assert_eq!((e.as_str(), e.name_problem()), (name, problem));
@@ -1000,15 +1013,14 @@ mod tests {
             );
             assert_eq!(e.to_string(), message);
         }
-        // In the order of their code points, which is the one of their
-        // bytes in UTF-8.
-        let mut names: Vec<ExtensionName> = ["xZ", "xAb", "xA", "xB\u{10000}", "xB\u{ffef}"]
+        // In the order of their bytes.
+        let mut names: Vec<ExtensionName> = ["xZ", "xAb", "xA", "xB~", "xB ", "xB_"]
             .into_iter()
             .map(|name| ExtensionName::new(name).unwrap())
             .collect();
         names.sort();
         let names: Vec<&str> = names.iter().map(ExtensionName::as_str).collect();
-        assert_eq!(names, ["xA", "xAb", "xB\u{ffef}", "xB\u{10000}", "xZ"]);
+        assert_eq!(names, ["xA", "xAb", "xB ", "xB_", "xB~", "xZ"]);
         assert_eq!(
             format!("{:?}", ExtensionName::new("xA").unwrap()),
             r#"ExtensionName("xA")"#

@@ -7877,9 +7877,11 @@ static size_t extension_count(const struct extension_calls *calls, const void *o
 static void check_extension_calls(const struct extension_calls *calls, void *object) {
         /* In the order of their bytes, which is the order of the names. */
         static const char *const names[] = {
-                "xA", "xACME.Field", "xAmutableQuarry", "xA\xc3\xa9", "xVendor-Foo", "xVendor_Foo",
+                "xA", "xA ", "xACME.Field", "xAmutableQuarry", "xA~", "xVendor-Foo", "xVendor_Foo",
         };
-        static const char *const not_names[] = { "x", "xa", "x_A", "x1", "", "XA", "yA", "xA\xef\xbf\xbf" };
+        static const char *const not_names[] = {
+                "x", "xa", "x_A", "x1", "", "XA", "yA", "xA\xc3\xa9", "xA\xef\xbf\xbf", "xA\x01", "xA\x1f", "xA\x7f",
+        };
         static const struct {
                 const char *given, *kept;
         } values[] = {
@@ -8031,9 +8033,24 @@ static void check_extension_errors(const struct extension_calls *calls, void *ob
                 const char *message;
         } refused[] = {
                 { "xa", "1", "1", 0, 0, "'xa' is not an extension name" },
+                /* A key that only differs from a field by case, which a
+                 * reader refuses, is no name either: a name has an x and a
+                 * capital letter in front, and no field starts with an x. */
+                { "Size", "1", "1", 0, 0, "'Size' is not an extension name" },
                 { "xA\xff", "1", "1", UAPI16_NAME_PROBLEM_NOT_UTF8, 0, "not an extension name: name is not UTF-8" },
-                { "xA\xef\xbf\xbf", "1", "1", UAPI16_NAME_PROBLEM_NONCHARACTER, 0,
-                  "'xA\\u{ffff}' is not an extension name: name contains a noncharacter" },
+                /* A name is printable ASCII, as every key of an object that
+                 * the specification defines keys for is. A string of the
+                 * form, x, a capital letter and then ASCII, that contains a
+                 * control character breaks the rule of a name that the name
+                 * of a file object would break. */
+                { "xA\xc3\xa9", "1", "1", 0, 0, "'xA\xc3\xa9' is not an extension name" },
+                { "xA\x01", "1", "1", UAPI16_NAME_PROBLEM_CONTROL_CHARACTER, 0,
+                  "'xA\\u{1}' is not an extension name: name contains a control character" },
+                { "xA\x1f", "1", "1", UAPI16_NAME_PROBLEM_CONTROL_CHARACTER, 0,
+                  "'xA\\u{1f}' is not an extension name: name contains a control character" },
+                { "xA\x7f", "1", "1", UAPI16_NAME_PROBLEM_CONTROL_CHARACTER, 0,
+                  "'xA\\u{7f}' is not an extension name: name contains a control character" },
+                { "xA\xef\xbf\xbf", "1", "1", 0, 0, "'xA\\u{ffff}' is not an extension name" },
                 { "xA", "null", "xA", 0, 0, "the value is null, which no extension field has" },
                 { "xA", " [1,\xff]", "xA", 0, UAPI16_MANIFEST_PROBLEM_NOT_UTF8, "the value is not UTF-8 at byte 4" },
                 { "xA", "[1,]", "xA", 0, UAPI16_MANIFEST_PROBLEM_NOT_JSON,
@@ -11140,6 +11157,124 @@ static void check_broken(int r, uapi16_error **e, const char *problem) {
 }
 
 /*
+ * A key that is none of the keys the specification defines for its object,
+ * but equals one when ASCII letters are compared without regard to case,
+ * such as "Size" for "size", is refused, and the error names that field: in
+ * a file object, in a contents object and in a signature object, and for
+ * "mediaType" whatever the object is. The last manifest has the key in its
+ * trailer, so it needs no other. Where the specification defines no such
+ * key, a key in another case is taken: "Size" in a signature object, which
+ * has no field "size", and "Text" as the name of an extended attribute.
+ */
+static void test_case_variants(void) {
+        static const struct {
+                const char *text, *path, *field;
+                uint64_t record;
+                const char *message;
+        } refused[] = {
+                { ROOT RS "{\"name\":\"a\",\"size\":5,\"Size\":7}\n" TRAILER, "a", "size", 1,
+                  "manifest record 1 (a): key 'Size' only differs from 'size' by case" },
+                { ROOT RS "{\"name\":\"a\",\"\\u0053iZe\":5}\n" TRAILER, "a", "size", 1,
+                  "manifest record 1 (a): key 'SiZe' only differs from 'size' by case" },
+                { ROOT RS "{\"contents\":[{\"File\":\"b\"}],\"name\":\"a\"}\n" TRAILER, "a", "file", 1,
+                  "manifest record 1 (a): key 'File' only differs from 'file' by case" },
+                { ROOT RS "{\"Mechanism\":\"pkcs7\",\"mediaType\":\"" UAPI16_SIGNATURE_MEDIA_TYPE "\"}\n" TRAILER,
+                  NULL, "mechanism", 1, "manifest record 1: key 'Mechanism' only differs from 'mechanism' by case" },
+                { ROOT RS "{\"MediaType\":\"x\",\"mediaType\":\"" UAPI16_TRAILER_MEDIA_TYPE "\"}\n", NULL,
+                  "mediaType", 1, "manifest record 1: key 'MediaType' only differs from 'mediaType' by case" },
+        };
+        static const char taken[] = RS "{\"features\":[\"user-xattr\"],\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n"
+                RS "{\"extendedAttributes\":{\"user\":{\"Text\":{\"text\":\"c\"}}},\"name\":\"a\"}\n"
+                RS "{\"Size\":1,\"mechanism\":\"pkcs7\",\"mediaType\":\"" UAPI16_SIGNATURE_MEDIA_TYPE "\"}\n" TRAILER;
+        _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        uapi16_xattr_t xattr;
+        int r;
+
+        for (size_t i = 0; i < ELEMENTSOF(refused); i++) {
+                check_eq(uapi16_reader_open_memory(refused[i].text, strlen(refused[i].text), &reader, NULL), 0);
+                while ((r = uapi16_reader_next(reader, &file, &e)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
+                        ;
+                if (r == UAPI16_READ_SIGNATURES_BEGIN)
+                        while ((r = uapi16_reader_next_signature(reader, &signature, &e)) == UAPI16_READ_SIGNATURE)
+                                ;
+                check_eq(uapi16_error_manifest_problem(e), UAPI16_MANIFEST_PROBLEM_FIELD_CASE);
+                check_str(uapi16_error_message(e), refused[i].message);
+                check_record(e, refused[i].record);
+                check_refused(r, &e, "fieldCase", refused[i].path, refused[i].field);
+                reader = uapi16_reader_free(reader);
+        }
+
+        check_eq(uapi16_reader_open_memory(taken, strlen(taken), &reader, NULL), 0);
+        read_root(reader);
+        check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_FILE);
+        check_eq(uapi16_file_object_user_xattr(file, 0, &xattr), 0);
+        check_str(xattr.name, "Text");
+        check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_SIGNATURES_BEGIN);
+        check_eq(uapi16_reader_next_signature(reader, &signature, NULL), UAPI16_READ_SIGNATURE);
+        check_eq(uapi16_reader_next_signature(reader, &signature, NULL), UAPI16_READ_END);
+}
+
+/*
+ * A key that is not printable ASCII is refused in an object that the
+ * specification defines keys for: in the object of a record whatever the
+ * record holds, a trailer too, and in a contents object, where the error
+ * names the field "contents". The last two manifests have the key in their
+ * trailer, so they need no other. Where keys are data it is taken: as the
+ * name of an extended attribute beyond ASCII, and beyond ASCII or with a
+ * control character in the value of an extension field.
+ */
+static void test_unprintable_keys(void) {
+        static const struct {
+                const char *text, *path, *field, *message;
+        } refused[] = {
+                { ROOT RS "{\"name\":\"a\",\"\\u017fize\":5}\n" TRAILER, NULL, NULL,
+                  "manifest record 1: key '\xc5\xbfize' is not printable ASCII" },
+                { ROOT RS "{\"name\":\"a\",\"\\u0001\":5}\n" TRAILER, NULL, NULL,
+                  "manifest record 1: key '\\u{1}' is not printable ASCII" },
+                { ROOT RS "{\"contents\":[{\"f\xc3\xafle\":\"b\"}],\"name\":\"a\"}\n" TRAILER, "a", "contents",
+                  "manifest record 1 (a): key 'f\xc3\xafle' is not printable ASCII" },
+                { ROOT RS "{\"contents\":[{\"file\":\"b\",\"\\u001f\":1}],\"name\":\"a\"}\n" TRAILER, "a", "contents",
+                  "manifest record 1 (a): key '\\u{1f}' is not printable ASCII" },
+                { ROOT RS "{\"mediaType\":\"" UAPI16_TRAILER_MEDIA_TYPE "\",\"\xc3\xa9\":1}\n", NULL, NULL,
+                  "manifest record 1: key '\xc3\xa9' is not printable ASCII" },
+                { ROOT RS "{\"mediaType\":\"" UAPI16_TRAILER_MEDIA_TYPE "\",\"\x7f\":1}\n", NULL, NULL,
+                  "manifest record 1: key '\\u{7f}' is not printable ASCII" },
+        };
+        static const char taken[] = RS "{\"features\":[\"user-xattr\"],\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\"}\n"
+                RS "{\"extendedAttributes\":{\"user\":{\"\xc3\xa9\":{\"text\":\"c\"}}},\"name\":\"a\","
+                "\"xA\":{\"\xc5\xbfize\":7,\"\\u0001\\u001f\x7f\":8}}\n" TRAILER;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *file = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        uapi16_xattr_t xattr;
+        const char *value = NULL;
+        int r;
+
+        for (size_t i = 0; i < ELEMENTSOF(refused); i++) {
+                check_eq(uapi16_reader_open_memory(refused[i].text, strlen(refused[i].text), &reader, NULL), 0);
+                while ((r = uapi16_reader_next(reader, &file, &e)) == UAPI16_READ_ROOT || r == UAPI16_READ_FILE)
+                        ;
+                check_eq(uapi16_error_manifest_problem(e), UAPI16_MANIFEST_PROBLEM_KEY_NOT_PRINTABLE);
+                check_str(uapi16_error_message(e), refused[i].message);
+                check_record(e, 1);
+                check_refused(r, &e, "keyNotPrintable", refused[i].path, refused[i].field);
+                reader = uapi16_reader_free(reader);
+        }
+
+        check_eq(uapi16_reader_open_memory(taken, strlen(taken), &reader, NULL), 0);
+        read_root(reader);
+        check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_FILE);
+        check_eq(uapi16_file_object_user_xattr(file, 0, &xattr), 0);
+        check_str(xattr.name, "\xc3\xa9");
+        check_eq(uapi16_file_object_extension_value(file, "xA", &value), 0);
+        check_str(value, "{\"\xc5\xbfize\":7,\"\\u0001\\u001f\x7f\":8}");
+        check_eq(uapi16_reader_next(reader, &file, NULL), UAPI16_READ_END);
+}
+
+/*
  * The read flow: the root and the file objects come from
  * uapi16_reader_next(), which says where they end, with signature objects to
  * follow or with the trailer. The signature objects come from
@@ -13324,6 +13459,10 @@ static void test_too_many_signatures(void) {
         }
 }
 
+/* A signature object of pkcs7 whose data is "good", which judge_verify()
+ * judges UAPI16_VERDICT_VERIFIED. */
+#define GOOD_SIGNATURE RS "{\"data\":\"Z29vZA==\",\"mechanism\":\"pkcs7\",\"mediaType\":\"" UAPI16_SIGNATURE_MEDIA_TYPE "\"}\n"
+
 /* The verifier of a caller in C: its callbacks with its mechanisms and its
  * userdata, set once, before the first read, whose ops are read by their
  * size, as copy_struct_from_user() reads a struct, and whose mechanisms are
@@ -13339,6 +13478,10 @@ static void test_verifiers(void) {
         static const char *const pkcs7[] = { "pkcs7" }, *const both[] = { "pkcs7", "openpgp" };
         static const char *const twice[] = { "pkcs7", "pkcs7" }, *const null_one[] = { NULL };
         static const char *const noncharacter[] = { "pkcs7\xef\xbf\xbe" }, *const not_utf8[] = { "pkcs\xff" };
+        static const char *const empty[] = {
+                SIGNED_PART GOOD_SIGNATURE RS TRAILER,
+                SIGNED_PART GOOD_SIGNATURE RS "\n" TRAILER,
+        };
         _cleanup_(closep) int verified = signed_by((const char *const[]) {
                 "pkcs7:bad", "x-other:good", "pkcs7:declined", "pkcs7:good", "pkcs7:good", NULL });
         _cleanup_(closep) int refused = signed_by((const char *const[]) {
@@ -13453,6 +13596,21 @@ static void test_verifiers(void) {
                 check(memcmp(j.signed_part, manifest, j.signed_size) == 0);
                 free(manifest);
                 manifest = NULL;
+                /* An empty record behind the signature object that verified
+                 * is refused as anywhere else, and the manifest never ends.
+                 * The verifier took the signed part and nothing more. */
+                for (size_t i = 0; i < ELEMENTSOF(empty); i++) {
+                        _cleanup_(closep) int fd = manifest_file(empty[i]);
+
+                        j = (struct judge) { 0 };
+                        r = judged(fd, pkcs7, 1, 0, handing_out, &j, &e);
+                        check_eq(uapi16_error_manifest_problem(e), UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD);
+                        check_record(e, 3);
+                        check_refused(r, &e, "emptyRecord", NULL, NULL);
+                        check_str(j.judged, " pkcs7:good");
+                        check_eq(j.signed_size, strlen(SIGNED_PART));
+                        check(memcmp(j.signed_part, SIGNED_PART, j.signed_size) == 0);
+                }
                 /* Without one, the read of the trailer fails, and says what
                  * came. */
                 j = (struct judge) { 0 };
@@ -15573,10 +15731,11 @@ static void test_sources(void) {
 }
 
 /* The part of a manifest that its signature objects sign, with what a reader
- * passes over in it, which is signed as well: the root, a record of
- * whitespace, a file object, an object of a media type nobody knows, and
- * another record of whitespace. */
-#define HASHED_PART ROOT RS " \n" FILE_OBJECT("a") RS "{\"mediaType\":\"application/x-other\"}\n" RS "\n"
+ * passes over in it, which is signed as well: the root with whitespace in
+ * front of its text, a file object with whitespace behind its text, and an
+ * object of a media type nobody knows. */
+#define HASHED_ROOT RS " \n{\"mediaType\":\"" UAPI16_MANIFEST_MEDIA_TYPE "\",\"order\":\"codepoint\"}\n"
+#define HASHED HASHED_ROOT RS "{\"name\":\"a\"} \r\n" RS "{\"mediaType\":\"application/x-other\"}\n"
 
 /* Reads the manifest `reader` reads to its end, passing over its
  * signature objects. */
@@ -15640,18 +15799,16 @@ static void check_signed_part(const char *text, const char *signed_part, const u
 /*
  * The signed part of a manifest, which the callback of a reader gets: all
  * that comes before the record separator of the first signature object, or
- * of the trailer where there is none, from the first byte on, with records
- * of whitespace, also before the root, and objects of other media types. It
- * gets each byte once, also from a pipe that does not block and has nothing
- * before every byte, and nothing behind the signed part, also where the
- * manifest is broken behind it. A callback that fails ends the reader with
+ * of the trailer where there is none, from the first byte on, with the
+ * whitespace around the text of a record and objects of other media types.
+ * It gets each byte once, also from a pipe that does not block and has
+ * nothing before every byte, and nothing behind the signed part, also where
+ * the manifest is broken behind it. A reader refuses an empty record, a
+ * record of nothing but whitespace or of nothing at all, and the callback
+ * has the records before it. A callback that fails ends the reader with
  * its errno, or EIO for one that says that nothing was lost and for a
  * number that is no errno, and the manifest never ends after that.
  */
-/* The signed part of the manifests of test_signed_part(), with an empty
- * record and one of whitespace before the root. */
-#define HASHED RS RS " \n" HASHED_PART
-
 /* A record of a media type that is no part of a manifest, which a reader
  * passes over. */
 #define OTHER_RECORD RS "{\"mediaType\":\"application/x-other\"}\n"
@@ -15668,10 +15825,8 @@ static void test_signed_part(void) {
         check_eq(uapi16_sha256_context_update(s, hashed, strlen(hashed)), 0);
         check_eq(uapi16_sha256_context_finish(s, &expected), 0);
 
-        /* With two signature objects and whitespace between them, and
-         * without any. */
-        check_signed_part(HASHED SIGNATURE_OBJECT("openpgp") RS " \n" SIGNATURE_OBJECT("pkcs7") TRAILER, hashed,
-                          &expected);
+        /* With two signature objects, and without any. */
+        check_signed_part(HASHED SIGNATURE_OBJECT("openpgp") SIGNATURE_OBJECT("pkcs7") TRAILER, hashed, &expected);
         check_signed_part(HASHED TRAILER, hashed, &expected);
         /* Records of another media type behind the signed part, between
          * the signature objects and behind them, are no part of it. */
@@ -15703,11 +15858,54 @@ static void test_signed_part(void) {
                 reader = uapi16_reader_free(reader);
         }
 
+        /* An empty record, of nothing but whitespace or of nothing at all,
+         * in front of the root, in front of the first signature object or
+         * the trailer, and between signature objects: the reader refuses
+         * it as the record that the next object would have been, and the
+         * callback has what came before it of the signed part. */
+        {
+                static const struct {
+                        const char *text;
+                        uint64_t record;
+                        bool after_root;
+                } empty[] = {
+                        { RS HASHED TRAILER, 0, false },
+                        { HASHED RS "\n" TRAILER, 3, true },
+                        { HASHED RS " \t\r\n" SIGNATURE_OBJECT("pkcs7") TRAILER, 3, true },
+                        { HASHED SIGNATURE_OBJECT("pkcs7") RS SIGNATURE_OBJECT("openpgp") TRAILER, 4, true },
+                };
+                _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
+                char message[64];
+                int r;
+
+                for (size_t i = 0; i < ELEMENTSOF(empty); i++) {
+                        struct pieces taken = { .size = 0 };
+
+                        check_eq(uapi16_reader_open_memory(empty[i].text, strlen(empty[i].text), &reader, NULL), 0);
+                        check_eq(uapi16_reader_set_signed_part_fn(reader, keep_piece, &taken), 0);
+                        while ((r = uapi16_reader_next(reader, &file, &e)) == UAPI16_READ_ROOT ||
+                               r == UAPI16_READ_FILE)
+                                ;
+                        if (r == UAPI16_READ_SIGNATURES_BEGIN)
+                                while ((r = uapi16_reader_next_signature(reader, &signature, &e)) ==
+                                       UAPI16_READ_SIGNATURE)
+                                        ;
+                        check_eq(uapi16_error_manifest_problem(e), UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD);
+                        snprintf(message, sizeof(message), "manifest record %" PRIu64 ": the record is empty",
+                                 empty[i].record);
+                        check_str(uapi16_error_message(e), message);
+                        check_record(e, empty[i].record);
+                        check_refused(r, &e, "emptyRecord", NULL, NULL);
+                        check_same(taken.bytes, taken.size, hashed, empty[i].after_root ? strlen(hashed) : 0);
+                        reader = uapi16_reader_free(reader);
+                }
+        }
+
         /* A pipe that does not block and has nothing before each byte, the
          * first one too. No byte goes to the callback twice, or before the
          * record it belongs to is whole. */
         {
-                static const char text[] = RS RS " \n" HASHED_PART SIGNATURE_OBJECT("pkcs7") TRAILER;
+                static const char text[] = HASHED SIGNATURE_OBJECT("pkcs7") TRAILER;
                 _cleanup_(closep) int from = -1, into = -1;
                 struct pieces taken = { .size = 0 };
                 size_t whole = 0;
@@ -15742,7 +15940,7 @@ static void test_signed_part(void) {
          * uapi16_reader_next_signature(), so the loop passes the same
          * pointer to NULL every time. */
         {
-                static const char text[] = RS RS " \n" HASHED_PART SIGNATURE_OBJECT("pkcs7") OTHER_RECORD
+                static const char text[] = HASHED SIGNATURE_OBJECT("pkcs7") OTHER_RECORD
                         SIGNATURE_OBJECT("openpgp") TRAILER;
                 _cleanup_(uapi16_signature_object_freep) uapi16_signature_object *signature = NULL;
                 _cleanup_(closep) int from = -1, into = -1;
@@ -15782,23 +15980,21 @@ static void test_signed_part(void) {
                 reader = uapi16_reader_free(reader);
         }
 
-        /* The empty record takes piece 1, the one of whitespace 2 and 3,
-         * the root 4 and 5, the one of whitespace after it 6 and 7, "a" 8
-         * and 9, the object of another media type 10 and 11, and the empty
-         * record at the end of the signed part 12 and 13. A callback that
-         * fails at each, with an errno that passes through or one that is
-         * taken as EIO, ends the reader there. */
+        /* The root takes the pieces 1 and 2, "a" 3 and 4, and the object of
+         * another media type at the end of the signed part 5 and 6. A
+         * callback that fails at each, with an errno that passes through or
+         * one that is taken as EIO, ends the reader there. */
         {
                 static const struct {
                         size_t fail_at, before;
-                } at[] = { { 1, 0 }, { 5, 0 }, { 8, 1 }, { 13, 2 } };
+                } at[] = { { 1, 0 }, { 2, 0 }, { 3, 1 }, { 6, 2 } };
                 static const struct {
                         int returns, error;
                 } returned[] = {
                         { -EPERM, EPERM }, { -EAGAIN, EIO }, { -EWOULDBLOCK, EIO }, { -EINTR, EIO }, { -4096, EIO },
                         { INT_MIN, EIO },
                 };
-                static const char text[] = RS RS " \n" HASHED_PART TRAILER;
+                static const char text[] = HASHED TRAILER;
 
                 for (size_t i = 0; i < ELEMENTSOF(at); i++) {
                         for (size_t j = 0; j < ELEMENTSOF(returned); j++) {
@@ -16103,7 +16299,7 @@ static void test_fed(void) {
         check_eq(taken, 0);
         check_eq(uapi16_reader_next(reader, &(uapi16_file_object *) { NULL }, NULL), -EAGAIN);
         check_eq(uapi16_reader_feed(reader, text + 1, strlen(text) - 1, &taken, NULL), 0);
-        check_eq(taken, 1);
+        check_eq(taken, strlen(HASHED_ROOT));
         reader = uapi16_reader_free(reader);
 
         /* An input that ends inside a record, one that ends before the
@@ -17617,14 +17813,20 @@ static void test_numbers(void) {
         check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_CONTENTS, 28);
         check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_SIGNATURE, 29);
         check_eq(UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES, 30);
+        check_eq(UAPI16_MANIFEST_PROBLEM_FIELD_CASE, 31);
+        check_eq(UAPI16_MANIFEST_PROBLEM_KEY_NOT_PRINTABLE, 32);
+        check_eq(UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD, 33);
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_NOT_JSON), "notJson");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_NO_RECORD_SEPARATOR), "recordSeparator");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_RECORD_TOO_LARGE), "recordTooLarge");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_ROOT_HAS_NAME), "firstHasName");
         check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_INVALID_EXTENDED_ATTRIBUTES),
                   "extendedAttributes");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_FIELD_CASE), "fieldCase");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_KEY_NOT_PRINTABLE), "keyNotPrintable");
+        check_str(uapi16_manifest_problem_name(UAPI16_MANIFEST_PROBLEM_EMPTY_RECORD), "emptyRecord");
         check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 0));
-        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 31));
+        check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) 34));
         check(!uapi16_manifest_problem_name((uapi16_manifest_problem_t) UINT64_MAX));
 
         /* uapi16_read_only_t. */
@@ -17822,6 +18024,8 @@ int main(int argc, char *argv[]) {
                 { "no order", test_no_order },
                 { "copies", test_copies },
                 { "reading", test_reading },
+                { "case variants", test_case_variants },
+                { "unprintable keys", test_unprintable_keys },
                 { "memory", test_memory },
                 { "no blocking", test_no_blocking },
                 { "failed writes", test_failed_writes },

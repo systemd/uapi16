@@ -16,11 +16,11 @@ use super::*;
 ///
 /// No signature covers a signature object. Anyone can add, change or remove
 /// its mechanism, its key and its extension fields without breaking a
-/// signature. The key only helps to pick the certificate to verify a
-/// signature with, and the extension fields must not carry anything that a
-/// signature is meant to vouch for. Metadata that a signature should cover,
-/// such as the purpose of a manifest, belongs in the root, which is signed,
-/// see uapi16_file_object_add_extension().
+/// signature, so a caller must not let them change what a verified
+/// manifest means. The mechanism and the key only help to pick the
+/// verifier and the key for a signature. Metadata that a signature should
+/// cover, such as the purpose of a manifest, belongs in the root, which is
+/// signed, see uapi16_file_object_add_extension().
 ///
 /// A setter stores what it is given, and checks only its arguments. A
 /// writer checks the whole object when it writes it.
@@ -35,11 +35,11 @@ use super::*;
 /// - ECHILD (UAPI16_ERROR_INVALID_ARGUMENT): The function was called in the
 ///   child of a fork(2) with an object that the parent created.
 ///
-/// Notes: A key that signs manifests should sign nothing else. Nothing in a
-/// signature of the mechanism "pkcs7" marks it as the signature of a
-/// manifest, so a detached CMS signature by the same key over the same
-/// bytes for another purpose, such as for a kernel module, verifies as a
-/// signature of the manifest.
+/// Notes: A key that signs manifests should not also sign data or digests
+/// that others choose, as a service that signs submitted build artifacts
+/// does. A signature does not say what it was made for, so whoever gets the
+/// key to sign the bytes of a manifest, or their digest, has a valid
+/// signature of that manifest.
 #[derive(Debug)]
 pub(super) struct uapi16_signature_object {
     pub(super) signature: SignatureObject,
@@ -298,7 +298,9 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_data(
 
 /// uapi16_signature_object_data() stores a pointer to the signature itself
 /// in `*ret_data`, and its size in `*ret_size`. The data is not
-/// null-terminated.
+/// null-terminated. For the mechanism "openpgp" it is an OpenPGP signature
+/// of a binary document, signature type 0x00, without ASCII armor. For
+/// "pkcs7" it is a signature in DER.
 ///
 /// Return value: 0 on success, or a negative errno value on failure.
 ///
@@ -374,9 +376,9 @@ pub(super) unsafe extern "C" fn uapi16_signature_object_set_extensions(
 ///
 /// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` or `value` is NULL,
 ///   `name` is not the name of an extension field, or `value` is not a JSON
-///   value that a reader accepts, see uapi16_file_object_add_extension().
-///   uapi16_error_name_problem() and uapi16_error_manifest_problem() return
-///   the reason.
+///   value that a reader accepts. uapi16_error_name_problem() and
+///   uapi16_error_manifest_problem() return what they return for
+///   uapi16_file_object_add_extension().
 #[no_mangle]
 #[must_use]
 pub(super) unsafe extern "C" fn uapi16_signature_object_add_extension(

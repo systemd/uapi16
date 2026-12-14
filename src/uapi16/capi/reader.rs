@@ -30,7 +30,11 @@ use super::*;
 /// With a verifier, UAPI16_READ_END means that the manifest is complete and
 /// that the verifier accepted it. Without one, it means only that the
 /// manifest is complete, and a manifest that ends without
-/// UAPI16_READ_SIGNATURES_BEGIN has no signature objects.
+/// UAPI16_READ_SIGNATURES_BEGIN has no signature objects. A manifest that
+/// the verifier accepted need not be current: an older manifest signed
+/// with the same key is accepted as well. What makes a manifest expire is
+/// the validity window of its root, which
+/// uapi16_file_object_check_validity() checks.
 ///
 /// As the reader reads the signed part of the manifest, the bytes that its
 /// signatures cover, it passes them to the callback of
@@ -645,17 +649,16 @@ pub(super) unsafe extern "C" fn uapi16_reader_new(ret_reader: *mut *mut uapi16_r
 /// manifest before the record separator of the first signature object, or
 /// before the record separator of the trailer in a manifest without
 /// signature objects. These are the raw bytes of the manifest, with its
-/// record separators, empty records, whitespace and the objects of other
-/// media types, which the reader otherwise skips. A signer signs exactly
-/// these bytes.
+/// record separators, whitespace and the objects of other media types,
+/// which the reader otherwise skips. A signer signs exactly these bytes.
 ///
 /// The reader passes the bytes to `fn` in order, each byte once, in
 /// nonempty pieces of at most UAPI16_RECORD_SIZE_MAX bytes. It passes the
-/// bytes of a record, and those between two records, once it has read
-/// them, and passes nothing after the signed part. A piece is in a buffer
-/// of the reader, and is valid only during the call to `fn`. `fn` has
-/// received the whole signed part by the time uapi16_reader_next() returns
-/// UAPI16_READ_SIGNATURES_BEGIN or UAPI16_READ_END.
+/// bytes of a record once it has read the record, and passes nothing after
+/// the signed part. A piece is in a buffer of the reader, and is valid only
+/// during the call to `fn`. `fn` has received the whole signed part by the
+/// time uapi16_reader_next() returns UAPI16_READ_SIGNATURES_BEGIN or
+/// UAPI16_READ_END.
 ///
 /// `fn` runs inside uapi16_reader_next(), on the calling thread, and in no
 /// other function. It returns and fails as uapi16_signed_part_fn_t(3)

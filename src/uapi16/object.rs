@@ -3445,20 +3445,19 @@ impl RootObject {
 /// A manifest can carry several. This crate reads them and does not
 /// verify them.
 ///
-/// No signature covers a signature object itself. Its mechanism, its key
-/// and its extension fields are outside of the signed part, and anyone can
-/// add, change or remove them without breaking a signature. The key is
-/// only for picking the certificate a signature is verified with, and the
-/// extension fields are for nothing a signature is to vouch for. Metadata
-/// that a signature is to vouch for, such as what a manifest is for, goes
-/// into the root object, which is signed, see
-/// [`RootObject::set_extensions`].
+/// No signature covers a signature object: anyone can add, change or
+/// remove its mechanism, its key and its extension fields without breaking
+/// a signature. So a caller must not let them change what a verified
+/// manifest means. The mechanism and the key only help to pick the verifier
+/// and the key for a signature. Metadata that a signature is to vouch for,
+/// such as what a manifest is for, goes into the root object, which is
+/// signed, see [`RootObject::set_extensions`].
 ///
-/// A key that signs manifests should sign nothing else. Nothing in a
-/// signature of the mechanism `pkcs7` marks it as the signature of a
-/// manifest: a detached signature of CMS that the key makes for another
-/// purpose over the same bytes, as for a kernel module, would verify as
-/// one.
+/// A key that signs manifests should not also sign data or digests that
+/// others choose, as a service that signs submitted build artifacts does.
+/// A signature does not say what it was made for, so whoever gets the key
+/// to sign the bytes of a manifest, or their digest, has a valid signature
+/// of that manifest.
 ///
 /// `==` and Hash compare the values of extension fields by the equivalence
 /// of the specification, see [`ExtensionValue`]. The fields this crate knows
@@ -3507,7 +3506,9 @@ impl SignatureObject {
         self.key = key;
     }
 
-    /// `data`: the signature.
+    /// `data`: the signature. For `openpgp` it is an OpenPGP signature of a
+    /// binary document, signature type 0x00, without ASCII armor. For
+    /// `pkcs7` it is a signature in DER.
     pub fn data(&self) -> Option<&[u8]> {
         self.data.as_deref()
     }

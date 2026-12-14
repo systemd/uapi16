@@ -86,10 +86,10 @@ verify signatures itself.
 .P
 No signature covers a signature object.
 Anyone can add, change or remove its mechanism, its key and its extension
-fields without breaking a signature.
-The key only helps to pick the certificate to verify a signature with, and
-the extension fields must not carry anything that a signature is meant to
-vouch for.
+fields without breaking a signature, so a caller must not let them change
+what a verified manifest means.
+The mechanism and the key only help to pick the verifier and the key for a
+signature.
 Metadata that a signature should cover, such as the purpose of a manifest,
 belongs in the root, which is signed, see
 .BR uapi16_file_object_add_extension (3).
@@ -146,6 +146,9 @@ stores a pointer to the signature itself in
 and its size in
 .IR *ret_size .
 The data is not null-terminated.
+For the mechanism "openpgp" it is an OpenPGP signature of a binary
+document, signature type 0x00, without ASCII armor.
+For "pkcs7" it is a signature in DER.
 .SS uapi16_signature_object_set_extensions()
 .BR uapi16_signature_object_set_extensions ()
 replaces the extension fields of the signature object with the
@@ -268,12 +271,12 @@ is NULL,
 .I name
 is not the name of an extension field, or
 .I value
-is not a JSON value that a reader accepts, see
-.BR uapi16_file_object_add_extension (3).
+is not a JSON value that a reader accepts.
 .BR uapi16_error_name_problem (3)
 and
 .BR uapi16_error_manifest_problem (3)
-return the reason.
+return what they return for
+.BR uapi16_file_object_add_extension (3).
 .TP
 .B EINVAL
 .RB ( uapi16_signature_object_extension ())
@@ -294,11 +297,11 @@ The object has no signature.
 .RB ( uapi16_signature_object_extension_value ())
 The object has no extension field of that name.
 .SH NOTES
-A key that signs manifests should sign nothing else.
-Nothing in a signature of the mechanism "pkcs7" marks it as the signature
-of a manifest, so a detached CMS signature by the same key over the same
-bytes for another purpose, such as for a kernel module, verifies as a
-signature of the manifest.
+A key that signs manifests should not also sign data or digests that others
+choose, as a service that signs submitted build artifacts does.
+A signature does not say what it was made for, so whoever gets the key to
+sign the bytes of a manifest, or their digest, has a valid signature of
+that manifest.
 .SH "SEE ALSO"
 .BR fork (2),
 .BR libuapi16 (3),

@@ -24,9 +24,10 @@ Signing:
                    for its passphrase on the terminal: one line of at
                    most 1024 bytes. What was typed ahead is dropped.
                    Without a terminal, decrypt the key into a pipe, see
-                   EXAMPLES in fsmanifest(1). The key should sign
-                   nothing but manifests: nothing in a pkcs7 signature
-                   marks it as one of a manifest.
+                   EXAMPLES in fsmanifest(1). The key should not also
+                   sign data or digests that others choose: nothing in
+                   a pkcs7 signature marks it as a signature of a
+                   manifest.
   --certificate=PATH
                    The certificate in the PEM file PATH of the key of
                    the --private-key in the same place.

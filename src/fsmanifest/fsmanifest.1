@@ -162,6 +162,11 @@ and refuse the manifest unless one of them verifies.
 .I FILE
 has certificates in PEM for pkcs7 signatures.
 The option can be given more than once.
+A manifest that verifies need not be current: an older one signed with
+the same key verifies as well.
+.B check
+refuses it only where its root file object is revoked or its validity
+window ended.
 .TP
 .BR \-h ", " \-\-help
 Show the help of
@@ -311,10 +316,11 @@ The passphrase is one line of at most 1024 bytes.
 What was typed ahead of the prompt or behind the line is dropped.
 Without a terminal, the key can be decrypted into a pipe, see
 .BR EXAMPLES .
-A key that signs manifests should sign nothing else.
-Nothing in a pkcs7 signature marks it as the signature of a manifest: a
-detached signature of CMS that the key makes for another purpose over
-the same bytes, as for a kernel module, would verify as one.
+A key that signs manifests should not also sign data or digests that
+others choose, as a service that signs submitted build artifacts does.
+Nothing in a pkcs7 signature marks it as the signature of a manifest:
+whoever gets the key to sign the bytes of a manifest, or their digest,
+has a valid signature of that manifest.
 .TP
 .BI \-\-certificate= PATH
 The certificate in the PEM file

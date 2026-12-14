@@ -88,8 +88,9 @@ capi::tests::through_a_pipe, capi::tests::generations,
 capi::runs::tests, capi::tests::signature_objects_past_the_most,
 capi::tests::unsigned_finishes,
 capi::tests::verifier_ops, capi::tests::verifier_callbacks,
-capi::tests::seeded_c_gates, capi::tests::writer_verifiers and
-capi::tests::checks_what_a_caller_passes.
+capi::tests::seeded_c_gates, capi::tests::writer_verifiers,
+capi::tests::checks_what_a_caller_passes and
+capi::tests::refused_manifests_in_c.
 A change to wipe.rs runs its tests, wipe::tests, under Miri too.
 
 ## One behavior

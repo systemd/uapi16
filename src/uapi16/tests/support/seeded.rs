@@ -85,9 +85,6 @@ pub(crate) struct Manifest {
     pub(crate) brace: usize,
 }
 
-/// Records of nothing but whitespace, and one of nothing at all.
-const BLANKS: [&[u8]; 4] = [b"\x1e", b"\x1e\n", b"\x1e \n", b"\x1e \t\r\n"];
-
 /// Whitespace around the text of a record.
 const AROUND: [&str; 6] = ["", "", "", " ", "\t\r", "\n "];
 
@@ -111,23 +108,18 @@ fn record(bytes: &mut Vec<u8>, text: &str, random: &mut Random) -> usize {
 }
 
 /// Appends to `bytes` what a reader passes over between two records:
-/// records of whitespace, objects of another media type, and one that only
-/// looks like a signature object that verifies, as its media type is in
-/// capital letters.
+/// objects of another media type, and one that only looks like a signature
+/// object that verifies, as its media type is in capital letters.
 fn between(bytes: &mut Vec<u8>, random: &mut Random) {
     const OTHER: &str = r#"{"mediaType":"application/x-other"}"#;
     const LOOKALIKE: &str =
         r#"{"mediaType":"APPLICATION/VND.UAPI.16.SIGNATURE","mechanism":"pkcs7","data":"Z29vZA=="}"#;
     for _ in 0..random.below(3) {
-        match random.below(4) {
-            0 => {
-                record(bytes, OTHER, random);
-            }
-            1 => {
-                record(bytes, LOOKALIKE, random);
-            }
-            _ => bytes.extend_from_slice(BLANKS[random.below(4) as usize]),
-        }
+        let text = match random.below(2) {
+            0 => OTHER,
+            _ => LOOKALIKE,
+        };
+        record(bytes, text, random);
     }
 }
 
@@ -251,9 +243,6 @@ impl Case {
     pub(crate) fn manifest(&self, random: &mut Random) -> Manifest {
         const TRAILERS: [&str; 3] = [TRAILER, TRAILER, r#"{"mediaType":"application\/vnd.uapi.16.trailer"}"#];
         let mut bytes = Vec::new();
-        if random.below(4) == 0 {
-            bytes.extend_from_slice(BLANKS[random.below(4) as usize]);
-        }
         record(&mut bytes, ROOT, random);
         for name in ["a", "b"].into_iter().take(random.below(3) as usize) {
             between(&mut bytes, random);

@@ -2038,9 +2038,9 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_extensions(
 /// the JSON text `value` as its value, or sets the value if the object
 /// already has the field. The object keeps the value without the whitespace
 /// between its tokens. The name of an extension field has the form
-/// x<Vendor>Foobar: an x, an ASCII uppercase letter, and then anything that
-/// a string may hold. The value is one JSON value that a reader accepts,
-/// other than null. To remove a field, call
+/// x<Vendor>Foobar: an x, an ASCII capital letter, and then any ASCII
+/// characters. It contains no control character. The value is one JSON
+/// value that a reader accepts, other than null. To remove a field, call
 /// uapi16_file_object_set_extensions() without it.
 ///
 /// Return value: 0 on success, or a negative errno value on failure.
@@ -2050,9 +2050,9 @@ pub(super) unsafe extern "C" fn uapi16_file_object_set_extensions(
 /// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` or `value` is NULL.
 /// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `name` is not the name of an
 ///   extension field. uapi16_error_name_problem() returns
-///   UAPI16_NAME_PROBLEM_NOT_UTF8 for a name that is not UTF-8, and
-///   UAPI16_NAME_PROBLEM_NONCHARACTER for a name of the right form that
-///   contains a Unicode noncharacter.
+///   UAPI16_NAME_PROBLEM_NOT_UTF8 for a name that is not UTF-8,
+///   UAPI16_NAME_PROBLEM_CONTROL_CHARACTER for a name of the form that
+///   contains a control character, and 0 for any other.
 /// - EINVAL (UAPI16_ERROR_INVALID_ARGUMENT): `value` is the JSON literal
 ///   null, or is not a single JSON value that a reader accepts.
 ///   uapi16_error_manifest_problem() returns the rule that it breaks, and
