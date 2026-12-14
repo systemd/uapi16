@@ -5106,7 +5106,15 @@ int uapi16_file_object_gpt_type_uuid(const uapi16_file_object *object,
  * writer checks that they agree with the flags that
  * uapi16_file_object_set_gpt_named_flags() and
  * uapi16_file_object_set_read_only() set, each of which counts as cleared
- * if it is missing and the manifest records its feature.
+ * if it is missing and the manifest records its feature. If the manifest
+ * records UAPI16_FEATURE_GPT_FLAGS, a regular file without attribute flags
+ * has UAPI16_GPT_FLAG_NO_AUTO and UAPI16_GPT_FLAG_GROW_FILE_SYSTEM set
+ * where uapi16_file_object_set_gpt_named_flags() sets them,
+ * UAPI16_GPT_FLAG_READ_ONLY set where the file is read-only, and no other
+ * flag. A reader fills that in, and the flags it filled in stay as they
+ * are when those three are set later. uapi16_file_object_retain_features()
+ * takes them from those three as they are before it removes any of them.
+ * A writer leaves out attribute flags that are just those.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  */
@@ -5332,7 +5340,11 @@ bool uapi16_file_object_has_stated_feature(const uapi16_file_object *object,
  * no fields of it. The name, the type and the fields that belong to no
  * feature stay. Without UAPI16_FEATURE_SYMLINK, the target of a symbolic
  * link is removed. The contents objects of a regular file belong to no
- * feature, and stay. On failure, the object is unchanged.
+ * feature, and stay. Attribute flags of a partition that a reader filled
+ * in take the flags that the read-only state and the "no auto" and "grow
+ * file system" flags give before the function removes any of them, and
+ * count as stated from then on where one that it removes is set, so that
+ * the partition keeps that flag. On failure, the object is unchanged.
  *
  * Return value: 0 on success, or a negative errno value on failure.
  *

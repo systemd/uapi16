@@ -9880,9 +9880,10 @@ static void test_partitions(void) {
 /*
  * What systemd-repart gives a writer of records for a partition: gptFlags,
  * and the two flags with a field of their own as the bits of all of them.
- * A manifest that lists the features of the three has them cleared where
- * they are not there, so the writer leaves out gptFlags that are 0 and a
- * flag that is cleared.
+ * A manifest that lists the features of the three has a flag cleared where
+ * its field is not there, and gptFlags with only those flags set whose
+ * fields are true. So the writer leaves out a flag that is cleared, and
+ * gptFlags that have no other flags set.
  */
 static void test_repart_partitions(void) {
         static const uapi16_uuid_t type_uuid = { .bytes = { 0x4f, 0x68, 0xbc, 0xe3, 0xe8, 0xcd, 0x4d, 0xb1,
@@ -9895,6 +9896,7 @@ static void test_repart_partitions(void) {
                 { "esp", "esp", 0 },
                 { "root", "root-x86-64", UAPI16_GPT_FLAG_NO_AUTO | UAPI16_GPT_FLAG_GROW_FILE_SYSTEM | 1 },
                 { "usr", "usr-x86-64", UAPI16_GPT_FLAG_GROW_FILE_SYSTEM | UAPI16_GPT_FLAG_READ_ONLY },
+                { "var", "var-x86-64", UAPI16_GPT_FLAG_NO_AUTO | UAPI16_GPT_FLAG_GROW_FILE_SYSTEM },
         };
         static const char text[] =
                 "\x1e{\"features\":[\"gpt-flag-grow-file-system\",\"gpt-flag-no-auto\",\"gpt-flags\","
@@ -9907,6 +9909,9 @@ static void test_repart_partitions(void) {
                 "\x1e{\"gptFlagGrowFileSystem\":true,\"gptFlags\":1729382256910270464,"
                 "\"gptLabel\":\"usr-x86-64\",\"gptTypeUuid\":\"4f68bce3-e8cd-4db1-96e7-fbcaf984b709\","
                 "\"gptUuid\":\"01010101-0101-0101-0101-010101010101\",\"name\":\"usr\"}\n"
+                "\x1e{\"gptFlagGrowFileSystem\":true,\"gptFlagNoAuto\":true,"
+                "\"gptLabel\":\"var-x86-64\",\"gptTypeUuid\":\"4f68bce3-e8cd-4db1-96e7-fbcaf984b709\","
+                "\"gptUuid\":\"01010101-0101-0101-0101-010101010101\",\"name\":\"var\"}\n"
                 "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
         _cleanup_(closep) int written = scratch_file();
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_object("");
@@ -9946,11 +9951,11 @@ static void test_repart_partitions(void) {
  * like any other value. A writer leaves it out, and holds it neither
  * against the type of the object nor against the features of the manifest
  * it writes: a regular file that is made a directory, and a read-only file
- * in a manifest that records no flags of partitions. A value a caller sets
- * is its own, also where a reader filled in the same, and is written, and
- * so is a label of the file system it sets. A manifest is written back to
- * the same bytes, the empty label of the file system of its root among
- * them.
+ * in a manifest that records no flags of partitions and in one that does.
+ * A value a caller sets is its own, also where a reader filled in the
+ * same, and is written, and so is a label of the file system it sets. A
+ * manifest is written back to the same bytes, the empty label of the file
+ * system of its root among them.
  */
 static void test_filled_in_partitions(void) {
         static const char text[] =
@@ -9958,24 +9963,28 @@ static void test_filled_in_partitions(void) {
                 "\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
                 "\x1e{\"name\":\"a\"}\n"
                 "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        static const char read_only_text[] =
+                "\x1e{\"features\":[\"fs-label\",\"gpt-flag-no-auto\",\"gpt-flags\",\"read-only\"],"
+                "\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                "\x1e{\"name\":\"a\",\"readOnly\":true}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
         static const char set_text[] =
                 "\x1e{\"features\":[\"fs-label\",\"gpt-flag-no-auto\",\"gpt-flags\",\"read-only\"],"
                 "\"fsLabel\":\"\",\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
-                "\x1e{\"gptFlagNoAuto\":true,\"gptFlags\":9223372036854775808,\"name\":\"a\"}\n"
+                "\x1e{\"gptFlagNoAuto\":true,\"gptFlags\":9223372036854775809,\"name\":\"a\"}\n"
                 "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
         _cleanup_(closep) int fd = manifest_file(text), copy = scratch_file(), other = scratch_file(),
-                              set = scratch_file();
+                              read_only_copy = scratch_file(), set = scratch_file();
         _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
         _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *a = NULL, *root = make_object("");
         _cleanup_(uapi16_file_object_freep) uapi16_file_object *read_only = NULL;
         _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
-        _cleanup_(freep) char *copied = NULL, *written = NULL;
+        _cleanup_(freep) char *copied = NULL, *read_only_copied = NULL, *written = NULL;
         features_t features = { 0 };
         uapi16_gpt_flags_t flags = 77;
         uapi16_flags_t named = FLAGS(77, 77);
         size_t size;
-        int r;
 
         reader = open_reader(fd);
         features = recorded_by(root_of(reader));
@@ -10011,25 +10020,32 @@ static void test_filled_in_partitions(void) {
         check_eq(uapi16_file_object_set_type(a, S_IFREG), 0);
 
         /* A read-only file has no gptFlags to contradict where the manifest
-         * records none. Where it does, gptFlags that are not there are 0,
-         * which contradicts it. */
+         * records none. Where it does, gptFlags that are not there have the
+         * read-only flag set, which agrees with it. The gptFlags of 0 that
+         * the reader filled in stay, and the writer leaves them out. */
         check_eq(uapi16_file_object_set_read_only(a, UAPI16_READ_ONLY_YES), 0);
         check_eq(new_and_begin(other, read_only, NULL, NULL, &w, &e), 0);
         check_eq(uapi16_writer_write_file(w, a, &e), 0);
         w = uapi16_writer_free(w);
-        check_eq(new_and_begin(other, root_of(reader), NULL, NULL, &w, &e), 0);
-        r = uapi16_writer_write_file(w, a, &e);
-        check_refused(r, &e, "contradiction", "a", "readOnly");
+        check_eq(uapi16_file_object_gpt_flags(a, &flags), 0);
+        check_eq(flags, 0);
+        check_eq(new_and_begin(read_only_copy, root_of(reader), NULL, NULL, &w, &e), 0);
+        check_eq(uapi16_writer_write_file(w, a, &e), 0);
+        check_eq(uapi16_writer_finish(w, &e), 0);
         w = uapi16_writer_free(w);
+        read_only_copied = read_all(read_only_copy, &size);
+        check_same(read_only_copied, size, read_only_text, strlen(read_only_text));
         check_eq(uapi16_file_object_set_read_only(a, UAPI16_READ_ONLY_UNSTATED), 0);
 
         /* A value the caller sets is its own, also the one the reader
-         * filled in, and so is a label of the file system: each is written. */
+         * filled in, and so is a label of the file system: each is written.
+         * gptFlags have bit 0 set as well, which no field gives, so that the
+         * writer does not leave them out. */
         check_eq(uapi16_file_object_set_gpt_flags(a, &flags), 0);
         check_stated(a, FEATURES(UAPI16_FEATURE_GPT_FLAGS));
         check_eq(uapi16_file_object_set_gpt_named_flags(a, named), 0);
         check_stated(a, FEATURES(UAPI16_FEATURE_GPT_FLAGS, UAPI16_FEATURE_GPT_FLAG_NO_AUTO));
-        flags = UAPI16_GPT_FLAG_NO_AUTO;
+        flags = UAPI16_GPT_FLAG_NO_AUTO | 1;
         check_eq(uapi16_file_object_set_gpt_flags(a, &flags), 0);
         check_eq(uapi16_file_object_set_gpt_named_flags(a, FLAGS(UAPI16_GPT_FLAG_NO_AUTO, flags)), 0);
         check_eq(uapi16_file_object_set_fs_label(root, ""), 0);
@@ -10105,6 +10121,215 @@ static void test_handed_back_partitions(void) {
         check_eq(uapi16_writer_finish(w, &e), 0);
         written = read_all(out, &size);
         check_same(written, size, written_text, strlen(written_text));
+        check(!e);
+}
+
+/*
+ * Where a manifest records gptFlags, a regular file without them has only
+ * those flags set whose fields are true: the read-only state and the two
+ * flags with a field of their own. A reader fills that in, which states no
+ * feature, and the getter hands it out like any other value. A writer
+ * leaves out gptFlags that have no other flags set, also those a caller
+ * sets, and writes those that have more, and the next reader reads back
+ * the same flags. Only a reader fills them in.
+ */
+static void test_default_partition_flags(void) {
+        static const char text[] =
+                "\x1e{\"features\":[\"gpt-flag-grow-file-system\",\"gpt-flag-no-auto\",\"gpt-flags\","
+                "\"read-only\"],\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                "\x1e{\"name\":\"a\"}\n"
+                "\x1e{\"name\":\"b\",\"readOnly\":true}\n"
+                "\x1e{\"gptFlagNoAuto\":true,\"name\":\"c\"}\n"
+                "\x1e{\"gptFlagGrowFileSystem\":true,\"name\":\"d\"}\n"
+                "\x1e{\"gptFlagGrowFileSystem\":true,\"gptFlagNoAuto\":true,\"name\":\"e\",\"readOnly\":true}\n"
+                "\x1e{\"gptFlags\":1152921504606846977,\"name\":\"f\",\"readOnly\":true}\n"
+                "\x1e{\"gptFlagNoAuto\":true,\"gptFlags\":9223372036854775808,\"name\":\"g\"}\n"
+                "\x1e{\"gptFlagGrowFileSystem\":false,\"gptFlagNoAuto\":true,\"name\":\"h\",\"readOnly\":true}\n"
+                "\x1e{\"gptFlagNoAuto\":true,\"gptFlags\":10376293541461622784,\"name\":\"i\",\"readOnly\":true}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        /* The same without the gptFlags of "g" and "i", which have no other
+         * flags set than those of their fields, and without the field of "h"
+         * that is false. */
+        static const char copy_text[] =
+                "\x1e{\"features\":[\"gpt-flag-grow-file-system\",\"gpt-flag-no-auto\",\"gpt-flags\","
+                "\"read-only\"],\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                "\x1e{\"name\":\"a\"}\n"
+                "\x1e{\"name\":\"b\",\"readOnly\":true}\n"
+                "\x1e{\"gptFlagNoAuto\":true,\"name\":\"c\"}\n"
+                "\x1e{\"gptFlagGrowFileSystem\":true,\"name\":\"d\"}\n"
+                "\x1e{\"gptFlagGrowFileSystem\":true,\"gptFlagNoAuto\":true,\"name\":\"e\",\"readOnly\":true}\n"
+                "\x1e{\"gptFlags\":1152921504606846977,\"name\":\"f\",\"readOnly\":true}\n"
+                "\x1e{\"gptFlagNoAuto\":true,\"name\":\"g\"}\n"
+                "\x1e{\"gptFlagNoAuto\":true,\"name\":\"h\",\"readOnly\":true}\n"
+                "\x1e{\"gptFlagNoAuto\":true,\"name\":\"i\",\"readOnly\":true}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        static const char set_text[] =
+                "\x1e{\"features\":[\"gpt-flag-grow-file-system\",\"gpt-flag-no-auto\",\"gpt-flags\","
+                "\"read-only\"],\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                "\x1e{\"name\":\"x\",\"readOnly\":true}\n"
+                "\x1e{\"gptFlags\":1152921504606846977,\"name\":\"y\",\"readOnly\":true}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        static const struct {
+                const char *name;
+                uapi16_gpt_flags_t flags;
+                bool stated;
+        } files[] = {
+                { "a", 0, false },
+                { "b", UAPI16_GPT_FLAG_READ_ONLY, false },
+                { "c", UAPI16_GPT_FLAG_NO_AUTO, false },
+                { "d", UAPI16_GPT_FLAG_GROW_FILE_SYSTEM, false },
+                { "e", UAPI16_GPT_FLAG_NO_AUTO | UAPI16_GPT_FLAG_GROW_FILE_SYSTEM | UAPI16_GPT_FLAG_READ_ONLY, false },
+                { "f", UAPI16_GPT_FLAG_READ_ONLY | 1, true },
+                { "g", UAPI16_GPT_FLAG_NO_AUTO, true },
+                { "h", UAPI16_GPT_FLAG_NO_AUTO | UAPI16_GPT_FLAG_READ_ONLY, false },
+                { "i", UAPI16_GPT_FLAG_NO_AUTO | UAPI16_GPT_FLAG_READ_ONLY, true },
+        };
+        _cleanup_(closep) int fd = manifest_file(text), copy = scratch_file(), set = scratch_file();
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *x = make_object("x"), *y = make_object("y");
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        _cleanup_(freep) char *copied = NULL, *written = NULL;
+        uapi16_gpt_flags_t flags = 77;
+        size_t size;
+        int r;
+
+        /* Each file has the flags of its fields, and "f", "g" and "i" the
+         * gptFlags they state. Written back, "g" and "i" go without them. */
+        reader = open_reader(fd);
+        check_eq(new_and_begin(copy, root_of(reader), NULL, NULL, &w, &e), 0);
+        for (size_t i = 0; i < ELEMENTSOF(files); i++) {
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = next_object(reader, files[i].name);
+
+                check(GOT(uapi16_gpt_flags_t, uapi16_file_object_gpt_flags, o, 77) == files[i].flags);
+                check_eq(states(o, UAPI16_FEATURE_GPT_FLAGS), files[i].stated);
+                check_eq(uapi16_writer_write_file(w, o, &e), 0);
+        }
+        check_ends(reader);
+        check_eq(uapi16_writer_finish(w, &e), 0);
+        w = uapi16_writer_free(w);
+        reader = uapi16_reader_free(reader);
+        copied = read_all(copy, &size);
+        check_same(copied, size, copy_text, strlen(copy_text));
+
+        /* The next reader reads back the same flags. */
+        reader = open_reader(copy);
+        for (size_t i = 0; i < ELEMENTSOF(files); i++) {
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *o = next_object(reader, files[i].name);
+
+                check(GOT(uapi16_gpt_flags_t, uapi16_file_object_gpt_flags, o, 77) == files[i].flags);
+        }
+        check_ends(reader);
+
+        /* A read-only file that a caller makes has no gptFlags. Those it
+         * is given go out where they have other flags set than the
+         * read-only flag, and contradict it without that flag. */
+        check_eq(uapi16_file_object_set_read_only(x, UAPI16_READ_ONLY_YES), 0);
+        check_eq(uapi16_file_object_gpt_flags(x, &flags), -ENODATA);
+        check_eq(flags, 77);
+        flags = UAPI16_GPT_FLAG_READ_ONLY;
+        check_eq(uapi16_file_object_set_gpt_flags(x, &flags), 0);
+        check_eq(uapi16_file_object_set_read_only(y, UAPI16_READ_ONLY_YES), 0);
+        flags = 0;
+        check_eq(uapi16_file_object_set_gpt_flags(y, &flags), 0);
+        check_eq(new_and_begin(set, root_of(reader), NULL, NULL, &w, &e), 0);
+        check_eq(uapi16_writer_write_file(w, x, &e), 0);
+        r = uapi16_writer_write_file(w, y, &e);
+        check_refused(r, &e, "contradiction", "y", "gptFlags");
+        flags = UAPI16_GPT_FLAG_READ_ONLY | 1;
+        check_eq(uapi16_file_object_set_gpt_flags(y, &flags), 0);
+        check_eq(uapi16_writer_write_file(w, y, &e), 0);
+        check_eq(uapi16_writer_finish(w, &e), 0);
+        written = read_all(set, &size);
+        check_same(written, size, set_text, strlen(set_text));
+        check(!e);
+}
+
+/*
+ * Retained for a manifest that records gptFlags alone, a read-only
+ * partition keeps its read-only flag: gptFlags that a reader filled in
+ * keep the flag of the read-only state that the call removes, and count
+ * as stated from then on. That holds whether the manifest that was read
+ * stated gptFlags or not, and where the caller set the read-only state
+ * after the reader filled them in. A writer writes them. A regular file
+ * made a directory has no gptFlags to keep.
+ */
+static void test_retained_partition_flags(void) {
+        static const char stated_text[] =
+                "\x1e{\"features\":[\"gpt-flags\",\"read-only\"],"
+                "\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                "\x1e{\"gptFlags\":1152921504606846976,\"name\":\"x\",\"readOnly\":true}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        static const char filled_in_text[] =
+                "\x1e{\"features\":[\"gpt-flags\",\"read-only\"],"
+                "\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                "\x1e{\"name\":\"x\",\"readOnly\":true}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        static const char plain_text[] =
+                "\x1e{\"features\":[\"gpt-flags\",\"read-only\"],"
+                "\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                "\x1e{\"name\":\"x\"}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        static const char kept_text[] =
+                "\x1e{\"features\":[\"gpt-flags\"],\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                "\x1e{\"gptFlags\":1152921504606846976,\"name\":\"x\"}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        static const char directory_text[] =
+                "\x1e{\"features\":[\"gpt-flags\"],\"mediaType\":\"application/vnd.uapi.16.manifest\"}\n"
+                "\x1e{\"name\":\"x\",\"type\":\"dir\"}\n"
+                "\x1e{\"mediaType\":\"application/vnd.uapi.16.trailer\"}\n";
+        static const struct {
+                const char *text;
+                bool set_read_only, stated;
+        } manifests[] = {
+                { stated_text, false, true },
+                { filled_in_text, false, false },
+                { plain_text, true, false },
+        };
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *root = make_root(FEATURES(UAPI16_FEATURE_GPT_FLAGS));
+        _cleanup_(closep) int directory_fd = manifest_file(filled_in_text), directory_out = scratch_file();
+        _cleanup_(uapi16_reader_freep) uapi16_reader *reader = NULL;
+        _cleanup_(uapi16_file_object_freep) uapi16_file_object *directory = NULL;
+        _cleanup_(uapi16_writer_freep) uapi16_writer *w = NULL;
+        _cleanup_(uapi16_error_freep) uapi16_error *e = NULL;
+        _cleanup_(freep) char *written = NULL;
+        uapi16_gpt_flags_t flags = 77;
+        size_t size;
+
+        check_eq(uapi16_file_object_set_order(root, UAPI16_ORDER_NONE), 0);
+        for (size_t i = 0; i < ELEMENTSOF(manifests); i++) {
+                _cleanup_(closep) int fd = manifest_file(manifests[i].text), out = scratch_file();
+                _cleanup_(uapi16_reader_freep) uapi16_reader *r = open_reader(fd);
+                _cleanup_(uapi16_file_object_freep) uapi16_file_object *x = next_object(r, "x");
+                _cleanup_(uapi16_writer_freep) uapi16_writer *writer = NULL;
+                _cleanup_(freep) char *output = NULL;
+
+                check_eq(states(x, UAPI16_FEATURE_GPT_FLAGS), manifests[i].stated);
+                if (manifests[i].set_read_only)
+                        check_eq(uapi16_file_object_set_read_only(x, UAPI16_READ_ONLY_YES), 0);
+                check_eq(retain_features(x, FEATURES(UAPI16_FEATURE_GPT_FLAGS)), 0);
+                check_eq(uapi16_file_object_gpt_flags(x, &flags), 0);
+                check(flags == UAPI16_GPT_FLAG_READ_ONLY);
+                check(states(x, UAPI16_FEATURE_GPT_FLAGS));
+                check_eq(new_and_begin(out, root, NULL, NULL, &writer, &e), 0);
+                check_eq(uapi16_writer_write_file(writer, x, &e), 0);
+                check_eq(uapi16_writer_finish(writer, &e), 0);
+                output = read_all(out, &size);
+                check_same(output, size, kept_text, strlen(kept_text));
+        }
+
+        /* The gptFlags that a reader filled in on a file it made a directory
+         * stay as they are, and the writer leaves them out. */
+        reader = open_reader(directory_fd);
+        directory = next_object(reader, "x");
+        check_eq(uapi16_file_object_set_type(directory, S_IFDIR), 0);
+        check_eq(retain_features(directory, FEATURES(UAPI16_FEATURE_GPT_FLAGS)), 0);
+        check(!states(directory, UAPI16_FEATURE_GPT_FLAGS));
+        check_eq(new_and_begin(directory_out, root, NULL, NULL, &w, &e), 0);
+        check_eq(uapi16_writer_write_file(w, directory, &e), 0);
+        check_eq(uapi16_writer_finish(w, &e), 0);
+        written = read_all(directory_out, &size);
+        check_same(written, size, directory_text, strlen(directory_text));
         check(!e);
 }
 
@@ -17814,6 +18039,8 @@ int main(int argc, char *argv[]) {
                 { "repart partitions", test_repart_partitions },
                 { "filled-in partitions", test_filled_in_partitions },
                 { "handed-back partitions", test_handed_back_partitions },
+                { "default partition flags", test_default_partition_flags },
+                { "retained partition flags", test_retained_partition_flags },
                 { "added objects", test_added_objects },
                 { "refused objects", test_refused_objects },
                 { "writer begins", test_writer_begins },

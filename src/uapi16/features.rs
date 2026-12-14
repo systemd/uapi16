@@ -46,12 +46,14 @@ macro_rules! features {
 /// an `inodeToken` is not a hard link of another one, with
 /// [`Features::USER_XATTR`] one without extended attributes has none, and
 /// with [`Features::FS_LABEL`] a root file object without `fsLabel` is for
-/// a file system without a label. With [`Features::GPT_FLAGS`] a partition
-/// without `gptFlags` has all its attribute flags cleared, and with
-/// [`Features::READ_ONLY`] or the feature of a single flag, such as
-/// [`Features::FLAG_HIDDEN`] or [`Features::GPT_FLAG_NO_AUTO`], an object
-/// without the field has that flag cleared. Where the list doesn't name the
-/// feature, nothing is known about these properties.
+/// a file system without a label. With [`Features::READ_ONLY`] or the
+/// feature of a single flag, such as [`Features::FLAG_HIDDEN`] or
+/// [`Features::GPT_FLAG_NO_AUTO`], an object without the field has that
+/// flag cleared. With [`Features::GPT_FLAGS`] a partition without
+/// `gptFlags` has the flags of `readOnly`, `gptFlagNoAuto` and
+/// `gptFlagGrowFileSystem` set where those are true, and no other
+/// attribute flag, see [`GptPartition`](crate::GptPartition). Where the
+/// list doesn't name the feature, nothing is known about these properties.
 ///
 /// A manifest that does not list `features` records [`Features::DEFAULT`],
 /// the features the specification gives such a manifest: `device`, `gid`,

@@ -957,13 +957,14 @@ pub(crate) mod testing {
         object.inode_mut().set_flag_no_cow(Some(false));
         object.set_flag_system(Some(true));
         // The partition is read-only, which gptFlags says as well where the
-        // manifest records both.
+        // manifest records both. gptFlags has bit 0 of UEFI set too, which
+        // no field gives, so that a writer does not leave it out.
         object.set_gpt(Some(GptPartition {
             label: Some("label".into()),
             uuid: Some(uuid(1)),
             type_uuid: Some(uuid(2)),
             flags: Some(
-                GptPartition::FLAG_NO_AUTO | GptPartition::FLAG_GROW_FILE_SYSTEM | GptPartition::FLAG_READ_ONLY,
+                GptPartition::FLAG_NO_AUTO | GptPartition::FLAG_GROW_FILE_SYSTEM | GptPartition::FLAG_READ_ONLY | 1,
             ),
             flag_no_auto: Some(true),
             flag_grow_file_system: Some(true),

@@ -9739,6 +9739,185 @@ fn partitions_written_and_read() {
     }
 }
 
+/// Where a manifest records gptFlags, a regular file without them has only
+/// those flags set whose fields are true: the read-only state and the two
+/// flags with a field of their own. A reader fills that in, which states
+/// no feature, and the getter hands it out. A writer leaves out gptFlags
+/// that have no other flags set, also those that C sets, and writes those
+/// that have more. Only a reader fills them in. Where retaining the
+/// features removes a field whose flag is set, gptFlags that a reader
+/// filled in keep it, and count as stated. This test needs no file system,
+/// so it runs under Miri as well.
+#[test]
+fn default_gpt_flags_through_pointers() {
+    use crate::testing::{sequence, TRAILER};
+    use uapi16_gpt_flag_t as Flag;
+    use uapi16_read_t::*;
+    let (no_auto, grow, read_only) = (
+        Flag::UAPI16_GPT_FLAG_NO_AUTO as u64,
+        Flag::UAPI16_GPT_FLAG_GROW_FILE_SYSTEM as u64,
+        Flag::UAPI16_GPT_FLAG_READ_ONLY as u64,
+    );
+    let root_record = concat!(
+        r#"{"features":["gpt-flag-grow-file-system","gpt-flag-no-auto","gpt-flags","read-only"],"#,
+        r#""mediaType":"application/vnd.uapi.16.manifest"}"#
+    );
+    let f_record = format!(r#"{{"gptFlags":{},"name":"f","readOnly":true}}"#, read_only | 1);
+    let g_record = format!(r#"{{"gptFlagNoAuto":true,"gptFlags":{},"name":"g"}}"#, no_auto);
+    let i_record = format!(
+        r#"{{"gptFlagNoAuto":true,"gptFlags":{},"name":"i","readOnly":true}}"#,
+        no_auto | read_only
+    );
+    let manifest = sequence(&[
+        root_record,
+        r#"{"name":"a"}"#,
+        r#"{"name":"b","readOnly":true}"#,
+        r#"{"gptFlagNoAuto":true,"name":"c"}"#,
+        r#"{"gptFlagGrowFileSystem":true,"name":"d"}"#,
+        r#"{"gptFlagGrowFileSystem":true,"gptFlagNoAuto":true,"name":"e","readOnly":true}"#,
+        &f_record,
+        &g_record,
+        r#"{"gptFlagGrowFileSystem":false,"gptFlagNoAuto":true,"name":"h","readOnly":true}"#,
+        &i_record,
+        TRAILER,
+    ]);
+    // Written back, "g" and "i" go without their gptFlags, which have no
+    // other flags set than those of their fields, and "h" without the
+    // field that is false.
+    let copy = String::from_utf8(manifest.clone())
+        .unwrap()
+        .replace(&g_record, r#"{"gptFlagNoAuto":true,"name":"g"}"#)
+        .replace(r#""gptFlagGrowFileSystem":false,"#, "")
+        .replace(&i_record, r#"{"gptFlagNoAuto":true,"name":"i","readOnly":true}"#);
+    // The name of each file, its flags, and whether it states them.
+    let files = [
+        (c"a", 0, false),
+        (c"b", read_only, false),
+        (c"c", no_auto, false),
+        (c"d", grow, false),
+        (c"e", no_auto | grow | read_only, false),
+        (c"f", read_only | 1, true),
+        (c"g", no_auto, true),
+        (c"h", no_auto | read_only, false),
+        (c"i", no_auto | read_only, true),
+    ];
+    let gpt_flags = uapi16_feature_t::UAPI16_FEATURE_GPT_FLAGS as FeatureNumber;
+    let yes = uapi16_read_only_t::UAPI16_READ_ONLY_YES as ReadOnlyNumber;
+    // SAFETY: the pointers are locals, the strings are literals, and every
+    // object is used as the functions say: made once, freed once, and not
+    // used after that. The bytes of each manifest are there until the
+    // reader that borrows them is freed, and so is the root of the reader.
+    unsafe {
+        let mut reader = ptr::null_mut();
+        let (data, size) = (manifest.as_ptr().cast(), manifest.len());
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut reader, ptr::null_mut()), 0);
+        let mut object: *mut uapi16_file_object = ptr::null_mut();
+        let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+        assert_eq!(read, UAPI16_READ_ROOT as c_int);
+        let root = got(uapi16_reader_root, reader).unwrap();
+        let written = written_by(|fd| {
+            let mut writer = ptr::null_mut();
+            assert_eq!(
+                new_and_begin(fd, root, None, ptr::null_mut(), &mut writer, ptr::null_mut()),
+                0
+            );
+            for (name, flags, stated) in files {
+                let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+                assert_eq!(read, UAPI16_READ_FILE as c_int);
+                assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, object).unwrap()), name);
+                assert_eq!(got(uapi16_file_object_gpt_flags, object), Ok(flags), "{:?}", name);
+                assert_eq!(
+                    uapi16_file_object_has_stated_feature(object, gpt_flags),
+                    stated,
+                    "{:?}",
+                    name
+                );
+                assert_eq!(uapi16_writer_write_file(writer, object, ptr::null_mut()), 0);
+            }
+            assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+            uapi16_writer_free(writer);
+        });
+        let read = uapi16_reader_next(reader, &mut object, ptr::null_mut());
+        assert_eq!(read, UAPI16_READ_END as c_int);
+        assert_eq!(String::from_utf8(written).as_deref(), Ok(copy.as_str()));
+
+        // In the copy, the reader filled in the gptFlags of "i" as no auto
+        // and read-only. They keep both flags where the features of the two
+        // fields go, and count as stated from then on, so a writer of a
+        // manifest that records gptFlags alone writes them.
+        let mut copied = ptr::null_mut();
+        let (data, size) = (copy.as_ptr().cast(), copy.len());
+        assert_eq!(uapi16_reader_open_memory(data, size, &mut copied, ptr::null_mut()), 0);
+        let mut i = ptr::null_mut();
+        while uapi16_reader_next(copied, &mut i, ptr::null_mut()) > 0 {}
+        assert_eq!(CStr::from_ptr(got(uapi16_file_object_name, i).unwrap()), c"i");
+        assert!(!uapi16_file_object_has_stated_feature(i, gpt_flags));
+        assert_eq!(uapi16_file_object_retain_features(i, &gpt_flags, 1), 0);
+        assert_eq!(got(uapi16_file_object_gpt_flags, i), Ok(no_auto | read_only));
+        assert!(uapi16_file_object_has_stated_feature(i, gpt_flags));
+        let mut only = ptr::null_mut();
+        assert_eq!(uapi16_file_object_new(c"".as_ptr(), &mut only, ptr::null_mut()), 0);
+        assert_eq!(uapi16_file_object_set_features(only, &gpt_flags, 1), 0);
+        let none = uapi16_order_t::UAPI16_ORDER_NONE as OrderNumber;
+        assert_eq!(uapi16_file_object_set_order(only, none), 0);
+        let written = written_by(|fd| {
+            let mut writer = ptr::null_mut();
+            assert_eq!(
+                new_and_begin(fd, only, None, ptr::null_mut(), &mut writer, ptr::null_mut()),
+                0
+            );
+            assert_eq!(uapi16_writer_write_file(writer, i, ptr::null_mut()), 0);
+            assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+            uapi16_writer_free(writer);
+        });
+        let kept = format!(r#"{{"gptFlags":{},"name":"i"}}"#, no_auto | read_only);
+        let only_record = r#"{"features":["gpt-flags"],"mediaType":"application/vnd.uapi.16.manifest"}"#;
+        assert_eq!(
+            String::from_utf8(written),
+            String::from_utf8(sequence(&[only_record, &kept, TRAILER]))
+        );
+        assert!(uapi16_file_object_free(only).is_null());
+        assert!(uapi16_file_object_free(i).is_null());
+        assert!(uapi16_reader_free(copied).is_null());
+
+        // A read-only file that C makes has no gptFlags. Those it is given
+        // go out where they have other flags set than the read-only flag,
+        // and contradict it without that flag.
+        let mut x = ptr::null_mut();
+        assert_eq!(uapi16_file_object_new(c"x".as_ptr(), &mut x, ptr::null_mut()), 0);
+        assert_eq!(uapi16_file_object_set_read_only(x, yes), 0);
+        assert_eq!(got(uapi16_file_object_gpt_flags, x), Err(libc::ENODATA));
+        let mut e = ptr::null_mut();
+        let written = written_by(|fd| {
+            let mut writer = ptr::null_mut();
+            assert_eq!(
+                new_and_begin(fd, root, None, ptr::null_mut(), &mut writer, ptr::null_mut()),
+                0
+            );
+            for (name, flags) in [(c"x", read_only), (c"y", 0), (c"z", read_only | 1)] {
+                assert_eq!(uapi16_file_object_set_name(x, name.as_ptr(), ptr::null_mut()), 0);
+                assert_eq!(uapi16_file_object_set_gpt_flags(x, &flags), 0);
+                let wrote = uapi16_writer_write_file(writer, x, &mut e);
+                if flags == 0 {
+                    assert_eq!(wrote, -libc::EBADMSG);
+                    assert_eq!(CStr::from_ptr(uapi16_error_field(e)), c"gptFlags");
+                    e = uapi16_error_free(e);
+                } else {
+                    assert_eq!(wrote, 0);
+                }
+            }
+            assert_eq!(uapi16_writer_finish(writer, ptr::null_mut()), 0);
+            uapi16_writer_free(writer);
+        });
+        let z = format!(r#"{{"gptFlags":{},"name":"z","readOnly":true}}"#, read_only | 1);
+        let expected = sequence(&[root_record, r#"{"name":"x","readOnly":true}"#, &z, TRAILER]);
+        assert_eq!(String::from_utf8(written), String::from_utf8(expected));
+        assert!(uapi16_file_object_free(x).is_null());
+        assert!(uapi16_file_object_free(object).is_null());
+        assert!(uapi16_reader_free(reader).is_null());
+    }
+}
+
 /// The first source of the file object `object`, of any kind.
 ///
 /// # Safety

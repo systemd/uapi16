@@ -124,6 +124,22 @@ and
 .BR uapi16_file_object_set_read_only (3)
 set, each of which counts as cleared if it is missing and the manifest
 records its feature.
+If the manifest records
+.BR UAPI16_FEATURE_GPT_FLAGS ,
+a regular file without attribute flags has
+.B UAPI16_GPT_FLAG_NO_AUTO
+and
+.B UAPI16_GPT_FLAG_GROW_FILE_SYSTEM
+set where
+.BR uapi16_file_object_set_gpt_named_flags ()
+sets them,
+.B UAPI16_GPT_FLAG_READ_ONLY
+set where the file is read-only, and no other flag.
+A reader fills that in, and the flags it filled in stay as they are when
+those three are set later.
+.BR uapi16_file_object_retain_features (3)
+takes them from those three as they are before it removes any of them.
+A writer leaves out attribute flags that are just those.
 .SS uapi16_file_object_gpt_flags()
 .BR uapi16_file_object_gpt_flags ()
 stores the attribute flags of the partition in
@@ -262,5 +278,7 @@ has a bit set that is none of the flags above.
 .SH "SEE ALSO"
 .BR fork (2),
 .BR libuapi16 (3),
+.BR uapi16_feature_name (3),
 .BR uapi16_file_object (3),
+.BR uapi16_file_object_set_features (3),
 .BR uapi16_file_object_set_read_only (3)

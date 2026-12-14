@@ -52,9 +52,10 @@ pub enum Object {
 /// the fields it does not have, see
 /// [`Features`](crate::Features) and [`FilledIn`](crate::FilledIn): a flag
 /// the manifest records is cleared, a file is not read-only and has no
-/// extended attributes, a regular file has the flags of its partition
-/// cleared, see [`GptPartition`](crate::GptPartition), and the file system
-/// of the root has the empty label.
+/// extended attributes, a regular file has the two flags of its partition
+/// cleared and `gptFlags` with only those flags set whose fields are true,
+/// see [`GptPartition`](crate::GptPartition), and the file system of the
+/// root has the empty label.
 ///
 /// A name that comes again right after the entries of the directory it
 /// names is an error, a name that comes again later only if the manifest

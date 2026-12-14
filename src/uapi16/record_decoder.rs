@@ -819,16 +819,16 @@ impl FileObject {
     /// describes agree where they are given twice: all of them in
     /// `gptFlags`, and one each in `gptFlagNoAuto`, `gptFlagGrowFileSystem`
     /// and `readOnly`. Where `features`, which the manifest records, has
-    /// the feature of one of these fields, an object without the field
-    /// counts as having it cleared, and `gptFlags` as 0. Only a regular
-    /// file has `gptFlags`. What a reader filled in is not in the record of
+    /// the feature of one of the last three, an object without the field
+    /// counts as having its flag cleared. An object without `gptFlags`
+    /// contradicts none of them: where the manifest records `gpt-flags`, it
+    /// has only those flags set whose fields are true, see
+    /// [`GptPartition`]. What a reader filled in is not in the record of
     /// the object, and counts as not there, so `features` say what it
     /// stands for, as they do for `readOnly`.
     pub(crate) fn check_partition_flags(&self, features: Features, subject: Subject<'_>) -> Result<(), Error> {
         let gpt = self.gpt();
-        let given = gpt.and_then(GptPartition::stated_flags);
-        let implied = (self.inode_type() == InodeType::Regular && features.contains(Features::GPT_FLAGS)).then_some(0);
-        let Some(flags) = given.or(implied) else {
+        let Some(flags) = gpt.and_then(GptPartition::stated_flags) else {
             return Ok(());
         };
         let one_each = [
@@ -856,28 +856,23 @@ impl FileObject {
             if set.is_none_or(|set| set == (flags & flag != 0)) {
                 continue;
             }
-            // The error is about a field the object has. Where the other
-            // one is missing, the message says what that stands for.
-            let (at, missing) = match (given, stated) {
-                (Some(_), Some(_)) => (Field::GptFlags, None),
-                (Some(_), None) => (Field::GptFlags, Some((field, feature, "false"))),
-                (None, _) => (field, Some((Field::GptFlags, Features::GPT_FLAGS, "0"))),
-            };
+            // The error is about gptFlags, which the object has. Where the
+            // other field is missing, the message says what that stands
+            // for.
             let mut message = subject.says(format_args!(
                 "'{}' and '{}' contradict each other",
                 Field::GptFlags,
                 field
             ));
-            if let Some((missing, feature, value)) = missing {
+            if stated.is_none() {
                 message = format!(
-                    "{} ('{}' is not there, which means {} as the manifest lists '{}')",
+                    "{} ('{}' is not there, which means false as the manifest lists '{}')",
                     message,
-                    missing,
-                    value,
+                    field,
                     feature.names().next().unwrap_or_default()
                 );
             }
-            return Err(Error::manifest(ManifestProblem::Contradiction, message).at(at));
+            return Err(Error::manifest(ManifestProblem::Contradiction, message).at(Field::GptFlags));
         }
         Ok(())
     }
@@ -3159,8 +3154,10 @@ mod tests {
 
     /// `gptFlags` holds the flags that `gptFlagNoAuto`,
     /// `gptFlagGrowFileSystem` and `readOnly` give one each, and the two
-    /// agree. Where the manifest lists the feature of a field, an object
-    /// without the field has its flags cleared.
+    /// agree. Where the manifest lists the feature of one of the three, an
+    /// object without the field has its flag cleared. An object without
+    /// `gptFlags` contradicts none of them: where the manifest lists
+    /// `gpt-flags`, it has only those flags set whose fields are true.
     #[test]
     fn partition_flags() {
         let (no_auto, grow) = (GptPartition::FLAG_NO_AUTO, GptPartition::FLAG_GROW_FILE_SYSTEM);
@@ -3211,6 +3208,14 @@ mod tests {
                     no_auto | read_only
                 ),
             ),
+            // Without gptFlags, a field that is true contradicts nothing.
+            (listed, r#"{"name":"x","readOnly":true}"#.into()),
+            (listed, r#"{"name":"x","gptFlagGrowFileSystem":true}"#.into()),
+            (listed, r#"{"name":"x","readOnly":true,"gptFlagNoAuto":true}"#.into()),
+            (
+                listed,
+                r#"{"name":"x","readOnly":true,"gptFlagNoAuto":true,"gptFlagGrowFileSystem":true}"#.into(),
+            ),
             // Only a regular file has gptFlags.
             (listed, r#"{"name":"x","type":"dir","readOnly":true}"#.into()),
             (listed, r#"{"name":"x","type":"lnk","readOnly":true}"#.into()),
@@ -3218,7 +3223,8 @@ mod tests {
             assert!(check(features, &record).is_ok(), "{:?} {}", features, record);
         }
         // readOnly true with the read-only flag clear, and false with it
-        // set, and the same for the fields of the other flags.
+        // set, and the same for the fields of the other flags, also where
+        // the field is not there and the manifest lists its feature.
         for (features, record, field, why) in [
             (
                 Features::NONE,
@@ -3234,9 +3240,9 @@ mod tests {
             ),
             (
                 listed,
-                r#"{"name":"x","readOnly":true}"#.to_string(),
+                r#"{"name":"x","gptFlags":0,"readOnly":true}"#.to_string(),
                 Field::ReadOnly,
-                " ('gptFlags' is not there, which means 0 as the manifest lists 'gpt-flags')",
+                "",
             ),
             (
                 listed,
@@ -3258,21 +3264,28 @@ mod tests {
             ),
             (
                 listed,
-                r#"{"name":"x","gptFlagGrowFileSystem":true}"#.to_string(),
+                r#"{"name":"x","gptFlags":0,"gptFlagGrowFileSystem":true}"#.to_string(),
                 Field::GptFlagGrowFileSystem,
-                " ('gptFlags' is not there, which means 0 as the manifest lists 'gpt-flags')",
+                "",
+            ),
+            (
+                listed,
+                format!(r#"{{"name":"x","gptFlags":{}}}"#, grow),
+                Field::GptFlagGrowFileSystem,
+                concat!(
+                    " ('gptFlagGrowFileSystem' is not there, which means false as the manifest lists ",
+                    "'gpt-flag-grow-file-system')"
+                ),
             ),
         ] {
             let e = check(features, &record).unwrap_err();
-            // The error is about gptFlags where the object has it.
-            let at = if record.contains(r#""gptFlags""#) {
-                Field::GptFlags
-            } else {
-                field
-            };
+            // The error is about gptFlags, which the object has.
             assert_eq!(
                 (e.kind(), e.field()),
-                (ErrorKind::Manifest(ManifestProblem::Contradiction), Some(at)),
+                (
+                    ErrorKind::Manifest(ManifestProblem::Contradiction),
+                    Some(Field::GptFlags)
+                ),
                 "{}",
                 record
             );

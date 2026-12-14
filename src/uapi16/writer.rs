@@ -130,21 +130,25 @@ impl FailedWrite {
 ///
 /// The writer leaves out what the manifest says without it: where the
 /// manifest records them, a flag that is cleared, `readOnly` of false,
-/// `gptFlags` of 0 and extended attributes there are none of, and
-/// `features` if they are the default ones. It leaves out the hash of no
-/// data next to the size 0, as the specification recommends. Without an
-/// encoding the specification says that the encoded size and hash should
-/// not be there. The writer leaves them out next to the original ones, and
-/// writes one that is the only statement of the size or the hash: written
-/// as the original size or hash it would come back as another field, and
-/// left out it would be lost. The writer also leaves out every field a
-/// [`Reader`] filled in, see [`FilledIn`]. So what a reader
-/// returns can be written back with the root file object it read. A record
-/// close to [`MAX_RECORD_SIZE`] can grow past it on the way back, as the
-/// writer writes some values in another form than a manifest may have them
-/// in: a UUID with its hyphens, the value of an extended attribute as text
-/// where it can, and delete and the control characters of C1 as escapes.
-/// The writer refuses such a record.
+/// `gptFlags` that has the flags of `gptFlagNoAuto`,
+/// `gptFlagGrowFileSystem` and `readOnly` set where those are true and no
+/// other flag, see [`GptPartition`], extended attributes there are none of,
+/// and `features` if they are the default ones. A reader that follows an
+/// earlier version of the specification, in which a missing `gptFlags` is
+/// 0, refuses a record without it where one of those three fields is true.
+/// The writer leaves out the hash of no data next to the size 0, as the
+/// specification recommends. Without an encoding the specification says
+/// that the encoded size and hash should not be there. The writer leaves
+/// them out next to the original ones, and writes one that is the only
+/// statement of the size or the hash: written as the original size or hash
+/// it would come back as another field, and left out it would be lost. The
+/// writer also leaves out every field a [`Reader`] filled in, see
+/// [`FilledIn`]. So what a reader returns can be written back with the root
+/// file object it read. A record close to [`MAX_RECORD_SIZE`] can grow past
+/// it on the way back, as the writer writes some values in another form
+/// than a manifest may have them in: a UUID with its hyphens, the value of
+/// an extended attribute as text where it can, and delete and the control
+/// characters of C1 as escapes. The writer refuses such a record.
 ///
 /// ```
 /// use uapi16::{FileObject, NameBuf, Object, Reader, RootObject, Writer};
@@ -203,6 +207,7 @@ impl FailedWrite {
 /// [`DEFAULT_MAX_SIGNATURES`]: crate::DEFAULT_MAX_SIGNATURES
 /// [`ExtensionValue`]: crate::ExtensionValue
 /// [`FilledIn`]: crate::FilledIn
+/// [`GptPartition`]: crate::GptPartition
 /// [`MAX_CONTENTS`]: crate::MAX_CONTENTS
 /// [`MAX_RECORD_SIZE`]: crate::MAX_RECORD_SIZE
 /// [`Reader`]: crate::Reader

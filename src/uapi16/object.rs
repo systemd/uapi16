@@ -548,14 +548,25 @@ impl FromStr for Uuid {
 /// `gptFlags` holds all attribute flags of the entry. `gptFlagNoAuto`,
 /// `gptFlagGrowFileSystem` and `readOnly` give one of them each, and where
 /// a flag is given both ways the two agree. Where the manifest lists the
-/// feature of one of these fields, a regular file without the field has the
-/// flags it gives cleared. A reader fills them in so: `gptFlags` as 0 and
-/// the two flags as false, noted as filled in, see [`FilledIn`]. So in a
-/// manifest that lists one of the three features every regular file has a
-/// `GptPartition`. A reader checks the fields against each other, and a
-/// writer checks them the same way, and leaves out what a reader filled
-/// in, flags that are 0 and a flag that is false, which mean the same
-/// there. What a reader filled in counts as not there in both checks.
+/// feature of one of these three fields, a regular file without the field
+/// has its flag cleared. Where it lists `gpt-flags`, a regular file
+/// without `gptFlags` has only those flags set whose fields are true. A
+/// reader fills them in so: `gptFlagNoAuto` and `gptFlagGrowFileSystem` as
+/// false and `gptFlags` as those flags, noted as filled in, see
+/// [`FilledIn`]. So in a manifest that lists `gpt-flags`,
+/// `gpt-flag-no-auto` or `gpt-flag-grow-file-system` every regular file
+/// has a `GptPartition`. A `gptFlags` that a reader filled in stays as it
+/// is when one of the three fields is set later.
+/// [`FileObject::retain_features`] takes it from the three fields as they
+/// are before it takes any of them away, so that the partition keeps its
+/// flags.
+///
+/// A reader checks the fields against each other, and a writer checks them
+/// the same way. What a reader filled in counts as not there in both
+/// checks, and a `gptFlags` that is not there agrees with any of the three
+/// fields. The writer leaves out what a reader filled in, a flag that is
+/// false and a `gptFlags` with only those flags set whose fields are true,
+/// which mean the same there.
 ///
 /// `==` compares which values a reader filled in as well, as it does for a
 /// [`FileObject`]. [`GptPartition::eq_ignore_filled_in`] compares the
@@ -655,12 +666,13 @@ impl GptPartition {
     }
 
     /// Fills in what `features`, which the manifest records, say about the
-    /// flags a regular file does not have: `gptFlags` is 0, and
-    /// `gptFlagNoAuto` and `gptFlagGrowFileSystem` are false. Each is noted
-    /// as filled in.
-    pub(crate) fn fill_in(&mut self, features: Features) {
+    /// flags a regular file does not have: `gptFlags` is `flags`, the flags
+    /// that the other fields of the file give, see
+    /// [`FileObject::default_gpt_flags`], and `gptFlagNoAuto` and
+    /// `gptFlagGrowFileSystem` are false. Each is noted as filled in.
+    pub(crate) fn fill_in(&mut self, features: Features, flags: u64) {
         if features.contains(Features::GPT_FLAGS) && self.flags.is_none() {
-            self.flags = Some(0);
+            self.flags = Some(flags);
             self.filled_in.insert(Field::GptFlags);
         }
         if features.contains(Features::GPT_FLAG_NO_AUTO) && self.flag_no_auto.is_none() {
@@ -1092,10 +1104,12 @@ impl StatedFeatures {
 /// the record of the object does not have: the sizes and hashes that
 /// follow from other fields, `readOnly` and the flags, which are false
 /// where the manifest records their features, `extendedAttributes`, which
-/// lists none where the manifest records `user-xattr`, the flags of a
-/// partition, which are 0 and false, and `fsLabel`, which is empty. A
-/// writer leaves them out, and the checks of an object take a filled-in
-/// `readOnly`, flag or `extendedAttributes` for one that is not there.
+/// lists none where the manifest records `user-xattr`, the two flags of a
+/// partition, which are false, `gptFlags`, which has only those flags set
+/// whose fields are true, see [`GptPartition`], and `fsLabel`, which is
+/// empty. A writer leaves them out, and the checks of an object take a
+/// filled-in `readOnly`, flag, `gptFlags` or `extendedAttributes` for one
+/// that is not there.
 ///
 /// The `size`, the `sha256` and the DOS attributes of a [`FileObject`],
 /// the sizes and hashes of a [`ContentsObject`], the `readOnly`, the inode
@@ -1116,7 +1130,13 @@ impl StatedFeatures {
 /// [`FileObject::retain_features`] takes away a size and a hash that
 /// follow along with their features, and fills in nothing. A contents
 /// object fills them in again once it is set on a file object, and the
-/// next reader of the manifest does.
+/// next reader of the manifest does. A `gptFlags` that a reader filled in
+/// follows from `readOnly`, `gptFlagNoAuto` and `gptFlagGrowFileSystem` as
+/// the record has them, and stays as it is when they are set later. The
+/// writer leaves it out, and the next reader of the manifest fills it in
+/// again from them. [`FileObject::retain_features`] takes it from them as
+/// they are before any of them goes, and states it where one that goes is
+/// true.
 ///
 /// `==` of the objects compares these marks too. Equal objects are the
 /// same record, and a writer writes or refuses them alike. An object with a
@@ -2721,9 +2741,10 @@ impl FileObject {
     }
 
     /// The `gpt` fields to change in place, if the object describes a
-    /// partition. Nothing follows from them. Once all of them are taken
-    /// away, the object describes no partition, as with
-    /// [`FileObject::set_gpt`].
+    /// partition. Nothing is filled in again when they change: a `gptFlags`
+    /// that a reader filled in stays as it is, see [`GptPartition`]. Once
+    /// all of them are taken away, the object describes no partition, as
+    /// with [`FileObject::set_gpt`].
     pub fn gpt_mut(&mut self) -> Option<&mut GptPartition> {
         self.gpt.as_deref_mut().filter(|gpt| !gpt.is_empty())
     }
@@ -3027,8 +3048,15 @@ impl FileObject {
     /// type and the fields that belong to no feature stay, the extension
     /// fields among them. An object whose data starts at an offset in a file
     /// reaches to the end of it once its size goes, and a hash that stays no
-    /// longer fits.
+    /// longer fits. A `gptFlags` that a reader filled in on a regular file
+    /// takes the flags that `readOnly`, `gptFlagNoAuto` and
+    /// `gptFlagGrowFileSystem` give as they are before any of them goes. It
+    /// is stated from then on where one of them that goes is true, so that
+    /// the partition keeps that flag.
     pub fn retain_features(&mut self, features: Features) {
+        // The flags of the fields a gptFlags that a reader filled in
+        // follows from, before they go.
+        let flags = self.default_gpt_flags();
         for (field, feature) in FileObject::FEATURE_FIELDS {
             if !features.contains(feature) {
                 self.take_feature_field(field);
@@ -3037,13 +3065,26 @@ impl FileObject {
         self.dos_flags.retain(DosFlags::recorded_by(features));
         self.stated.put_flags(&self.dos_flags);
         self.inode.retain_features(features);
+        // That gptFlags keeps them, and is stated from then on where the
+        // fields that are left no longer give them.
+        let left = self.default_gpt_flags();
+        let Some(gpt) = self.gpt.as_deref_mut() else {
+            return;
+        };
+        if self.inode_type == InodeType::Regular && gpt.filled_in.contains(Field::GptFlags) {
+            gpt.flags = Some(flags);
+            if flags != left {
+                gpt.filled_in.remove(Field::GptFlags);
+            }
+        }
     }
 
     /// Fills in what `features`, which its manifest records, say about the
     /// fields the object does not have: a flag the manifest records is
     /// cleared, the file is not read-only if the manifest records
     /// `readOnly`, it has no extended attributes if the manifest records
-    /// them, and a regular file has the flags of its partition cleared
+    /// them, and a regular file has the two flags of its partition cleared,
+    /// and `gptFlags` with only those flags set whose fields are true,
     /// where the manifest records them, see [`GptPartition`]. What is
     /// filled in states no feature.
     pub(crate) fn fill_in(&mut self, features: Features) {
@@ -3051,8 +3092,29 @@ impl FileObject {
         self.inode.fill_in(features, self.inode_type);
         let flags = Features::GPT_FLAGS | Features::GPT_FLAG_NO_AUTO | Features::GPT_FLAG_GROW_FILE_SYSTEM;
         if self.inode_type == InodeType::Regular && features & flags != Features::NONE {
-            self.gpt_or_insert_default().fill_in(features);
+            let default_flags = self.default_gpt_flags();
+            self.gpt_or_insert_default().fill_in(features, default_flags);
         }
+    }
+
+    /// The `gptFlags` of the object where its manifest lists `gpt-flags`
+    /// and its record has none: the flags of `gptFlagNoAuto`, `readOnly`
+    /// and `gptFlagGrowFileSystem` set where those are true, and no other
+    /// flag. A reader fills them in, and a writer leaves out a `gptFlags`
+    /// that is just them, see [`GptPartition`].
+    pub(crate) fn default_gpt_flags(&self) -> u64 {
+        let gpt = self.gpt();
+        [
+            (gpt.and_then(GptPartition::flag_no_auto), GptPartition::FLAG_NO_AUTO),
+            (self.inode.read_only(), GptPartition::FLAG_READ_ONLY),
+            (
+                gpt.and_then(GptPartition::flag_grow_file_system),
+                GptPartition::FLAG_GROW_FILE_SYSTEM,
+            ),
+        ]
+        .into_iter()
+        .filter(|&(field, _)| field == Some(true))
+        .fold(0, |flags, (_, flag)| flags | flag)
     }
 
     /// What the object says about the DOS attributes: which of them it
